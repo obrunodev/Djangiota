@@ -28,7 +28,7 @@
         };
     </script>
     <link rel="stylesheet" href="{% static 'css/app.css' %}" />
-    <link rel="stylesheet" href="{% static 'css/shark.css' %}" />
+    <link rel="stylesheet" href="{% static 'css/shark.css' %}?v=2" />
     <script src="https://unpkg.com/htmx.org@2.0.4" defer></script>
     <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.9/dist/cdn.min.js"></script>
     {% block extra_head %}{% endblock %}
@@ -410,7 +410,7 @@
         {% endblock %}
     </div>
 
-    <script src="{% static 'js/shark.js' %}" defer></script>
+    <script src="{% static 'js/shark.js' %}?v=2" defer></script>
     {% block extra_scripts %}{% endblock %}
 </body>
 </html>

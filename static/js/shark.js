@@ -23,6 +23,7 @@
     const bubbleClose = document.getElementById('shark-bubble-close');
 
     const panel = document.getElementById('shark-panel');
+    const panelAvatar = document.getElementById('shark-panel-avatar');
     const panelClose = document.getElementById('shark-panel-close');
     const panelSubtitle = document.getElementById('shark-panel-subtitle');
     const panelList = document.getElementById('shark-panel-list');
@@ -44,7 +45,10 @@
             const parsed = JSON.parse(localStorage.getItem(PREFS_KEY) || '{}');
             return {
                 minimized: Boolean(parsed.minimized),
-                swimPaused: parsed.swimPaused !== undefined ? Boolean(parsed.swimPaused) : prefersReducedMotion,
+                swimPaused:
+                    parsed.swimPaused !== undefined
+                        ? Boolean(parsed.swimPaused)
+                        : prefersReducedMotion,
             };
         } catch {
             return { minimized: false, swimPaused: prefersReducedMotion };
@@ -69,12 +73,11 @@
         isHovered: false,
         inputFocused: false,
         reactingUntil: 0,
-        // Posição e nado
-        x: Math.max(320, window.innerWidth - 150),
+        x: Math.max(320, window.innerWidth - 110),
         y: Math.max(120, window.innerHeight - 104),
-        targetX: Math.max(320, window.innerWidth - 150),
+        targetX: Math.max(320, window.innerWidth - 110),
         targetY: Math.max(120, window.innerHeight - 104),
-        facingLeft: true,
+        tiltDir: 0, // -1 esquerda, 0 neutro, 1 direita
         phase: 'rest', // 'swim' | 'rest'
         phaseEndAt: performance.now() + 1800,
         lastFrameAt: performance.now(),
@@ -95,9 +98,9 @@
         const isDesktop = window.innerWidth >= 1024;
         const isMobile = window.innerWidth < 640;
         const minX = isDesktop ? 304 : 16;
-        const maxX = Math.max(minX, window.innerWidth - 130);
-        const maxY = Math.max(100, window.innerHeight - 94);
-        const minY = isMobile ? maxY : Math.max(100, window.innerHeight - 155);
+        const maxX = Math.max(minX, window.innerWidth - 104);
+        const maxY = Math.max(100, window.innerHeight - 100);
+        const minY = isMobile ? maxY : Math.max(100, window.innerHeight - 160);
         return { minX, maxX, minY, maxY, isMobile };
     }
 
@@ -109,8 +112,7 @@
             return;
         }
         const span = b.maxX - b.minX;
-        const slots = [0.06, 0.32, 0.58, 0.88];
-        // Escolhe um ponto suficientemente distante do atual para um nado visível e bonito
+        const slots = [0.06, 0.34, 0.62, 0.90];
         const candidates = slots
             .map((ratio) => b.minX + span * ratio)
             .filter((cx) => Math.abs(cx - state.x) > Math.min(180, span * 0.25));
@@ -138,16 +140,23 @@
         const b = getBounds();
         state.x = Math.min(b.maxX, Math.max(b.minX, state.x));
         state.y = Math.min(b.maxY, Math.max(b.minY, state.y));
-        const waveOffset = state.phase === 'swim' && !state.prefs.swimPaused
-            ? Math.sin(state.waveClock * 3.4) * 6
-            : 0;
+        const waveOffset =
+            state.phase === 'swim' && !state.prefs.swimPaused
+                ? Math.sin(state.waveClock * 3.2) * 5
+                : 0;
         actor.style.transform = `translate3d(${Math.round(state.x)}px, ${Math.round(state.y + waveOffset)}px, 0)`;
-        svgWrap.classList.toggle('facing-left', state.facingLeft);
+        svgWrap.classList.toggle('tilt-left', state.tiltDir < 0);
+        svgWrap.classList.toggle('tilt-right', state.tiltDir > 0);
         updateBubbleAlignment();
     }
 
     function setMood(mood) {
-        actor.dataset.mood = mood || 'calm';
+        const value = mood || 'calm';
+        actor.dataset.mood = value;
+        finMinimized.dataset.mood = value;
+        if (panelAvatar) {
+            panelAvatar.dataset.mood = value;
+        }
     }
 
     function renderBubble(customMessage) {
@@ -206,7 +215,7 @@
         statProposals.textContent = summary.pending_proposals_count;
         statToday.textContent = summary.due_today_count;
 
-        toggleSwimBtn.textContent = state.prefs.swimPaused ? 'Voltar a nadar' : 'Pausar nado';
+        toggleSwimBtn.textContent = state.prefs.swimPaused ? 'Voltar a mover' : 'Pausar movimento';
         resetDismissedBtn.classList.toggle('hidden', !dismissedCount);
 
         panelList.innerHTML = '';
@@ -258,7 +267,7 @@
             actor.style.display = 'block';
             applyActorPosition();
         }
-        toggleSwimBtn.textContent = state.prefs.swimPaused ? 'Voltar a nadar' : 'Pausar nado';
+        toggleSwimBtn.textContent = state.prefs.swimPaused ? 'Voltar a mover' : 'Pausar movimento';
     }
 
     async function fetchBriefing(openAfterLoad = false) {
@@ -328,7 +337,9 @@
         if (state.prefs.minimized) return;
         state.reactingUntil = performance.now() + durationMs;
         state.phase = 'rest';
+        state.tiltDir = 0;
         state.phaseEndAt = state.reactingUntil;
+        applyActorPosition();
         openBubble({
             category: 'celebration',
             category_label: 'Tubarão Reagiu!',
@@ -339,7 +350,6 @@
         });
     }
 
-    // Loop de animação suave do nado
     function tick(now) {
         const dt = Math.min(0.05, (now - state.lastFrameAt) / 1000);
         state.lastFrameAt = now;
@@ -358,24 +368,24 @@
                 const dx = state.targetX - state.x;
                 const dy = state.targetY - state.y;
                 const dist = Math.hypot(dx, dy);
-                const speed = 82; // px por segundo
+                const speed = 82;
 
                 if (dist <= 6) {
                     state.x = state.targetX;
                     state.y = state.targetY;
+                    state.tiltDir = 0;
                     state.phase = 'rest';
                     state.phaseEndAt = now + 7500;
                     if (state.messages.length > 0 && now > state.reactingUntil) {
                         openBubble();
                     }
                 } else {
-                    state.facingLeft = dx < 0;
+                    state.tiltDir = dx < 0 ? -1 : 1;
                     state.x += (dx / dist) * speed * dt;
                     state.y += (dy / dist) * speed * dt;
                 }
                 applyActorPosition();
             } else if (now >= state.phaseEndAt) {
-                // Fim da pausa: fecha balão, avança para próxima fala e nada para outro ponto
                 if (now > state.reactingUntil) {
                     closeBubble();
                     if (state.messages.length > 1) {
@@ -401,7 +411,6 @@
         requestAnimationFrame(tick);
     }
 
-    // Listeners de interação
     actor.addEventListener('mouseenter', () => {
         state.isHovered = true;
     });
@@ -457,7 +466,7 @@
             const b = getBounds();
             state.x = b.maxX;
             state.y = b.maxY;
-            state.facingLeft = true;
+            state.tiltDir = 0;
             state.phase = 'rest';
             applyActorPosition();
         } else {
@@ -488,7 +497,6 @@
         applyActorPosition();
     });
 
-    // API global para reações instantâneas (HTMX / JS)
     window.addEventListener('shark:react', (event) => {
         const detail = event.detail || {};
         if (detail.text) {
@@ -501,7 +509,6 @@
         fetchBriefing(false);
     });
 
-    // Inicialização
     const b = getBounds();
     state.x = b.maxX;
     state.y = b.maxY;
@@ -525,7 +532,6 @@
         }
     });
 
-    // Atualização periódica leve a cada 90s
     setInterval(() => fetchBriefing(false), 90000);
     requestAnimationFrame(tick);
 })();
