@@ -207,11 +207,9 @@
                 <div class="flex items-center gap-1.5 shrink-0">
                     <span class="text-sm font-bold text-rose-700 mr-1">R$ {{ payment.remaining_amount|floatformat:2 }}</span>
                     <a href="{% url 'promissory-settle' payment.pk %}" class="rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-500">Baixar</a>
-                    {% with wa_url=payment.whatsapp_collection_url %}
-                        {% if wa_url %}
-                        <a href="{{ wa_url }}" target="_blank" rel="noopener noreferrer" class="rounded-lg border border-emerald-200 px-2 py-1 text-xs font-semibold text-emerald-700 hover:bg-emerald-50">WA</a>
-                        {% endif %}
-                    {% endwith %}
+                    {% if payment.loan.debtor.whatsapp %}
+                    <a href="{% url 'promissory-whatsapp' payment.pk %}" target="_blank" rel="noopener noreferrer" class="rounded-lg border border-emerald-200 px-2 py-1 text-xs font-semibold text-emerald-700 hover:bg-emerald-50">WA</a>
+                    {% endif %}
                 </div>
             </div>
             {% empty %}

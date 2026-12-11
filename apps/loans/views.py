@@ -4,8 +4,9 @@ from decimal import Decimal, InvalidOperation
 from django.contrib import messages
 from django.core.exceptions import ValidationError
 from django.db.models import Count, Q, Sum
+from django.http import HttpResponseRedirect
 from django.shortcuts import get_object_or_404, redirect, render
-from django.urls import reverse_lazy
+from django.urls import reverse, reverse_lazy
 from django.utils import timezone
 from django.views.decorators.http import require_POST
 from django.views.generic import DeleteView, DetailView, ListView, UpdateView
@@ -877,6 +878,88 @@ def bordero_promissories_print(request, pk):
             'document_title': f'Notas Promissórias — {loan.display_code}',
         },
     )
+
+
+# ---------------------------------------------------------------------------
+# Link Público Seguro da Nota Promissória & Cobrança via WhatsApp
+# ---------------------------------------------------------------------------
+
+
+def public_promissory_view(request, token):
+    """Via digital pública e segura da Nota Promissória (acesso por token de 192 bits)."""
+    payment = get_object_or_404(
+        LoanPayment.objects.select_related('loan', 'loan__debtor', 'loan__company').exclude(
+            status=LoanPayment.STATUS_CANCELLED
+        ),
+        public_token=token,
+    )
+    today = timezone.localdate()
+    days_overdue = payment.days_overdue(today)
+    suggested_fee = payment.suggested_late_fee(today)
+    estimated_total = (payment.remaining_amount + suggested_fee).quantize(Decimal('0.01'))
+
+    response = render(
+        request,
+        'loans/public_promissory.html',
+        {
+            'payment': payment,
+            'loan': payment.loan,
+            'company': payment.loan.company,
+            'debtor': payment.loan.debtor,
+            'today': today,
+            'days_overdue': days_overdue,
+            'suggested_fee': suggested_fee,
+            'estimated_total': estimated_total,
+            'amount_words': currency_to_words_ptbr(payment.amount),
+            'due_date_words': date_to_words_ptbr(payment.due_date),
+            'emission_date_words': date_to_words_ptbr(payment.loan.loan_date),
+        },
+    )
+    response['X-Robots-Tag'] = 'noindex, nofollow, noarchive'
+    response['Cache-Control'] = 'private, no-store, max-age=0'
+    response['Referrer-Policy'] = 'no-referrer'
+    return response
+
+
+@company_required
+def promissory_whatsapp_redirect(request, pk):
+    """Monta mensagem humana com o link seguro absoluto da Nota Promissória e abre WhatsApp."""
+    company = resolve_current_company(request)
+    payment = get_object_or_404(
+        LoanPayment.objects.select_related('loan', 'loan__debtor'),
+        pk=pk,
+        loan__company=company,
+    )
+    public_url = request.build_absolute_uri(
+        reverse('public-promissory-view', args=(payment.public_token,))
+    )
+    wa_url = payment.build_whatsapp_collection_url(public_url=public_url)
+    if not wa_url:
+        messages.warning(
+            request,
+            f'O cliente "{payment.loan.debtor.name}" não possui WhatsApp cadastrado.',
+        )
+        return redirect('loan-detail', pk=payment.loan_id)
+    return HttpResponseRedirect(wa_url)
+
+
+@company_required
+@require_POST
+def promissory_rotate_token(request, pk):
+    """Revoga o link público anterior e gera um novo token criptográfico."""
+    company = resolve_current_company(request)
+    payment = get_object_or_404(
+        LoanPayment.objects.select_related('loan'),
+        pk=pk,
+        loan__company=company,
+    )
+    payment.rotate_public_token()
+    messages.success(
+        request,
+        f'Link público da Nota Promissória {payment.display_code} renovado. '
+        'O link anterior foi invalidado.',
+    )
+    return redirect('loan-detail', pk=payment.loan_id)
 
 
 # ---------------------------------------------------------------------------

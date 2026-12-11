@@ -2,8 +2,11 @@ from django.contrib import admin
 from django.urls import include, path
 from django.views.generic import RedirectView
 
+from apps.loans.views import public_promissory_view
+
 urlpatterns = [
     path('', RedirectView.as_view(pattern_name='loan-dashboard', permanent=False), name='home'),
+    path('titulo/<str:token>/', public_promissory_view, name='public-promissory-view'),
     path('auth/', include('apps.users.auth_urls', namespace='auth')),
     path('companies/', include('apps.users.urls', namespace='users')),
     path('customers/', include('apps.customers.urls', namespace='customers')),

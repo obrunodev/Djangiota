@@ -5,7 +5,13 @@ from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from django.db.models import Q
 
-from .validators import build_whatsapp_url, format_cpf_cnpj, normalize_digits, validate_cpf_cnpj
+from .validators import (
+    build_whatsapp_url,
+    format_cpf_cnpj,
+    mask_cpf_cnpj,
+    normalize_digits,
+    validate_cpf_cnpj,
+)
 
 
 class Debtor(models.Model):
@@ -137,6 +143,10 @@ class Debtor(models.Model):
     @property
     def formatted_document(self) -> str:
         return format_cpf_cnpj(self.document)
+
+    @property
+    def masked_document(self) -> str:
+        return mask_cpf_cnpj(self.document)
 
     @property
     def whatsapp_link(self) -> str:

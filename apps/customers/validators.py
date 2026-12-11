@@ -64,6 +64,16 @@ def format_cpf_cnpj(value: str) -> str:
     return value or ''
 
 
+def mask_cpf_cnpj(value: str) -> str:
+    """Mascara CPF/CNPJ para exibição pública (LGPD / privacidade)."""
+    digits = normalize_digits(value)
+    if len(digits) == 11:
+        return f'***.{digits[3:6]}.{digits[6:9]}-**'
+    if len(digits) == 14:
+        return f'**.{digits[2:5]}.{digits[5:8]}/****-{digits[12:]}'
+    return ''
+
+
 def format_phone_br(value: str) -> str:
     digits = normalize_digits(value)
     if not digits:

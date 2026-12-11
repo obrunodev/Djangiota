@@ -28,6 +28,16 @@ urlpatterns = [
     path('promissorias/<int:pk>/baixar/', views.promissory_settle, name='promissory-settle'),
     path('promissorias/<int:pk>/estornar/', views.promissory_reverse, name='promissory-reverse'),
     path('promissorias/<int:pk>/imprimir/', views.promissory_print, name='promissory-print'),
+    path(
+        'promissorias/<int:pk>/cobrar-whatsapp/',
+        views.promissory_whatsapp_redirect,
+        name='promissory-whatsapp',
+    ),
+    path(
+        'promissorias/<int:pk>/renovar-link/',
+        views.promissory_rotate_token,
+        name='promissory-rotate-token',
+    ),
     # Rota legada mantida por compatibilidade
     path('loans/<int:loan_id>/payment/', views.loan_payment_create, name='loan-payment-create'),
 ]

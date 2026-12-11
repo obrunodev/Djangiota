@@ -322,3 +322,50 @@ class BorderoProposalAndPromissoryFlowTest(TestCase):
         self.assertEqual(print_np.status_code, 200)
         self.assertContains(print_np, 'NOTA PROMISSÓRIA')
         self.assertContains(print_np, 'quinhentos e cinquenta reais')
+
+    def test_public_promissory_link_privacy_rotation_and_whatsapp_redirect(self):
+        np1 = self.loan_a.payments.order_by('installment_number').first()
+        old_token = np1.public_token
+        self.assertGreaterEqual(len(old_token), 24)
+
+        # Acesso público sem login funciona pelo token seguro e mascara dados sensíveis
+        anon_client = Client()
+        public_url = reverse('public-promissory-view', args=(old_token,))
+        resp = anon_client.get(public_url)
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp['X-Robots-Tag'], 'noindex, nofollow, noarchive')
+        self.assertContains(resp, 'NOTA PROMISSÓRIA')
+        self.assertContains(resp, '***.982.247-**')
+        # Não expõe CPF completo nem endereço do cliente
+        self.assertNotContains(resp, '529.982.247-25')
+        self.assertNotContains(resp, 'Rua das Flores')
+
+        # Token inválido retorna 404
+        invalid_url = reverse('public-promissory-view', args=('token-invalido',))
+        self.assertEqual(anon_client.get(invalid_url).status_code, 404)
+
+        # Redirecionamento WhatsApp gera mensagem humana com link seguro
+        self.client.login(username='credor_a', password='password123')
+        wa_resp = self.client.get(reverse('promissory-whatsapp', args=(np1.pk,)))
+        self.assertEqual(wa_resp.status_code, 302)
+        self.assertIn('https://wa.me/5511999990000?text=', wa_resp.url)
+        self.assertIn('parcela%201%20de%202', wa_resp.url)
+        self.assertIn(old_token, wa_resp.url)
+
+        # Renovar token revoga o link anterior imediatamente
+        rot_resp = self.client.post(reverse('promissory-rotate-token', args=(np1.pk,)))
+        self.assertRedirects(rot_resp, reverse('loan-detail', args=(self.loan_a.pk,)))
+        np1.refresh_from_db()
+        self.assertNotEqual(np1.public_token, old_token)
+        self.assertEqual(anon_client.get(public_url).status_code, 404)
+        new_url = reverse('public-promissory-view', args=(np1.public_token,))
+        self.assertEqual(anon_client.get(new_url).status_code, 200)
+
+        # Isolamento multi-tenant no redirect WhatsApp e rotação de token
+        np_b = self.loan_b.payments.first()
+        self.assertEqual(
+            self.client.get(reverse('promissory-whatsapp', args=(np_b.pk,))).status_code, 404
+        )
+        self.assertEqual(
+            self.client.post(reverse('promissory-rotate-token', args=(np_b.pk,))).status_code, 404
+        )

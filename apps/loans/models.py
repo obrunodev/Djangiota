@@ -1,3 +1,4 @@
+import secrets
 from decimal import ROUND_HALF_UP, Decimal
 
 from django.conf import settings
@@ -6,6 +7,10 @@ from django.db.models import Q, Sum
 from django.utils import timezone
 
 from .services.calculator import BorderoCalculatorService
+
+
+def generate_public_token() -> str:
+    return secrets.token_urlsafe(24)
 
 
 class Loan(models.Model):
@@ -337,6 +342,14 @@ class LoanPayment(models.Model):
         default='',
         help_text='Identificador formal da promissória (ex.: NP-2026-0001-01/03).',
     )
+    public_token = models.CharField(
+        'Token de acesso público',
+        max_length=64,
+        unique=True,
+        default=generate_public_token,
+        editable=False,
+        help_text='Token criptográfico não enumerável para envio seguro ao cliente.',
+    )
     installment_number = models.IntegerField(
         'Nº da Parcela',
         help_text='Número sequencial da nota promissória (1, 2, 3...)',
@@ -448,25 +461,69 @@ class LoanPayment(models.Model):
         daily_mora = base * (self.loan.daily_interest_percent / Decimal('100')) * Decimal(days)
         return (fine + daily_mora).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
 
-    def whatsapp_collection_url(self) -> str:
+    def rotate_public_token(self) -> str:
+        """Gera um novo token público, revogando imediatamente qualquer link anterior."""
+        self.public_token = generate_public_token()
+        self.save(update_fields=['public_token', 'updated_at'])
+        return self.public_token
+
+    @staticmethod
+    def _fmt_brl(value: Decimal) -> str:
+        return f'{value:,.2f}'.replace(',', 'X').replace('.', ',').replace('X', '.')
+
+    def build_whatsapp_collection_url(self, public_url: str = '') -> str:
         due_str = self.due_date.strftime('%d/%m/%Y')
-        amount_str = (
-            f'{self.remaining_amount:,.2f}'.replace(',', 'X').replace('.', ',').replace('X', '.')
+        loan_date_str = self.loan.loan_date.strftime('%d/%m/%Y')
+        borrowed_str = self._fmt_brl(self.loan.amount_borrowed)
+        amount_str = self._fmt_brl(self.remaining_amount)
+        parcel_desc = (
+            f'parcela {self.installment_number} de {self.loan.num_installments} '
+            f'do seu empréstimo de R$ {borrowed_str} (feito em {loan_date_str})'
         )
-        if self.days_overdue() > 0:
+        link_block = (
+            '\n\nVocê pode consultar sua Nota Promissória completa neste link seguro:\n'
+            f'{public_url}'
+            if public_url
+            else ''
+        )
+
+        days_late = self.days_overdue()
+        today = timezone.localdate()
+
+        if days_late > 0:
+            suggested_fee = self.suggested_late_fee(today)
+            fee_note = (
+                f'\n• Encargos estimados por atraso: R$ {self._fmt_brl(suggested_fee)}'
+                if suggested_fee > Decimal('0.00')
+                else ''
+            )
             msg = (
-                f'Olá {self.loan.debtor.name}, tudo bem? '
-                f'Consta em aberto a Nota Promissória {self.display_code} '
-                f'(vencida em {due_str}) no valor de R$ {amount_str}. '
-                f'Podemos combinar a regularização hoje?'
+                f'Olá {self.loan.debtor.name}, tudo bem?\n\n'
+                f'Lembrete referente à {parcel_desc}.\n'
+                f'• Vencimento: {due_str} ({days_late} dia(s) em atraso)\n'
+                f'• Valor em aberto: R$ {amount_str}'
+                f'{fee_note}'
+                f'{link_block}\n\n'
+                'Podemos combinar a regularização hoje?'
+            )
+        elif self.due_date == today:
+            msg = (
+                f'Olá {self.loan.debtor.name}, tudo bem?\n\n'
+                f'Lembrete amigável da {parcel_desc}, que vence hoje ({due_str}) '
+                f'no valor de R$ {amount_str}.'
+                f'{link_block}'
             )
         else:
             msg = (
-                f'Olá {self.loan.debtor.name}, tudo bem? '
-                f'Lembrete amigável da Nota Promissória {self.display_code} '
-                f'com vencimento em {due_str}, no valor de R$ {amount_str}.'
+                f'Olá {self.loan.debtor.name}, tudo bem?\n\n'
+                f'Lembrete da {parcel_desc}, com vencimento em {due_str} '
+                f'no valor de R$ {amount_str}.'
+                f'{link_block}'
             )
         return self.loan.debtor.get_whatsapp_link(msg)
+
+    def whatsapp_collection_url(self) -> str:
+        return self.build_whatsapp_collection_url()
 
     def __str__(self):
         return f'{self.display_code} — {self.loan.debtor.name}'
