@@ -55,38 +55,177 @@
     }
 
     function formatInitialCurrency(raw) {
-        const str = String(raw || '').trim();
-        if (!str) return '';
-        if (str.includes(',')) {
-            const normalized = str.replace(/[^\d,]/g, '');
-            const [i, d = '00'] = normalized.split(',');
-            const intClean = String(parseInt(i || '0', 10));
-            const decClean = d.padEnd(2, '0').slice(0, 2);
-            return `${intClean.replace(/\B(?=(\d{3})+(?!\d))/g, '.')},${decClean}`;
+        const cleaned = String(raw || '').replace(/[^\d.,]/g, '');
+        if (!cleaned || !onlyDigits(cleaned)) return '';
+
+        const hasComma = cleaned.includes(',');
+        const hasDot = cleaned.includes('.');
+        let intDigits = '';
+        let decDigits = '';
+
+        if (hasComma && hasDot) {
+            const lastComma = cleaned.lastIndexOf(',');
+            const lastDot = cleaned.lastIndexOf('.');
+            if (lastComma > lastDot) {
+                // Formato BR: 1.500,50
+                intDigits = onlyDigits(cleaned.slice(0, lastComma));
+                decDigits = onlyDigits(cleaned.slice(lastComma + 1));
+            } else {
+                // Formato US: 1,500.50
+                intDigits = onlyDigits(cleaned.slice(0, lastDot));
+                decDigits = onlyDigits(cleaned.slice(lastDot + 1));
+            }
+        } else if (hasComma) {
+            const parts = cleaned.split(',');
+            if (parts.length > 2) {
+                // Múltiplas vírgulas como separador de milhar (ex.: 1,500,000)
+                intDigits = onlyDigits(cleaned);
+            } else {
+                intDigits = onlyDigits(parts[0]);
+                decDigits = onlyDigits(parts[1]);
+            }
+        } else if (hasDot) {
+            const parts = cleaned.split('.');
+            if (parts.length === 2 && parts[1].length <= 2) {
+                // Ponto decimal (ex.: 1500.5 ou 1500.50)
+                intDigits = onlyDigits(parts[0]);
+                decDigits = onlyDigits(parts[1]);
+            } else if (
+                parts[0] &&
+                !/^0+$/.test(parts[0]) &&
+                parts[0].length <= 3 &&
+                parts.slice(1).every((group) => group.length === 3)
+            ) {
+                // Separador de milhar BR (ex.: 1.500 ou 12.500.000)
+                intDigits = onlyDigits(cleaned);
+            } else {
+                const lastDot = cleaned.lastIndexOf('.');
+                intDigits = onlyDigits(cleaned.slice(0, lastDot));
+                decDigits = onlyDigits(cleaned.slice(lastDot + 1));
+            }
+        } else {
+            // Inteiro puro (ex.: 1500 -> 1.500,00)
+            intDigits = onlyDigits(cleaned);
         }
-        const num = Number(str.replace(/[^\d.]/g, ''));
-        if (Number.isNaN(num)) return formatCurrencyCents(str);
-        const [intPart, decPart] = num.toFixed(2).split('.');
-        return `${intPart.replace(/\B(?=(\d{3})+(?!\d))/g, '.')},${decPart}`;
+
+        const normalizedInt = (intDigits || '0').replace(/^0+(?=\d)/, '').slice(0, 10) || '0';
+        const normalizedDec = (decDigits || '').padEnd(2, '0').slice(0, 2);
+        const intFormatted = normalizedInt.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+        return `${intFormatted},${normalizedDec}`;
+    }
+
+    function positionAfterNthDigit(formatted, targetDigits) {
+        if (targetDigits <= 0) return 0;
+        let seen = 0;
+        for (let i = 0; i < formatted.length; i += 1) {
+            if (/\d/.test(formatted[i])) {
+                seen += 1;
+                if (seen === targetDigits) {
+                    return i + 1;
+                }
+            }
+        }
+        return formatted.length;
+    }
+
+    function positionBeforeLastNDigits(formatted, trailingDigits) {
+        if (trailingDigits <= 0) return formatted.length;
+        const leadingDigits = onlyDigits(formatted).length - trailingDigits;
+        return leadingDigits <= 0 ? 0 : positionAfterNthDigit(formatted, leadingDigits);
+    }
+
+    function setCaretSafe(input, pos) {
+        try {
+            input.setSelectionRange(pos, pos);
+        } catch {
+            // Alguns tipos de input não suportam setSelectionRange
+        }
     }
 
     function applyMask(input, isInitial = false) {
         const maskType = input.dataset.mask;
         if (!maskType) return;
 
-        let formatted = input.value;
+        const rawValue = input.value;
+        const wasFocused = document.activeElement === input;
+        const selStart = typeof input.selectionStart === 'number' ? input.selectionStart : null;
+
+        let formatted = rawValue;
         if (maskType === 'cpf-cnpj') {
-            formatted = formatCpfCnpj(input.value);
+            formatted = formatCpfCnpj(rawValue);
         } else if (maskType === 'phone') {
-            formatted = formatPhoneBr(input.value);
+            formatted = formatPhoneBr(rawValue);
         } else if (maskType === 'currency') {
             formatted = isInitial
-                ? formatInitialCurrency(input.value)
-                : formatCurrencyCents(input.value);
+                ? formatInitialCurrency(rawValue)
+                : formatCurrencyCents(rawValue);
         }
 
-        if (input.value !== formatted) {
+        if (rawValue !== formatted) {
+            let nextCaret = null;
+            if (wasFocused && selStart !== null && !isInitial) {
+                if (selStart >= rawValue.length) {
+                    nextCaret = formatted.length;
+                } else if (maskType === 'currency') {
+                    const digitsAfter = onlyDigits(rawValue.slice(selStart)).length;
+                    nextCaret = positionBeforeLastNDigits(formatted, digitsAfter);
+                } else {
+                    const digitsBefore = onlyDigits(rawValue.slice(0, selStart)).length;
+                    nextCaret = positionAfterNthDigit(formatted, digitsBefore);
+                }
+            }
+
             input.value = formatted;
+            if (nextCaret !== null) {
+                setCaretSafe(input, nextCaret);
+            }
+        }
+    }
+
+    function handleCurrencyPaste(input, event) {
+        if (input.readOnly || input.disabled) return;
+
+        const clipboard = event.clipboardData || window.clipboardData;
+        const pasted = clipboard ? clipboard.getData('text') : '';
+        if (!pasted) return;
+
+        event.preventDefault();
+        if (!onlyDigits(pasted)) return;
+
+        const previousValue = input.value;
+        const start = typeof input.selectionStart === 'number' ? input.selectionStart : 0;
+        const end = typeof input.selectionEnd === 'number' ? input.selectionEnd : previousValue.length;
+        const isCollapsed = start === end;
+        const existingDigits = onlyDigits(previousValue);
+        const isZeroValue = existingDigits !== '' && /^0+$/.test(existingDigits);
+        const commaIndex = previousValue.indexOf(',');
+        const isCollapsedAfterComma = isCollapsed && commaIndex !== -1 && start > commaIndex;
+        const isStandaloneCurrency = /R\$|[.,]/i.test(pasted);
+
+        const isFullReplace =
+            !previousValue ||
+            (start === 0 && end === previousValue.length) ||
+            (isZeroValue && isCollapsed) ||
+            isCollapsedAfterComma ||
+            isStandaloneCurrency;
+
+        const candidate = isFullReplace
+            ? pasted
+            : `${previousValue.slice(0, start)}${pasted}${previousValue.slice(end)}`;
+
+        const formatted = formatInitialCurrency(candidate);
+        if (!formatted) return;
+
+        const nextCaret = isFullReplace
+            ? formatted.length
+            : positionBeforeLastNDigits(formatted, onlyDigits(previousValue.slice(end)).length);
+
+        const changed = formatted !== previousValue;
+        input.value = formatted;
+        setCaretSafe(input, nextCaret);
+
+        if (changed) {
+            input.dispatchEvent(new Event('change', { bubbles: true }));
         }
     }
 
@@ -100,6 +239,12 @@
                 applyMask(input, true);
             }
 
+            if (input.dataset.mask === 'currency') {
+                input.addEventListener('paste', (event) => {
+                    handleCurrencyPaste(input, event);
+                });
+            }
+
             input.addEventListener('input', () => {
                 applyMask(input, false);
             });
@@ -109,6 +254,14 @@
             });
         });
     }
+
+    window.DjangiotaMasks = {
+        formatCpfCnpj,
+        formatPhoneBr,
+        formatCurrencyCents,
+        formatInitialCurrency,
+        bindMasks,
+    };
 
     document.addEventListener('DOMContentLoaded', () => bindMasks(document));
     document.addEventListener('htmx:afterSwap', (event) => bindMasks(event.target));
