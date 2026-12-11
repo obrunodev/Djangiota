@@ -1,0 +1,151 @@
+{% extends 'base.html' %}
+
+{% block title %}Bonificação para Bons Pagantes — {{ company.name }}{% endblock %}
+{% block page_eyebrow %}{{ company.name }}{% endblock %}
+{% block page_title %}Bonificação & Regras de Confiança{% endblock %}
+
+{% block content %}
+<div class="grid gap-6 lg:grid-cols-12 items-start">
+    <!-- Formulário de Política -->
+    <div class="lg:col-span-8">
+        <form method="post" class="space-y-6" novalidate>
+            {% csrf_token %}
+
+            <!-- Configuração Geral -->
+            <section class="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-xs space-y-5">
+                <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
+                    <div>
+                        <h2 class="text-base font-bold text-slate-900">Política da Carteira</h2>
+                        <p class="mt-0.5 text-xs text-slate-500">
+                            Defina se bons pagantes ganham redução automática nos juros ao solicitar novos pedidos ou borderôs.
+                        </p>
+                    </div>
+                    {% if policy.is_enabled %}
+                        {% include 'components/badge.html' with text='Bonificação Ativa' variant='emerald' %}
+                    {% else %}
+                        {% include 'components/badge.html' with text='Desativada' variant='slate' %}
+                    {% endif %}
+                </div>
+
+                <!-- Toggle Mestre -->
+                <label class="flex items-start gap-3 rounded-2xl border {% if policy.is_enabled %}border-emerald-200 bg-emerald-50/60{% else %}border-slate-200 bg-slate-50/70{% endif %} p-4 cursor-pointer">
+                    <span class="mt-0.5">{{ form.is_enabled }}</span>
+                    <span>
+                        <span class="block text-sm font-bold text-slate-900">{{ form.is_enabled.label }}</span>
+                        <span class="block mt-0.5 text-xs text-slate-600">{{ form.is_enabled.help_text }}</span>
+                    </span>
+                </label>
+
+                <div class="grid gap-5 sm:grid-cols-2">
+                    {% include 'components/form_field.html' with field=form.discount_mode %}
+                    {% include 'components/form_field.html' with field=form.min_interest_rate_floor %}
+                </div>
+
+                <label class="flex items-start gap-3 rounded-xl border border-slate-200 bg-slate-50/60 p-3.5 cursor-pointer">
+                    <span class="mt-0.5">{{ form.require_zero_overdue }}</span>
+                    <span>
+                        <span class="block text-sm font-semibold text-slate-800">{{ form.require_zero_overdue.label }}</span>
+                        <span class="block text-xs text-slate-500">{{ form.require_zero_overdue.help_text }}</span>
+                    </span>
+                </label>
+            </section>
+
+            <!-- Faixas de Desconto -->
+            <section class="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-xs space-y-4">
+                <div class="border-b border-slate-100 pb-3">
+                    <h2 class="text-base font-bold text-slate-900">Faixas de Bonificação por Score</h2>
+                    <p class="mt-0.5 text-xs text-slate-500">
+                        O sistema sempre aplica a faixa ativa de maior score mínimo atingido pelo cliente.
+                    </p>
+                </div>
+
+                {{ formset.management_form }}
+                {% if formset.non_form_errors %}
+                <div class="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-800">
+                    {{ formset.non_form_errors }}
+                </div>
+                {% endif %}
+
+                <div class="space-y-3">
+                    {% for rule_form in formset %}
+                    <div class="rounded-xl border border-slate-200 bg-slate-50/40 p-4">
+                        {{ rule_form.id }}
+                        <div class="grid gap-3 sm:grid-cols-12 items-end">
+                            <div class="sm:col-span-4">
+                                {% include 'components/form_field.html' with field=rule_form.label %}
+                            </div>
+                            <div class="sm:col-span-3">
+                                {% include 'components/form_field.html' with field=rule_form.min_score %}
+                            </div>
+                            <div class="sm:col-span-3">
+                                {% include 'components/form_field.html' with field=rule_form.discount_value %}
+                            </div>
+                            <div class="sm:col-span-2 flex flex-col gap-2 pb-1 text-xs">
+                                <label class="inline-flex items-center gap-1.5 font-medium text-slate-700">
+                                    {{ rule_form.is_active }} Ativa
+                                </label>
+                                {% if rule_form.instance.pk %}
+                                <label class="inline-flex items-center gap-1.5 font-medium text-rose-600">
+                                    {{ rule_form.DELETE }} Remover
+                                </label>
+                                {% endif %}
+                            </div>
+                        </div>
+                    </div>
+                    {% endfor %}
+                </div>
+
+                <div class="pt-3 border-t border-slate-100 flex items-center justify-end">
+                    <button type="submit" class="rounded-xl bg-abyss-900 px-6 py-2.5 text-sm font-semibold text-white shadow-xs transition hover:bg-abyss-800">
+                        Salvar política de bonificação
+                    </button>
+                </div>
+            </section>
+        </form>
+    </div>
+
+    <!-- Lateral: Resumo & Regras de Pontuação -->
+    <div class="lg:col-span-4 space-y-6">
+        <section class="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-xs space-y-3">
+            <h3 class="text-sm font-bold text-slate-900">Impacto na carteira</h3>
+            <p class="text-3xl font-extrabold text-emerald-700">{{ eligible_clients_count }}</p>
+            <p class="text-xs text-slate-500">
+                cliente{{ eligible_clients_count|pluralize }} com score suficiente para bonificação nesta carteira (sem contar eventual trava de atraso).
+            </p>
+        </section>
+
+        <section class="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-xs space-y-3">
+            <h3 class="text-sm font-bold text-slate-900">Como os clientes ganham e perdem pontos</h3>
+            <ul class="space-y-2 text-xs text-slate-700">
+                <li class="flex items-center justify-between">
+                    <span>Pagamento antecipado</span>
+                    <span class="font-bold text-emerald-700">+30 pts</span>
+                </li>
+                <li class="flex items-center justify-between">
+                    <span>Pagamento no vencimento</span>
+                    <span class="font-bold text-emerald-700">+20 pts</span>
+                </li>
+                <li class="flex items-center justify-between">
+                    <span>Borderô quitado sem atrasos</span>
+                    <span class="font-bold text-emerald-700">+50 pts</span>
+                </li>
+                <li class="border-t border-slate-100 pt-2 flex items-center justify-between">
+                    <span>Atraso leve (1–7 dias)</span>
+                    <span class="font-bold text-amber-700">-15 pts</span>
+                </li>
+                <li class="flex items-center justify-between">
+                    <span>Atraso moderado (8–30 dias)</span>
+                    <span class="font-bold text-rose-700">-40 pts</span>
+                </li>
+                <li class="flex items-center justify-between">
+                    <span>Atraso grave (&gt; 30 dias)</span>
+                    <span class="font-bold text-rose-700">-80 pts</span>
+                </li>
+            </ul>
+            <p class="pt-2 text-[11px] text-slate-400">
+                Faixas: Risco Alto (0–299) • Atenção (300–499) • Confiável (500–699) • Bom Pagador (700–849) • VIP (850–1000).
+            </p>
+        </section>
+    </div>
+</div>
+{% endblock %}

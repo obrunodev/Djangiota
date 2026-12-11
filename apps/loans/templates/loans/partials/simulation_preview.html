@@ -9,10 +9,30 @@
         </span>
     </div>
 
+    {% if selected_debtor %}
+    <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 px-3.5 py-2.5">
+        <span class="text-xs font-semibold text-slate-700">{{ selected_debtor.name }}</span>
+        {% include 'components/trust_badge.html' with debtor=selected_debtor %}
+    </div>
+    {% endif %}
+
     {% if selected_debtor and selected_debtor.is_blocked %}
     <div class="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-semibold text-rose-800">
         Atenção: o cliente {{ selected_debtor.name }} está bloqueado para novos créditos.
     </div>
+    {% endif %}
+
+    {% if bonus_eval %}
+        {% if bonus_eval.eligible %}
+        <div class="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-900">
+            <p class="font-bold">★ Bônus {{ bonus_eval.rule_label }} aplicado!</p>
+            <p class="mt-0.5">Taxa base {{ bonus_eval.base_rate }}% → Desconto -{{ bonus_eval.discount_rate }}% → <strong>Taxa efetiva {{ bonus_eval.effective_rate }}%</strong></p>
+        </div>
+        {% elif bonus_eval.policy_enabled and selected_debtor %}
+        <div class="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600">
+            {{ bonus_eval.reason }}
+        </div>
+        {% endif %}
     {% endif %}
 
     {% if error_message %}

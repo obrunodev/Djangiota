@@ -1,11 +1,19 @@
+from datetime import date, timedelta
+from decimal import Decimal
+
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.test import Client, TestCase
 from django.urls import reverse
 
+from apps.loans.models import Loan
+from apps.loans.services.operations import emit_bordero_directly
+from apps.loans.services.payments import PromissoryPaymentService, sync_overdue_for_company
 from apps.users.models import Company, CompanyMembership
 
-from .models import Debtor
+from .models import CompanyBonusPolicy, Debtor, TrustScoreEvent
+from .services.bonus_policy import BonusPolicyService
+from .services.trust_score import TrustScoreService
 from .validators import build_whatsapp_url, format_cpf_cnpj, validate_cpf_cnpj
 
 User = get_user_model()
@@ -46,14 +54,14 @@ class CustomerMultiTenantAndFichaTest(TestCase):
             name='Cliente Alpha',
             document='529.982.247-25',
             whatsapp='(11) 91111-1111',
-            trust_level=Debtor.TRUST_LEVEL_HIGH,
+            trust_score=750,
         )
         self.debtor_b = Debtor.objects.create(
             company=self.company_b,
             name='Cliente Beta',
-            document='529.982.247-25',  # Mesmo CPF permitido em outra empresa!
+            document='529.982.247-25',
             whatsapp='+55 11 92222-2222',
-            trust_level=Debtor.TRUST_LEVEL_LOW,
+            trust_score=250,
         )
         self.client = Client()
 
@@ -70,7 +78,7 @@ class CustomerMultiTenantAndFichaTest(TestCase):
                 'name': 'Duplicado',
                 'document': '529.982.247-25',
                 'whatsapp': '11988887777',
-                'trust_level': 'medium',
+                'trust_score': 500,
             },
         )
         self.assertEqual(resp.status_code, 200)
@@ -78,7 +86,10 @@ class CustomerMultiTenantAndFichaTest(TestCase):
 
     def test_list_search_by_cpf_and_detail_ficha_and_block_toggle(self):
         self.client.login(username='credor_a', password='password123')
-        response = self.client.get(reverse('customers:client_list'), {'search': '529.982'})
+        response = self.client.get(
+            reverse('customers:client_list'),
+            {'search': '529.982', 'trust_tier': Debtor.TIER_GOOD_PAYER},
+        )
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, 'Cliente Alpha')
         self.assertNotContains(response, 'Cliente Beta')
@@ -87,6 +98,7 @@ class CustomerMultiTenantAndFichaTest(TestCase):
         self.assertEqual(detail.status_code, 200)
         self.assertContains(detail, '529.982.247-25')
         self.assertContains(detail, 'https://wa.me/5511911111111')
+        self.assertContains(detail, '750')
 
         toggle = self.client.post(
             reverse('customers:client_toggle_block', args=(self.debtor_a.pk,))
@@ -95,16 +107,296 @@ class CustomerMultiTenantAndFichaTest(TestCase):
         self.debtor_a.refresh_from_db()
         self.assertTrue(self.debtor_a.is_blocked)
 
-    def test_cannot_access_edit_block_or_delete_other_company_customer(self):
+    def test_cannot_access_edit_adjust_block_or_delete_other_company_customer(self):
         self.client.login(username='credor_a', password='password123')
 
         detail_url = reverse('customers:client_detail', args=(self.debtor_b.pk,))
         update_url = reverse('customers:client_update', args=(self.debtor_b.pk,))
+        adjust_url = reverse('customers:client_adjust_score', args=(self.debtor_b.pk,))
         block_url = reverse('customers:client_toggle_block', args=(self.debtor_b.pk,))
         delete_url = reverse('customers:client_delete', args=(self.debtor_b.pk,))
 
         self.assertEqual(self.client.get(detail_url).status_code, 404)
         self.assertEqual(self.client.get(update_url).status_code, 404)
+        self.assertEqual(
+            self.client.post(adjust_url, {'delta': 50, 'reason': 'hack'}).status_code, 404
+        )
         self.assertEqual(self.client.post(block_url).status_code, 404)
         self.assertEqual(self.client.post(delete_url).status_code, 404)
         self.assertTrue(Debtor.objects.filter(pk=self.debtor_b.pk).exists())
+
+
+class TrustRatingEngineTest(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(username='agiota', password='password123')
+        self.company = Company.objects.create(name='Tubarão Crédito')
+        CompanyMembership.objects.create(user=self.user, company=self.company, role='owner')
+        self.debtor = Debtor.objects.create(
+            company=self.company,
+            name='Pagador Teste',
+            trust_score=500,
+        )
+
+    def test_score_tiers_and_clamping(self):
+        self.assertEqual(Debtor.tier_for_score(150), Debtor.TIER_HIGH_RISK)
+        self.assertEqual(Debtor.tier_for_score(350), Debtor.TIER_ATTENTION)
+        self.assertEqual(Debtor.tier_for_score(550), Debtor.TIER_RELIABLE)
+        self.assertEqual(Debtor.tier_for_score(750), Debtor.TIER_GOOD_PAYER)
+        self.assertEqual(Debtor.tier_for_score(900), Debtor.TIER_VIP)
+
+        TrustScoreService.apply_delta(
+            self.debtor,
+            event_type=TrustScoreEvent.EVENT_MANUAL,
+            points_delta=999,
+            reason='Topo',
+        )
+        self.debtor.refresh_from_db()
+        self.assertEqual(self.debtor.trust_score, 1000)
+        self.assertEqual(self.debtor.trust_tier, Debtor.TIER_VIP)
+
+    def test_early_on_time_clean_bordero_bonus_and_reversal(self):
+        today = date.today()
+        loan = emit_bordero_directly(
+            company=self.company,
+            debtor=self.debtor,
+            user=self.user,
+            amount_borrowed=Decimal('1000.00'),
+            interest_rate=Decimal('10.00'),
+            interest_type=Loan.INTEREST_FIXED_PERCENT,
+            num_installments=2,
+            loan_date=today,
+            first_payment_date=today + timedelta(days=30),
+        )
+        np1, np2 = list(loan.payments.order_by('installment_number'))
+
+        # NP1 paga antecipadamente -> +30 pts (500 -> 530)
+        res1 = PromissoryPaymentService.settle(
+            payment=np1,
+            received_amount=np1.amount,
+            paid_date=np1.due_date - timedelta(days=5),
+            user=self.user,
+        )
+        self.assertEqual(res1.total_trust_delta, 30)
+        self.debtor.refresh_from_db()
+        self.assertEqual(self.debtor.trust_score, 530)
+
+        # NP2 paga exatamente no vencimento -> +20 pts + 50 bônus borderô limpo (530 -> 600)
+        res2 = PromissoryPaymentService.settle(
+            payment=np2,
+            received_amount=np2.amount,
+            paid_date=np2.due_date,
+            user=self.user,
+        )
+        self.assertTrue(res2.loan_fully_paid)
+        self.assertEqual(res2.total_trust_delta, 70)
+        self.debtor.refresh_from_db()
+        self.assertEqual(self.debtor.trust_score, 600)
+
+        # Estorna NP2 -> reverte os +20 e o bônus +50 (600 -> 530)
+        PromissoryPaymentService.reverse(payment=np2, user=self.user)
+        self.debtor.refresh_from_db()
+        self.assertEqual(self.debtor.trust_score, 530)
+
+    def test_overdue_idempotent_penalties_without_double_punishment(self):
+        past = date.today() - timedelta(days=40)
+        loan = emit_bordero_directly(
+            company=self.company,
+            debtor=self.debtor,
+            user=self.user,
+            amount_borrowed=Decimal('500.00'),
+            interest_rate=Decimal('10.00'),
+            interest_type=Loan.INTEREST_FIXED_PERCENT,
+            num_installments=1,
+            loan_date=past,
+            first_payment_date=date.today() - timedelta(days=10),
+        )
+        np1 = loan.payments.first()
+
+        # 10 dias de atraso -> aplica marco de 5d (-20)
+        sync1 = sync_overdue_for_company(self.company)
+        self.assertEqual(sync1['applied_penalties'], 1)
+        self.debtor.refresh_from_db()
+        self.assertEqual(self.debtor.trust_score, 480)
+
+        # Rodar novamente no mesmo dia NÃO duplica penalidade
+        sync2 = sync_overdue_for_company(self.company)
+        self.assertEqual(sync2['applied_penalties'], 0)
+        self.debtor.refresh_from_db()
+        self.assertEqual(self.debtor.trust_score, 480)
+
+        # Ao quitar com 10 dias de atraso (penalidade alvo -40), aplica só -20 restante!
+        PromissoryPaymentService.settle(
+            payment=np1,
+            received_amount=np1.amount,
+            paid_date=date.today(),
+            user=self.user,
+        )
+        self.debtor.refresh_from_db()
+        self.assertEqual(self.debtor.trust_score, 460)
+
+    def test_manual_adjustment_requires_reason_and_bounds(self):
+        with self.assertRaises(ValidationError):
+            TrustScoreService.adjust_manually(self.debtor, delta=30, reason='', user=self.user)
+        with self.assertRaises(ValidationError):
+            TrustScoreService.adjust_manually(self.debtor, delta=250, reason='Alto', user=self.user)
+
+        ev = TrustScoreService.adjust_manually(
+            self.debtor, delta=45, reason='Bom histórico externo', user=self.user
+        )
+        self.assertEqual(ev.score_after, 545)
+
+
+class BonusPolicyAndIntegrationTest(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(username='credor', password='password123')
+        self.company = Company.objects.create(name='Bônus Fomento')
+        CompanyMembership.objects.create(user=self.user, company=self.company, role='owner')
+
+        self.vip_debtor = Debtor.objects.create(
+            company=self.company,
+            name='Cliente VIP',
+            trust_score=900,
+        )
+        self.good_debtor = Debtor.objects.create(
+            company=self.company,
+            name='Bom Pagador',
+            trust_score=740,
+        )
+        self.regular_debtor = Debtor.objects.create(
+            company=self.company,
+            name='Regular',
+            trust_score=520,
+        )
+        self.client = Client()
+        self.client.login(username='credor', password='password123')
+
+    def test_bonus_policy_disabled_by_default_and_modes_and_floor(self):
+        # Desativada por padrão -> sem desconto
+        eval_off = BonusPolicyService.evaluate_for_debtor(
+            self.company, self.vip_debtor, Decimal('10.00')
+        )
+        self.assertFalse(eval_off.eligible)
+        self.assertEqual(eval_off.effective_rate, Decimal('10.00'))
+
+        # Habilita política (padrão percentage_points: Bom Pagador -1.00, VIP -2.00, piso 1.00)
+        policy = CompanyBonusPolicy.get_or_create_for_company(self.company)
+        policy.is_enabled = True
+        policy.save()
+
+        eval_vip = BonusPolicyService.evaluate_for_debtor(
+            self.company, self.vip_debtor, Decimal('10.00')
+        )
+        self.assertTrue(eval_vip.eligible)
+        self.assertEqual(eval_vip.discount_rate, Decimal('2.00'))
+        self.assertEqual(eval_vip.effective_rate, Decimal('8.00'))
+
+        eval_good = BonusPolicyService.evaluate_for_debtor(
+            self.company, self.good_debtor, Decimal('10.00')
+        )
+        self.assertTrue(eval_good.eligible)
+        self.assertEqual(eval_good.discount_rate, Decimal('1.00'))
+        self.assertEqual(eval_good.effective_rate, Decimal('9.00'))
+
+        eval_regular = BonusPolicyService.evaluate_for_debtor(
+            self.company, self.regular_debtor, Decimal('10.00')
+        )
+        self.assertFalse(eval_regular.eligible)
+
+        # Respeita piso mínimo de 1.00%
+        eval_floor = BonusPolicyService.evaluate_for_debtor(
+            self.company, self.vip_debtor, Decimal('2.00')
+        )
+        self.assertEqual(eval_floor.effective_rate, Decimal('1.00'))
+        self.assertEqual(eval_floor.discount_rate, Decimal('1.00'))
+
+        # Modo percentual relativo (2.00% sobre 10.00% = 0.20)
+        policy.discount_mode = CompanyBonusPolicy.MODE_RELATIVE_PERCENT
+        policy.save()
+        eval_rel = BonusPolicyService.evaluate_for_debtor(
+            self.company, self.vip_debtor, Decimal('10.00')
+        )
+        self.assertEqual(eval_rel.discount_rate, Decimal('0.20'))
+        self.assertEqual(eval_rel.effective_rate, Decimal('9.80'))
+
+    def test_overdue_suspends_bonus_and_emitted_bordero_keeps_snapshot(self):
+        policy = CompanyBonusPolicy.get_or_create_for_company(self.company)
+        policy.is_enabled = True
+        policy.save()
+
+        today = date.today()
+        # Emite borderô via view com bônus VIP aplicado (10% -> 8%)
+        resp = self.client.post(
+            reverse('loan-create'),
+            {
+                'debtor': self.vip_debtor.pk,
+                'amount_borrowed': '1000.00',
+                'loan_date': today.isoformat(),
+                'first_payment_date': (today + timedelta(days=30)).isoformat(),
+                'interest_type': Loan.INTEREST_FIXED_PERCENT,
+                'interest_rate': '10.00',
+                'installment_frequency': Loan.FREQ_MONTHLY,
+                'num_installments': '1',
+                'late_fee_percent': '2.00',
+                'daily_interest_percent': '0.033',
+                'purpose': 'Teste bônus',
+                'notes': '',
+            },
+        )
+        self.assertEqual(resp.status_code, 302)
+        bordero = Loan.objects.get(company=self.company, debtor=self.vip_debtor)
+        self.assertEqual(bordero.bonus_discount_rate, Decimal('2.00'))
+        self.assertEqual(bordero.effective_interest_rate, Decimal('8.00'))
+        self.assertEqual(bordero.final_amount, Decimal('1080.00'))
+
+        # Se desligar política depois, borderô emitido preserva snapshot intacto
+        policy.is_enabled = False
+        policy.save()
+        bordero.refresh_from_db()
+        self.assertEqual(bordero.bonus_discount_rate, Decimal('2.00'))
+        self.assertEqual(bordero.effective_interest_rate, Decimal('8.00'))
+
+        # Se religar e cliente atrasar a promissória, bônus fica suspenso
+        policy.is_enabled = True
+        policy.save()
+        np1 = bordero.payments.first()
+        np1.due_date = today - timedelta(days=3)
+        np1.status = 'overdue'
+        np1.save(update_fields=['due_date', 'status'])
+
+        eval_blocked = BonusPolicyService.evaluate_for_debtor(
+            self.company, self.vip_debtor, Decimal('10.00')
+        )
+        self.assertFalse(eval_blocked.eligible)
+        self.assertIn('atraso', eval_blocked.reason)
+
+    def test_bonus_policy_settings_view_renders_and_saves(self):
+        url = reverse('customers:bonus_policy')
+        get_resp = self.client.get(url)
+        self.assertEqual(get_resp.status_code, 200)
+        self.assertContains(get_resp, 'Bom Pagador')
+
+        policy = CompanyBonusPolicy.get_or_create_for_company(self.company)
+        rules = list(policy.tier_rules.all())
+        post_data = {
+            'is_enabled': 'on',
+            'discount_mode': CompanyBonusPolicy.MODE_PERCENTAGE_POINTS,
+            'min_interest_rate_floor': '1.50',
+            'require_zero_overdue': 'on',
+            'rules-TOTAL_FORMS': str(len(rules) + 1),
+            'rules-INITIAL_FORMS': str(len(rules)),
+            'rules-MIN_NUM_FORMS': '0',
+            'rules-MAX_NUM_FORMS': '1000',
+        }
+        for i, rule in enumerate(rules):
+            post_data[f'rules-{i}-id'] = str(rule.id)
+            post_data[f'rules-{i}-policy'] = str(policy.id)
+            post_data[f'rules-{i}-label'] = rule.label
+            post_data[f'rules-{i}-min_score'] = str(rule.min_score)
+            post_data[f'rules-{i}-discount_value'] = str(rule.discount_value)
+            post_data[f'rules-{i}-is_active'] = 'on'
+
+        post_resp = self.client.post(url, post_data)
+        self.assertRedirects(post_resp, url)
+        policy.refresh_from_db()
+        self.assertTrue(policy.is_enabled)
+        self.assertEqual(policy.min_interest_rate_floor, Decimal('1.50'))

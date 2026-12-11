@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Callable
@@ -7,6 +7,7 @@ from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.utils import timezone
 
+from apps.customers.services.trust_score import TrustScoreService
 from apps.loans.models import Loan, LoanPayment
 
 TWO_PLACES = Decimal('0.01')
@@ -20,6 +21,11 @@ class SettlementResult:
     loan_fully_paid: bool
     amount_received_now: Decimal
     days_overdue_at_payment: int
+    trust_events: tuple = field(default_factory=tuple)
+
+    @property
+    def total_trust_delta(self) -> int:
+        return sum(event.points_delta for event in self.trust_events)
 
 
 def sync_bordero_status(loan: Loan, reference_date: date | None = None) -> Loan:
@@ -38,8 +44,7 @@ def sync_bordero_status(loan: Loan, reference_date: date | None = None) -> Loan:
 
     all_paid = all(p.status == LoanPayment.STATUS_PAID for p in payments)
     has_overdue = any(
-        p.status == LoanPayment.STATUS_OVERDUE
-        or (p.is_open and p.due_date < ref)
+        p.status == LoanPayment.STATUS_OVERDUE or (p.is_open and p.due_date < ref)
         for p in payments
     )
 
@@ -57,7 +62,7 @@ def sync_bordero_status(loan: Loan, reference_date: date | None = None) -> Loan:
 
 
 def sync_overdue_for_company(company=None, reference_date: date | None = None) -> dict[str, int]:
-    """Marca promissórias vencidas como overdue e sincroniza os borderôs afetados."""
+    """Marca promissórias vencidas, sincroniza borderôs e aplica penalidades idempotentes."""
     ref = reference_date or timezone.localdate()
     qs = LoanPayment.objects.filter(
         status=LoanPayment.STATUS_PENDING,
@@ -70,7 +75,6 @@ def sync_overdue_for_company(company=None, reference_date: date | None = None) -
     affected_loan_ids = set(qs.values_list('loan_id', flat=True))
     updated_payments = qs.update(status=LoanPayment.STATUS_OVERDUE, updated_at=timezone.now())
 
-    # Também inclui borderôs com parcelas partially_paid vencidas
     partial_overdue_loans = Loan.objects.filter(
         status=Loan.STATUS_ACTIVE,
         payments__status=LoanPayment.STATUS_PARTIALLY_PAID,
@@ -87,14 +91,20 @@ def sync_overdue_for_company(company=None, reference_date: date | None = None) -
         if loan.status != old_status:
             updated_loans += 1
 
+    applied_penalties = TrustScoreService.apply_overdue_penalties_for_company(
+        company=company,
+        reference_date=ref,
+    )
+
     return {
         'updated_payments': updated_payments,
         'updated_loans': updated_loans,
+        'applied_penalties': applied_penalties,
     }
 
 
 class PromissoryPaymentService:
-    """Serviço transacional para baixa total, baixa parcial e estorno de Notas Promissórias."""
+    """Serviço transacional para baixa total, baixa parcial, estorno e pontuação de confiança."""
 
     @classmethod
     @transaction.atomic
@@ -108,6 +118,7 @@ class PromissoryPaymentService:
         discount_amount: Decimal | None = None,
         payment_method: str = LoanPayment.METHOD_PIX,
         notes: str = '',
+        user=None,
         on_settled: Callable[[SettlementResult], None] | None = None,
     ) -> SettlementResult:
         if payment.status == LoanPayment.STATUS_PAID:
@@ -153,13 +164,26 @@ class PromissoryPaymentService:
         payment.save()
 
         loan = sync_bordero_status(payment.loan, reference_date=pay_date)
-        result = SettlementResult(
+        base_result = SettlementResult(
             payment=payment,
             loan=loan,
             was_fully_paid=was_fully_paid,
             loan_fully_paid=loan.status == Loan.STATUS_PAID,
             amount_received_now=amount_now,
             days_overdue_at_payment=days_late,
+        )
+
+        trust_events = tuple(
+            TrustScoreService.on_promissory_settled(base_result, user=user)
+        )
+        result = SettlementResult(
+            payment=base_result.payment,
+            loan=base_result.loan,
+            was_fully_paid=base_result.was_fully_paid,
+            loan_fully_paid=base_result.loan_fully_paid,
+            amount_received_now=base_result.amount_received_now,
+            days_overdue_at_payment=base_result.days_overdue_at_payment,
+            trust_events=trust_events,
         )
 
         if on_settled is not None:
@@ -173,6 +197,7 @@ class PromissoryPaymentService:
         cls,
         *,
         payment: LoanPayment,
+        user=None,
         on_reversed: Callable[[LoanPayment], None] | None = None,
     ) -> LoanPayment:
         if payment.status not in {LoanPayment.STATUS_PAID, LoanPayment.STATUS_PARTIALLY_PAID}:
@@ -192,6 +217,7 @@ class PromissoryPaymentService:
         payment.save()
 
         sync_bordero_status(payment.loan, reference_date=today)
+        TrustScoreService.on_promissory_reversed(payment, user=user)
 
         if on_reversed is not None:
             on_reversed(payment)

@@ -1,9 +1,14 @@
 from django import forms
+from django.forms import inlineformset_factory
 
 from apps.users.forms import INPUT_CSS
 
-from .models import Debtor
+from .models import BonusTierRule, CompanyBonusPolicy, Debtor
 from .validators import format_cpf_cnpj, normalize_digits, validate_cpf_cnpj
+
+CHECKBOX_CSS = (
+    'h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500/30'
+)
 
 
 class DebtorForm(forms.ModelForm):
@@ -15,7 +20,7 @@ class DebtorForm(forms.ModelForm):
             'whatsapp',
             'email',
             'address',
-            'trust_level',
+            'trust_score',
             'notes',
             'is_blocked',
         ]
@@ -25,7 +30,7 @@ class DebtorForm(forms.ModelForm):
             'whatsapp': 'WhatsApp',
             'email': 'E-mail',
             'address': 'Endereço completo',
-            'trust_level': 'Nível de confiança inicial',
+            'trust_score': 'Score inicial de confiança (0 a 1000)',
             'notes': 'Observações internas',
             'is_blocked': 'Bloquear cliente para novos empréstimos',
         }
@@ -61,7 +66,14 @@ class DebtorForm(forms.ModelForm):
                     'placeholder': 'Rua, número, bairro, cidade - UF',
                 }
             ),
-            'trust_level': forms.Select(attrs={'class': INPUT_CSS}),
+            'trust_score': forms.NumberInput(
+                attrs={
+                    'class': INPUT_CSS,
+                    'min': '0',
+                    'max': '1000',
+                    'step': '10',
+                }
+            ),
             'notes': forms.Textarea(
                 attrs={
                     'class': INPUT_CSS,
@@ -82,8 +94,15 @@ class DebtorForm(forms.ModelForm):
     def __init__(self, *args, **kwargs):
         self.company = kwargs.pop('company', None)
         super().__init__(*args, **kwargs)
-        if self.instance and self.instance.pk and self.instance.document:
-            self.initial['document'] = format_cpf_cnpj(self.instance.document)
+        if self.instance and self.instance.pk:
+            if self.instance.document:
+                self.initial['document'] = format_cpf_cnpj(self.instance.document)
+            # Após criado, score só muda por histórico ou ajuste manual auditado
+            self.fields['trust_score'].disabled = True
+            self.fields['trust_score'].help_text = (
+                'Alterado automaticamente pelo histórico de pagamentos ou via '
+                'ajuste manual auditado na Ficha do Cliente.'
+            )
 
     def clean_document(self):
         raw = self.cleaned_data.get('document', '')
@@ -98,3 +117,87 @@ class DebtorForm(forms.ModelForm):
                     'Já existe um cliente cadastrado com este CPF/CNPJ nesta carteira.'
                 )
         return digits
+
+
+class ManualTrustAdjustmentForm(forms.Form):
+    delta = forms.IntegerField(
+        label='Variação de pontos (-200 a +200)',
+        min_value=-200,
+        max_value=200,
+        widget=forms.NumberInput(
+            attrs={
+                'class': INPUT_CSS,
+                'placeholder': 'Ex.: +50 ou -30',
+            }
+        ),
+    )
+    reason = forms.CharField(
+        label='Justificativa obrigatória',
+        max_length=255,
+        widget=forms.TextInput(
+            attrs={
+                'class': INPUT_CSS,
+                'placeholder': 'Ex.: Referência comercial comprovada / acordo cumprido',
+            }
+        ),
+    )
+
+    def clean_delta(self):
+        val = self.cleaned_data['delta']
+        if val == 0:
+            raise forms.ValidationError('Informe um valor positivo ou negativo diferente de zero.')
+        return val
+
+
+class CompanyBonusPolicyForm(forms.ModelForm):
+    class Meta:
+        model = CompanyBonusPolicy
+        fields = [
+            'is_enabled',
+            'discount_mode',
+            'min_interest_rate_floor',
+            'require_zero_overdue',
+        ]
+        widgets = {
+            'is_enabled': forms.CheckboxInput(attrs={'class': CHECKBOX_CSS}),
+            'discount_mode': forms.Select(attrs={'class': INPUT_CSS}),
+            'min_interest_rate_floor': forms.NumberInput(
+                attrs={'class': INPUT_CSS, 'step': '0.01', 'min': '0'}
+            ),
+            'require_zero_overdue': forms.CheckboxInput(attrs={'class': CHECKBOX_CSS}),
+        }
+
+
+class BonusTierRuleForm(forms.ModelForm):
+    class Meta:
+        model = BonusTierRule
+        fields = ['label', 'min_score', 'discount_value', 'is_active']
+        widgets = {
+            'label': forms.TextInput(
+                attrs={'class': INPUT_CSS, 'placeholder': 'Ex.: Bom Pagador'}
+            ),
+            'min_score': forms.NumberInput(
+                attrs={'class': INPUT_CSS, 'min': '0', 'max': '1000'}
+            ),
+            'discount_value': forms.NumberInput(
+                attrs={'class': INPUT_CSS, 'step': '0.01', 'min': '0.01'}
+            ),
+            'is_active': forms.CheckboxInput(attrs={'class': CHECKBOX_CSS}),
+        }
+
+    def has_changed(self):
+        if not self.instance.pk:
+            prefix = f'{self.prefix}-' if self.prefix else ''
+            main_fields = ('label', 'min_score', 'discount_value')
+            if all(not (self.data.get(f'{prefix}{f}') or '').strip() for f in main_fields):
+                return False
+        return super().has_changed()
+
+
+BonusTierRuleFormSet = inlineformset_factory(
+    CompanyBonusPolicy,
+    BonusTierRule,
+    form=BonusTierRuleForm,
+    extra=1,
+    can_delete=True,
+)

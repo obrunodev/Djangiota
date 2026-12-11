@@ -28,12 +28,12 @@
         </div>
         <div class="sm:col-span-2">
             <select
-                name="trust_level"
+                name="trust_tier"
                 class="block w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
             >
-                <option value="">Confiança (todas)</option>
-                {% for value, label in trust_choices %}
-                    <option value="{{ value }}" {% if selected_trust_level == value %}selected{% endif %}>{{ label }}</option>
+                <option value="">Rating (todos)</option>
+                {% for value, label in tier_choices %}
+                    <option value="{{ value }}" {% if selected_trust_tier == value %}selected{% endif %}>{{ label }}</option>
                 {% endfor %}
             </select>
         </div>
@@ -52,7 +52,7 @@
             <button type="submit" class="flex-1 rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-slate-800">
                 Filtrar
             </button>
-            {% if search or selected_trust_level or selected_status %}
+            {% if search or selected_trust_tier or selected_status %}
                 <a href="{% url 'customers:client_list' %}" class="rounded-xl border border-slate-200 px-3 py-2.5 text-sm font-medium text-slate-600 transition hover:bg-slate-50">
                     Limpar
                 </a>
@@ -114,13 +114,7 @@
                         {% endif %}
                     </td>
                     <td class="px-5 py-4">
-                        {% if debtor.trust_level == 'high' %}
-                            {% include 'components/badge.html' with text=debtor.get_trust_level_display variant='emerald' %}
-                        {% elif debtor.trust_level == 'medium' %}
-                            {% include 'components/badge.html' with text=debtor.get_trust_level_display variant='amber' %}
-                        {% else %}
-                            {% include 'components/badge.html' with text=debtor.get_trust_level_display variant='rose' %}
-                        {% endif %}
+                        {% include 'components/trust_badge.html' with debtor=debtor %}
                     </td>
                     <td class="px-5 py-4">
                         <div class="flex flex-wrap items-center gap-1.5">
@@ -157,7 +151,7 @@
 </div>
 {% else %}
     {% url 'customers:client_create' as create_client_url %}
-    {% if search or selected_trust_level or selected_status %}
+    {% if search or selected_trust_tier or selected_status %}
         {% include 'components/empty_state.html' with title='Nenhum cliente encontrado com esses filtros' description='Tente ajustar o termo de busca ou limpar os filtros aplicados.' %}
     {% else %}
         {% include 'components/empty_state.html' with title='Nenhum cliente cadastrado ainda' description='Cadastre seus primeiros clientes (sacados) para receber pedidos, emitir borderôs e acompanhar notas promissórias.' cta_url=create_client_url cta_label='Cadastrar primeiro cliente' %}

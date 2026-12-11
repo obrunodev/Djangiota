@@ -10,6 +10,7 @@ from django.utils import timezone
 from django.views.decorators.http import require_POST
 from django.views.generic import DeleteView, DetailView, ListView, UpdateView
 
+from apps.customers.services.bonus_policy import BonusPolicyService
 from apps.users.mixins import (
     CompanyScopedQuerysetMixin,
     company_required,
@@ -37,15 +38,18 @@ from .utils.currency_words import currency_to_words_ptbr, date_to_words_ptbr
 @company_required
 @require_POST
 def loan_simulate(request):
-    """Calcula prévia de Borderô e cronograma de Notas Promissórias via HTMX."""
+    """Calcula prévia de Borderô, Bonificação e cronograma de Notas Promissórias via HTMX."""
     company = resolve_current_company(request)
     error_message = None
     simulation = None
     selected_debtor = None
+    bonus_eval = None
 
     debtor_id = request.POST.get('debtor')
     if debtor_id and debtor_id.isdigit():
         selected_debtor = company.debtors.filter(pk=int(debtor_id)).first()
+
+    skip_bonus = request.POST.get('skip_bonus') in ('on', 'true', '1', 'True')
 
     try:
         raw_amount = (request.POST.get('amount_borrowed') or '').replace(',', '.').strip()
@@ -56,12 +60,21 @@ def loan_simulate(request):
         interest_type = request.POST.get('interest_type') or Loan.INTEREST_SIMPLE_MONTHLY
         frequency = request.POST.get('installment_frequency') or Loan.FREQ_MONTHLY
 
+        base_rate_dec = Decimal(raw_rate or '0')
+        bonus_eval = BonusPolicyService.evaluate_for_debtor(
+            company,
+            selected_debtor,
+            base_rate_dec,
+            skip_bonus=skip_bonus,
+        )
+
         if not raw_amount or not raw_loan_date or not raw_first_date:
             error_message = 'Preencha valor principal e datas para visualizar a simulação.'
         else:
             simulation = BorderoCalculatorService.calculate(
                 amount_borrowed=Decimal(raw_amount),
-                base_interest_rate=Decimal(raw_rate or '0'),
+                base_interest_rate=base_rate_dec,
+                bonus_discount_rate=bonus_eval.discount_rate,
                 num_installments=int(raw_installments or 1),
                 loan_date=date.fromisoformat(raw_loan_date),
                 first_payment_date=date.fromisoformat(raw_first_date),
@@ -78,6 +91,7 @@ def loan_simulate(request):
             'simulation': simulation,
             'error_message': error_message,
             'selected_debtor': selected_debtor,
+            'bonus_eval': bonus_eval,
         },
     )
 
@@ -148,12 +162,20 @@ def proposal_create(request):
     form = BorderoForm(request.POST or None, company=company, initial=initial)
     if request.method == 'POST' and form.is_valid():
         cd = form.cleaned_data
+        bonus_eval = BonusPolicyService.evaluate_for_debtor(
+            company,
+            cd['debtor'],
+            cd['interest_rate'],
+            skip_bonus=cd.get('skip_bonus', False),
+        )
         try:
             proposal = create_proposal(
                 company=company,
                 debtor=cd['debtor'],
                 amount_borrowed=cd['amount_borrowed'],
                 interest_rate=cd['interest_rate'],
+                bonus_discount_rate=bonus_eval.discount_rate,
+                bonus_rule_label=bonus_eval.rule_label if bonus_eval.eligible else '',
                 num_installments=cd['num_installments'],
                 loan_date=cd['loan_date'],
                 first_payment_date=cd['first_payment_date'],
@@ -225,6 +247,12 @@ def proposal_review(request, pk):
         action = request.POST.get('action')
         if action == 'approve' and review_form.is_valid():
             cd = review_form.cleaned_data
+            bonus_eval = BonusPolicyService.evaluate_for_debtor(
+                company,
+                proposal.debtor,
+                cd['interest_rate'],
+                skip_bonus=cd.get('skip_bonus', False),
+            )
             try:
                 approved = approve_proposal(
                     proposal,
@@ -232,6 +260,8 @@ def proposal_review(request, pk):
                     overrides={
                         'amount_borrowed': cd['amount_borrowed'],
                         'interest_rate': cd['interest_rate'],
+                        'bonus_discount_rate': bonus_eval.discount_rate,
+                        'bonus_rule_label': bonus_eval.rule_label if bonus_eval.eligible else '',
                         'interest_type': cd['interest_type'],
                         'installment_frequency': cd['installment_frequency'],
                         'num_installments': cd['num_installments'],
@@ -273,10 +303,15 @@ def proposal_review(request, pk):
                 )
                 return redirect('proposal-list')
 
+    bonus_eval = BonusPolicyService.evaluate_for_debtor(
+        company,
+        proposal.debtor,
+        proposal.interest_rate,
+    )
     simulation = BorderoCalculatorService.calculate(
         amount_borrowed=proposal.amount_borrowed,
         base_interest_rate=proposal.interest_rate,
-        bonus_discount_rate=proposal.bonus_discount_rate,
+        bonus_discount_rate=bonus_eval.discount_rate,
         num_installments=proposal.num_installments,
         loan_date=proposal.loan_date,
         first_payment_date=proposal.first_payment_date,
@@ -292,6 +327,7 @@ def proposal_review(request, pk):
             'review_form': review_form,
             'reject_form': reject_form,
             'simulation': simulation,
+            'bonus_eval': bonus_eval,
             'debtor_overdue_count': debtor_overdue_count,
         },
     )
@@ -401,6 +437,12 @@ def loan_create(request):
     form = BorderoForm(request.POST or None, company=company, initial=initial)
     if request.method == 'POST' and form.is_valid():
         cd = form.cleaned_data
+        bonus_eval = BonusPolicyService.evaluate_for_debtor(
+            company,
+            cd['debtor'],
+            cd['interest_rate'],
+            skip_bonus=cd.get('skip_bonus', False),
+        )
         try:
             bordero = emit_bordero_directly(
                 company=company,
@@ -408,6 +450,8 @@ def loan_create(request):
                 user=request.user,
                 amount_borrowed=cd['amount_borrowed'],
                 interest_rate=cd['interest_rate'],
+                bonus_discount_rate=bonus_eval.discount_rate,
+                bonus_rule_label=bonus_eval.rule_label if bonus_eval.eligible else '',
                 num_installments=cd['num_installments'],
                 loan_date=cd['loan_date'],
                 first_payment_date=cd['first_payment_date'],
@@ -471,6 +515,14 @@ class LoanUpdateView(CompanyScopedQuerysetMixin, UpdateView):
                 f'Observações e encargos do borderô {loan.display_code} atualizados.',
             )
         else:
+            bonus_eval = BonusPolicyService.evaluate_for_debtor(
+                self.get_current_company(),
+                loan.debtor,
+                loan.interest_rate,
+                skip_bonus=form.cleaned_data.get('skip_bonus', False),
+            )
+            loan.bonus_discount_rate = bonus_eval.discount_rate
+            loan.bonus_rule_label = bonus_eval.rule_label if bonus_eval.eligible else ''
             loan.save()
             if loan.status != Loan.STATUS_PENDING_APPROVAL:
                 regenerate_unpaid_promissories(loan)
@@ -639,20 +691,29 @@ def promissory_settle(request, pk):
                     discount_amount=cd['discount_amount'],
                     payment_method=cd['payment_method'],
                     notes=cd['notes'],
+                    user=request.user,
                 )
             except ValidationError as exc:
                 form.add_error(None, exc.message if hasattr(exc, 'message') else str(exc))
             else:
+                trust_suffix = ''
+                if result.total_trust_delta != 0:
+                    debtor = result.loan.debtor
+                    sign = '+' if result.total_trust_delta > 0 else ''
+                    trust_suffix = (
+                        f' | Rating: {sign}{result.total_trust_delta} pts '
+                        f'(Score: {debtor.trust_score} — {debtor.get_trust_tier_display()})'
+                    )
                 if result.loan_fully_paid:
                     messages.success(
                         request,
                         f'Nota Promissória {payment.display_code} quitada! '
-                        f'Borderô {result.loan.display_code} 100% liquidado.',
+                        f'Borderô {result.loan.display_code} 100% liquidado.{trust_suffix}',
                     )
                 elif result.was_fully_paid:
                     messages.success(
                         request,
-                        f'Nota Promissória {payment.display_code} quitada com sucesso!',
+                        f'Nota Promissória {payment.display_code} quitada!{trust_suffix}',
                     )
                 else:
                     messages.success(
@@ -696,7 +757,7 @@ def promissory_reverse(request, pk):
         loan__company=company,
     )
     try:
-        PromissoryPaymentService.reverse(payment=payment)
+        PromissoryPaymentService.reverse(payment=payment, user=request.user)
     except ValidationError as exc:
         messages.error(request, exc.message if hasattr(exc, 'message') else str(exc))
     else:

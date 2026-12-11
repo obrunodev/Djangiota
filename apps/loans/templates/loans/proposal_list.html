@@ -47,12 +47,11 @@
                     <a href="{% url 'customers:client_detail' proposal.debtor.pk %}" class="text-base font-bold text-slate-900 hover:text-emerald-700">
                         {{ proposal.debtor.name }}
                     </a>
-                    {% if proposal.debtor.trust_level == 'high' %}
-                        {% include 'components/badge.html' with text='Confiança Alta' variant='emerald' %}
-                    {% elif proposal.debtor.trust_level == 'medium' %}
-                        {% include 'components/badge.html' with text='Confiança Média' variant='amber' %}
-                    {% else %}
-                        {% include 'components/badge.html' with text='Confiança Baixa' variant='rose' %}
+                    {% include 'components/trust_badge.html' with debtor=proposal.debtor %}
+                    {% if proposal.bonus_discount_rate > 0 %}
+                        <span class="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-800 ring-1 ring-inset ring-emerald-600/25">
+                            ★ Bônus -{{ proposal.bonus_discount_rate }}%
+                        </span>
                     {% endif %}
                     {% if proposal.debtor.is_blocked %}
                         {% include 'components/badge.html' with text='Cliente Bloqueado' variant='rose' %}

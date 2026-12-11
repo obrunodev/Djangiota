@@ -53,6 +53,10 @@
                     {% include 'components/form_field.html' with field=form.installment_frequency %}
                     {% include 'components/form_field.html' with field=form.num_installments %}
                 </div>
+                <label class="mt-4 flex items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-xs text-slate-700 cursor-pointer">
+                    {{ form.skip_bonus }}
+                    <span class="font-medium">{{ form.skip_bonus.label }}</span>
+                </label>
             </div>
 
             <div class="border-t border-slate-100 pt-5">

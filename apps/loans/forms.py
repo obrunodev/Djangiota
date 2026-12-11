@@ -13,6 +13,19 @@ from .services.calculator import BorderoCalculatorService
 class BorderoForm(forms.ModelForm):
     """Formulário para Pedido de Empréstimo ou Emissão/Edição de Borderô."""
 
+    skip_bonus = forms.BooleanField(
+        label='Não aplicar bonificação de bom pagante nesta operação',
+        required=False,
+        widget=forms.CheckboxInput(
+            attrs={
+                'class': (
+                    'h-4 w-4 rounded border-slate-300 text-amber-600 '
+                    'focus:ring-amber-500/30'
+                )
+            }
+        ),
+    )
+
     class Meta:
         model = Loan
         fields = [
@@ -107,6 +120,7 @@ class BorderoForm(forms.ModelForm):
         if self.is_structurally_locked:
             for field_name in self.LOCKED_WHEN_PAID_FIELDS:
                 self.fields[field_name].disabled = True
+            self.fields['skip_bonus'].disabled = True
 
     def clean_debtor(self):
         debtor = self.cleaned_data['debtor']

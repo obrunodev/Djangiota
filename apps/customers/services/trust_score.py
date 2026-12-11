@@ -1,0 +1,299 @@
+from datetime import date
+
+from django.core.exceptions import ValidationError
+from django.db import transaction
+from django.db.models import Sum
+from django.utils import timezone
+
+from apps.customers.models import Debtor, TrustScoreEvent
+
+
+class TrustScoreService:
+    """Motor automático e auditável de Rating de Confiança por cliente (0 a 1000)."""
+
+    POINTS_EARLY_PAYMENT = 30
+    POINTS_ON_TIME_PAYMENT = 20
+    POINTS_BORDERO_CLEAN_BONUS = 50
+
+    POINTS_LATE_LIGHT = -15     # 1 a 7 dias de atraso
+    POINTS_LATE_MODERATE = -40  # 8 a 30 dias de atraso
+    POINTS_LATE_SEVERE = -80    # > 30 dias de atraso
+
+    # Marcos progressivos idempotentes enquanto a promissória permanece vencida em aberto
+    OVERDUE_OPEN_MILESTONES: tuple[tuple[int, int], ...] = (
+        (5, -20),
+        (15, -25),
+        (30, -35),
+    )
+
+    MANUAL_MIN_DELTA = -200
+    MANUAL_MAX_DELTA = 200
+
+    @classmethod
+    def _late_penalty_for_days(cls, days_late: int) -> int:
+        if days_late <= 7:
+            return cls.POINTS_LATE_LIGHT
+        if days_late <= 30:
+            return cls.POINTS_LATE_MODERATE
+        return cls.POINTS_LATE_SEVERE
+
+    @classmethod
+    @transaction.atomic
+    def apply_delta(
+        cls,
+        debtor: Debtor,
+        *,
+        event_type: str,
+        points_delta: int,
+        reason: str,
+        loan=None,
+        payment=None,
+        created_by=None,
+        idempotency_key: str = '',
+    ) -> TrustScoreEvent | None:
+        if idempotency_key and TrustScoreEvent.objects.filter(
+            idempotency_key=idempotency_key
+        ).exists():
+            return None
+
+        locked_debtor = Debtor.objects.select_for_update().get(pk=debtor.pk)
+        score_before = locked_debtor.trust_score
+        score_after = max(0, min(1000, score_before + int(points_delta)))
+        effective_delta = score_after - score_before
+
+        locked_debtor.trust_score = score_after
+        locked_debtor.save()
+
+        # Mantém a instância em memória sincronizada
+        debtor.trust_score = locked_debtor.trust_score
+        debtor.trust_tier = locked_debtor.trust_tier
+        debtor.trust_level = locked_debtor.trust_level
+
+        return TrustScoreEvent.objects.create(
+            debtor=locked_debtor,
+            company=locked_debtor.company,
+            event_type=event_type,
+            points_delta=effective_delta,
+            score_before=score_before,
+            score_after=score_after,
+            reason=reason,
+            loan=loan,
+            payment=payment,
+            idempotency_key=idempotency_key,
+            created_by=created_by,
+        )
+
+    @classmethod
+    @transaction.atomic
+    def on_promissory_settled(cls, settlement_result, *, user=None) -> list[TrustScoreEvent]:
+        """Pontua automaticamente ao quitar uma Nota Promissória e/ou finalizar um Borderô."""
+        if not settlement_result.was_fully_paid:
+            return []
+
+        payment = settlement_result.payment
+        loan = settlement_result.loan
+        debtor = loan.debtor
+        events: list[TrustScoreEvent] = []
+
+        paid_date = payment.paid_date or timezone.localdate()
+        delta_days = (paid_date - payment.due_date).days
+
+        if delta_days < 0:
+            event = cls.apply_delta(
+                debtor,
+                event_type=TrustScoreEvent.EVENT_EARLY_PAYMENT,
+                points_delta=cls.POINTS_EARLY_PAYMENT,
+                reason=(
+                    f'Nota Promissória {payment.display_code} paga com '
+                    f'{abs(delta_days)} dia(s) de antecedência.'
+                ),
+                loan=loan,
+                payment=payment,
+                created_by=user,
+            )
+            if event:
+                events.append(event)
+        elif delta_days == 0:
+            event = cls.apply_delta(
+                debtor,
+                event_type=TrustScoreEvent.EVENT_ON_TIME_PAYMENT,
+                points_delta=cls.POINTS_ON_TIME_PAYMENT,
+                reason=f'Nota Promissória {payment.display_code} quitada exatamente no vencimento.',
+                loan=loan,
+                payment=payment,
+                created_by=user,
+            )
+            if event:
+                events.append(event)
+        else:
+            target_penalty = cls._late_penalty_for_days(delta_days)
+            # Desconta penalidades já aplicadas enquanto a promissória estava vencida em aberto
+            already_penalized = (
+                TrustScoreEvent.objects.filter(
+                    payment=payment,
+                    event_type=TrustScoreEvent.EVENT_OVERDUE_PENALTY,
+                ).aggregate(total=Sum('points_delta'))['total']
+                or 0
+            )
+            remaining_penalty = min(0, target_penalty - already_penalized)
+            if remaining_penalty < 0:
+                event = cls.apply_delta(
+                    debtor,
+                    event_type=TrustScoreEvent.EVENT_LATE_PAYMENT,
+                    points_delta=remaining_penalty,
+                    reason=(
+                        f'Nota Promissória {payment.display_code} quitada com '
+                        f'{delta_days} dia(s) de atraso.'
+                    ),
+                    loan=loan,
+                    payment=payment,
+                    created_by=user,
+                )
+                if event:
+                    events.append(event)
+
+        # Bônus de quitação total do Borderô sem nenhum atraso
+        if settlement_result.loan_fully_paid:
+            from apps.loans.models import LoanPayment
+
+            active_payments = loan.payments.exclude(status=LoanPayment.STATUS_CANCELLED)
+            all_on_time = all(
+                p.paid_date is not None and p.paid_date <= p.due_date for p in active_payments
+            )
+            if all_on_time:
+                clean_event = cls.apply_delta(
+                    debtor,
+                    event_type=TrustScoreEvent.EVENT_BORDERO_CLEAN,
+                    points_delta=cls.POINTS_BORDERO_CLEAN_BONUS,
+                    reason=f'Bônus: Borderô {loan.display_code} quitado 100% sem atrasos.',
+                    loan=loan,
+                    created_by=user,
+                    idempotency_key=f'clean-bordero-{loan.pk}',
+                )
+                if clean_event:
+                    events.append(clean_event)
+
+        return events
+
+    @classmethod
+    @transaction.atomic
+    def on_promissory_reversed(cls, payment, *, user=None) -> list[TrustScoreEvent]:
+        """Reverte os pontos concedidos/deduzidos pela quitação da Nota Promissória estornada."""
+        loan = payment.loan
+        debtor = loan.debtor
+        events: list[TrustScoreEvent] = []
+
+        payment_net = (
+            TrustScoreEvent.objects.filter(
+                payment=payment,
+                event_type__in=[
+                    TrustScoreEvent.EVENT_EARLY_PAYMENT,
+                    TrustScoreEvent.EVENT_ON_TIME_PAYMENT,
+                    TrustScoreEvent.EVENT_LATE_PAYMENT,
+                    TrustScoreEvent.EVENT_REVERSAL,
+                ],
+            ).aggregate(total=Sum('points_delta'))['total']
+            or 0
+        )
+        if payment_net != 0:
+            rev = cls.apply_delta(
+                debtor,
+                event_type=TrustScoreEvent.EVENT_REVERSAL,
+                points_delta=-payment_net,
+                reason=f'Estorno da pontuação referente à Nota Promissória {payment.display_code}.',
+                loan=loan,
+                payment=payment,
+                created_by=user,
+            )
+            if rev:
+                events.append(rev)
+
+        # Se o borderô havia ganhado bônus de quitação limpa, reverte também
+        clean_key = f'clean-bordero-{loan.pk}'
+        clean_event = TrustScoreEvent.objects.filter(idempotency_key=clean_key).first()
+        if clean_event is not None:
+            clean_event.idempotency_key = ''
+            clean_event.save(update_fields=['idempotency_key'])
+            if clean_event.points_delta != 0:
+                rev_clean = cls.apply_delta(
+                    debtor,
+                    event_type=TrustScoreEvent.EVENT_REVERSAL,
+                    points_delta=-clean_event.points_delta,
+                    reason=(
+                        f'Estorno do bônus de quitação limpa do Borderô {loan.display_code} '
+                        'após reabertura de parcela.'
+                    ),
+                    loan=loan,
+                    created_by=user,
+                )
+                if rev_clean:
+                    events.append(rev_clean)
+
+        return events
+
+    @classmethod
+    def apply_overdue_penalties_for_company(
+        cls, company=None, reference_date: date | None = None
+    ) -> int:
+        """Aplica penalidades idempotentes por inadimplência em aberto (sem duplicar)."""
+        from apps.loans.models import Loan, LoanPayment
+
+        ref = reference_date or timezone.localdate()
+        qs = LoanPayment.objects.filter(
+            status__in=[LoanPayment.STATUS_OVERDUE, LoanPayment.STATUS_PARTIALLY_PAID],
+            due_date__lt=ref,
+            loan__status__in=[Loan.STATUS_ACTIVE, Loan.STATUS_OVERDUE],
+        ).select_related('loan', 'loan__debtor')
+        if company is not None:
+            qs = qs.filter(loan__company=company)
+
+        applied_count = 0
+        for payment in qs:
+            days_late = (ref - payment.due_date).days
+            for threshold_days, penalty in cls.OVERDUE_OPEN_MILESTONES:
+                if days_late >= threshold_days:
+                    key = f'overdue-{payment.pk}-d{threshold_days}'
+                    event = cls.apply_delta(
+                        payment.loan.debtor,
+                        event_type=TrustScoreEvent.EVENT_OVERDUE_PENALTY,
+                        points_delta=penalty,
+                        reason=(
+                            f'Inadimplência em aberto: {payment.display_code} '
+                            f'com {days_late} dia(s) de atraso (marco {threshold_days}d).'
+                        ),
+                        loan=payment.loan,
+                        payment=payment,
+                        idempotency_key=key,
+                    )
+                    if event is not None:
+                        applied_count += 1
+        return applied_count
+
+    @classmethod
+    @transaction.atomic
+    def adjust_manually(
+        cls,
+        debtor: Debtor,
+        *,
+        delta: int,
+        reason: str,
+        user,
+    ) -> TrustScoreEvent:
+        clean_reason = (reason or '').strip()
+        if not clean_reason:
+            raise ValidationError('Informe uma justificativa para o ajuste manual de score.')
+        if delta == 0:
+            raise ValidationError('A variação de pontos deve ser diferente de zero.')
+        if delta < cls.MANUAL_MIN_DELTA or delta > cls.MANUAL_MAX_DELTA:
+            raise ValidationError(
+                f'O ajuste manual deve estar entre {cls.MANUAL_MIN_DELTA} e '
+                f'+{cls.MANUAL_MAX_DELTA} pontos.'
+            )
+
+        return cls.apply_delta(
+            debtor,
+            event_type=TrustScoreEvent.EVENT_MANUAL,
+            points_delta=delta,
+            reason=clean_reason,
+            created_by=user,
+        )
