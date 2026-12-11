@@ -4,7 +4,7 @@ from django.forms import inlineformset_factory
 from apps.users.forms import INPUT_CSS
 
 from .models import BonusTierRule, CompanyBonusPolicy, Debtor
-from .validators import format_cpf_cnpj, normalize_digits, validate_cpf_cnpj
+from .validators import format_cpf_cnpj, format_phone_br, normalize_digits, validate_cpf_cnpj
 
 CHECKBOX_CSS = (
     'h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500/30'
@@ -46,12 +46,20 @@ class DebtorForm(forms.ModelForm):
                 attrs={
                     'class': INPUT_CSS,
                     'placeholder': '000.000.000-00 ou 00.000.000/0000-00',
+                    'data-mask': 'cpf-cnpj',
+                    'maxlength': '18',
+                    'inputmode': 'numeric',
+                    'autocomplete': 'off',
                 }
             ),
             'whatsapp': forms.TextInput(
                 attrs={
                     'class': INPUT_CSS,
-                    'placeholder': '+55 11 99999-9999',
+                    'placeholder': '(11) 99999-9999',
+                    'data-mask': 'phone',
+                    'maxlength': '19',
+                    'inputmode': 'tel',
+                    'autocomplete': 'tel',
                 }
             ),
             'email': forms.EmailInput(
@@ -103,6 +111,10 @@ class DebtorForm(forms.ModelForm):
                 'Alterado automaticamente pelo histórico de pagamentos ou via '
                 'ajuste manual auditado na Ficha do Cliente.'
             )
+
+    def clean_whatsapp(self):
+        raw = self.cleaned_data.get('whatsapp', '')
+        return format_phone_br(raw)
 
     def clean_document(self):
         raw = self.cleaned_data.get('document', '')

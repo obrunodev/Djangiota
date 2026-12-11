@@ -10,8 +10,65 @@ from .models import Loan, LoanPayment
 from .services.calculator import BorderoCalculatorService
 
 
+def parse_brl_decimal_str(value):
+    """Normaliza valores em formato BR (1.250,50) ou padrão (1250.50) para string decimal."""
+    if value is None or isinstance(value, (int, float, Decimal)):
+        return value
+    raw = str(value).strip().replace('R$', '').replace(' ', '')
+    if not raw:
+        return raw
+    if ',' in raw:
+        raw = raw.replace('.', '').replace(',', '.')
+    return raw
+
+
+def format_brl_decimal(value) -> str:
+    if value is None or value == '':
+        return ''
+    try:
+        dec = Decimal(str(parse_brl_decimal_str(value))).quantize(Decimal('0.01'))
+    except Exception:
+        return str(value)
+    return f'{dec:,.2f}'.replace(',', 'X').replace('.', ',').replace('X', '.')
+
+
+class BRLDecimalField(forms.DecimalField):
+    """DecimalField com máscara monetária brasileira (1.250,00) aceitando BR e ponto decimal."""
+
+    def __init__(self, *args, placeholder='0,00', **kwargs):
+        kwargs.setdefault(
+            'widget',
+            forms.TextInput(
+                attrs={
+                    'class': INPUT_CSS,
+                    'placeholder': placeholder,
+                    'data-mask': 'currency',
+                    'inputmode': 'decimal',
+                    'autocomplete': 'off',
+                }
+            ),
+        )
+        super().__init__(*args, **kwargs)
+
+    def to_python(self, value):
+        return super().to_python(parse_brl_decimal_str(value))
+
+    def prepare_value(self, value):
+        if isinstance(value, str) and ',' in value:
+            return value
+        return format_brl_decimal(value)
+
+
 class BorderoForm(forms.ModelForm):
     """Formulário para Pedido de Empréstimo ou Emissão/Edição de Borderô."""
+
+    amount_borrowed = BRLDecimalField(
+        label='Valor principal (R$)',
+        max_digits=10,
+        decimal_places=2,
+        min_value=Decimal('0.01'),
+        placeholder='1.000,00',
+    )
 
     skip_bonus = forms.BooleanField(
         label='Não aplicar bonificação de bom pagante nesta operação',
@@ -58,9 +115,6 @@ class BorderoForm(forms.ModelForm):
         }
         widgets = {
             'debtor': forms.Select(attrs={'class': INPUT_CSS}),
-            'amount_borrowed': forms.NumberInput(
-                attrs={'class': INPUT_CSS, 'step': '0.01', 'min': '0.01', 'placeholder': '1000.00'}
-            ),
             'loan_date': forms.DateInput(attrs={'type': 'date', 'class': INPUT_CSS}),
             'first_payment_date': forms.DateInput(attrs={'type': 'date', 'class': INPUT_CSS}),
             'interest_type': forms.Select(attrs={'class': INPUT_CSS}),
@@ -180,34 +234,34 @@ class ProposalRejectForm(forms.Form):
 class PromissorySettleForm(forms.Form):
     """Formulário para dar baixa (total ou parcial) em uma Nota Promissória."""
 
-    received_amount = forms.DecimalField(
+    received_amount = BRLDecimalField(
         label='Valor recebido agora (R$)',
         max_digits=10,
         decimal_places=2,
         min_value=Decimal('0.01'),
-        widget=forms.NumberInput(attrs={'class': INPUT_CSS, 'step': '0.01', 'min': '0.01'}),
+        placeholder='0,00',
     )
     paid_date = forms.DateField(
         label='Data do recebimento',
         widget=forms.DateInput(attrs={'type': 'date', 'class': INPUT_CSS}),
     )
-    late_fee_amount = forms.DecimalField(
+    late_fee_amount = BRLDecimalField(
         label='Multa / Mora (R$)',
         max_digits=10,
         decimal_places=2,
         min_value=Decimal('0.00'),
         required=False,
         initial=Decimal('0.00'),
-        widget=forms.NumberInput(attrs={'class': INPUT_CSS, 'step': '0.01', 'min': '0'}),
+        placeholder='0,00',
     )
-    discount_amount = forms.DecimalField(
+    discount_amount = BRLDecimalField(
         label='Desconto concedido (R$)',
         max_digits=10,
         decimal_places=2,
         min_value=Decimal('0.00'),
         required=False,
         initial=Decimal('0.00'),
-        widget=forms.NumberInput(attrs={'class': INPUT_CSS, 'step': '0.01', 'min': '0'}),
+        placeholder='0,00',
     )
     payment_method = forms.ChoiceField(
         label='Forma de pagamento',

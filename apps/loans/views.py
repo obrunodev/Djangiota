@@ -18,7 +18,12 @@ from apps.users.mixins import (
     resolve_current_company,
 )
 
-from .forms import BorderoForm, PromissorySettleForm, ProposalRejectForm
+from .forms import (
+    BorderoForm,
+    PromissorySettleForm,
+    ProposalRejectForm,
+    parse_brl_decimal_str,
+)
 from .models import Loan, LoanPayment
 from .services.calculator import BorderoCalculatorService, add_months
 from .services.operations import (
@@ -53,8 +58,8 @@ def loan_simulate(request):
     skip_bonus = request.POST.get('skip_bonus') in ('on', 'true', '1', 'True')
 
     try:
-        raw_amount = (request.POST.get('amount_borrowed') or '').replace(',', '.').strip()
-        raw_rate = (request.POST.get('interest_rate') or '0').replace(',', '.').strip()
+        raw_amount = parse_brl_decimal_str(request.POST.get('amount_borrowed') or '')
+        raw_rate = parse_brl_decimal_str(request.POST.get('interest_rate') or '0')
         raw_installments = (request.POST.get('num_installments') or '1').strip()
         raw_loan_date = (request.POST.get('loan_date') or '').strip()
         raw_first_date = (request.POST.get('first_payment_date') or '').strip()

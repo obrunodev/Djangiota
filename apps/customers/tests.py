@@ -14,7 +14,12 @@ from apps.users.models import Company, CompanyMembership
 from .models import CompanyBonusPolicy, Debtor, TrustScoreEvent
 from .services.bonus_policy import BonusPolicyService
 from .services.trust_score import TrustScoreService
-from .validators import build_whatsapp_url, format_cpf_cnpj, validate_cpf_cnpj
+from .validators import (
+    build_whatsapp_url,
+    format_cpf_cnpj,
+    format_phone_br,
+    validate_cpf_cnpj,
+)
 
 User = get_user_model()
 
@@ -36,6 +41,9 @@ class CustomerValidatorTest(TestCase):
     def test_formatting_and_whatsapp_url(self):
         self.assertEqual(format_cpf_cnpj('52998224725'), '529.982.247-25')
         self.assertEqual(format_cpf_cnpj('11222333000181'), '11.222.333/0001-81')
+        self.assertEqual(format_phone_br('11999998888'), '(11) 99999-8888')
+        self.assertEqual(format_phone_br('1133334444'), '(11) 3333-4444')
+        self.assertEqual(format_phone_br('5511999998888'), '+55 (11) 99999-8888')
         self.assertEqual(build_whatsapp_url('(11) 99999-8888'), 'https://wa.me/5511999998888')
         self.assertIn('?text=', build_whatsapp_url('11999998888', 'Olá teste'))
 

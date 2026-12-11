@@ -271,8 +271,8 @@ class BorderoProposalAndPromissoryFlowTest(TestCase):
             reverse('loan-simulate'),
             {
                 'debtor': self.debtor_a.pk,
-                'amount_borrowed': '1000.00',
-                'interest_rate': '10.00',
+                'amount_borrowed': '1.000,00',
+                'interest_rate': '10,00',
                 'interest_type': Loan.INTEREST_FIXED_PERCENT,
                 'installment_frequency': Loan.FREQ_MONTHLY,
                 'num_installments': '2',
@@ -282,6 +282,31 @@ class BorderoProposalAndPromissoryFlowTest(TestCase):
         )
         self.assertEqual(sim_resp.status_code, 200)
         self.assertContains(sim_resp, '1100,00' if ',' in sim_resp.content.decode() else '1100.00')
+
+        # Cria borderô enviando valor com máscara monetária BR (1.500,50)
+        create_resp = self.client.post(
+            reverse('loan-create'),
+            {
+                'debtor': self.debtor_a.pk,
+                'amount_borrowed': '1.500,50',
+                'loan_date': today.isoformat(),
+                'first_payment_date': (today + timedelta(days=30)).isoformat(),
+                'interest_type': Loan.INTEREST_FIXED_PERCENT,
+                'interest_rate': '10.00',
+                'installment_frequency': Loan.FREQ_MONTHLY,
+                'num_installments': '1',
+                'late_fee_percent': '2.00',
+                'daily_interest_percent': '0.033',
+                'purpose': 'Teste máscara BRL',
+                'notes': '',
+            },
+        )
+        self.assertEqual(create_resp.status_code, 302)
+        self.assertTrue(
+            Loan.objects.filter(
+                company=self.company_a, amount_borrowed=Decimal('1500.50')
+            ).exists()
+        )
 
         prom_list = self.client.get(reverse('promissory-list'))
         self.assertEqual(prom_list.status_code, 200)

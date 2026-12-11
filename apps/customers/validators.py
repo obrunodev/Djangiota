@@ -64,6 +64,22 @@ def format_cpf_cnpj(value: str) -> str:
     return value or ''
 
 
+def format_phone_br(value: str) -> str:
+    digits = normalize_digits(value)
+    if not digits:
+        return ''
+    if digits.startswith('55') and len(digits) in (12, 13):
+        local = digits[2:]
+        if len(local) == 11:
+            return f'+55 ({local[:2]}) {local[2:7]}-{local[7:]}'
+        return f'+55 ({local[:2]}) {local[2:6]}-{local[6:]}'
+    if len(digits) == 11:
+        return f'({digits[:2]}) {digits[2:7]}-{digits[7:]}'
+    if len(digits) == 10:
+        return f'({digits[:2]}) {digits[2:6]}-{digits[6:]}'
+    return value.strip()
+
+
 def build_whatsapp_url(phone: str, message: str = '') -> str:
     digits = normalize_digits(phone)
     if not digits:
