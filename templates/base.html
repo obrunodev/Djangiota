@@ -28,6 +28,7 @@
         };
     </script>
     <link rel="stylesheet" href="{% static 'css/app.css' %}" />
+    <link rel="stylesheet" href="{% static 'css/shark.css' %}" />
     <script src="https://unpkg.com/htmx.org@2.0.4" defer></script>
     <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.9/dist/cdn.min.js"></script>
     {% block extra_head %}{% endblock %}
@@ -226,7 +227,7 @@
                         <span class="font-semibold text-slate-300">MVP Djangiota</span>
                         <span class="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-400">
                             <span class="h-1.5 w-1.5 rounded-full bg-emerald-400"></span>
-                            Fase 3
+                            MVP v1.0
                         </span>
                     </div>
                     <p class="mt-1 text-[11px] leading-relaxed text-slate-400">
@@ -402,11 +403,14 @@
     </div>
     {% endwith %}
 
-    <!-- Slot global para o Avatar do Tubarão (Fase 4) -->
+    <!-- Avatar Interativo do Tubarão -->
     <div id="shark-widget-root" class="no-print">
-        {% block shark_widget %}{% endblock %}
+        {% block shark_widget %}
+            {% include 'components/shark_avatar.html' %}
+        {% endblock %}
     </div>
 
+    <script src="{% static 'js/shark.js' %}" defer></script>
     {% block extra_scripts %}{% endblock %}
 </body>
 </html>

@@ -8,5 +8,6 @@ urlpatterns = [
     path('companies/', include('apps.users.urls', namespace='users')),
     path('customers/', include('apps.customers.urls', namespace='customers')),
     path('loans/', include('apps.loans.urls')),
+    path('api/shark/', include('apps.shark.urls', namespace='shark')),
     path('admin/', admin.site.urls),
 ]

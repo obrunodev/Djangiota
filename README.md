@@ -1,66 +1,61 @@
 # 🦈 Djangiota
 
-Sistema financeiro para gestão formalizada de operações de crédito, borderôs, notas promissórias e rating de confiança por cliente.
+Sistema web para gestão formalizada de operações de crédito pessoal/empresarial utilizando **Borderôs**, **Notas Promissórias**, **Rating de Confiança dinâmico com Bonificação de juros** e um **Avatar Interativo de Tubarão** que monitora a carteira em tempo real.
+
+## ✨ Funcionalidades do MVP
+
+- **Multi-empresa (Carteiras Isoladas):** login/cadastro próprios, onboarding de carteira e isolamento multi-tenant completo.
+- **Clientes (Sacados):** cadastro com CPF/CNPJ validado, endereço, bloqueio manual, atalho WhatsApp (`wa.me`), Ficha Financeira completa e **Rating de Confiança (0–1000)**.
+- **Pedidos -> Borderôs -> Notas Promissórias:** fila de pedidos pendentes para análise/aprovação, emissão automática de Borderôs (`BRD-YYYY-NNNN`) e Notas Promissórias (`NP-YYYY-NNNN-XX/YY`), simulador HTMX ao vivo, baixas totais/parciais, estornos, sincronização de atrasos e **impressão formal A4/PDF** com valor e data por extenso.
+- **Rating de Confiança & Bonificação:** motor automático de ganho/perda de pontos por pagamento antecipado (`+30`), em dia (`+20`), borderô quitado sem atrasos (`+50`) e atrasos (`-15` a `-80`, com penalidades idempotentes), extrato auditável e política configurável por empresa para **juros reduzidos a bons pagantes**.
+- **Avatar Interativo do Tubarão:** mascote SVG animado que nada pela tela com 4 expressões (`calm`, `alert`, `angry`, `celebrating`), balões de fala sobre pendências reais, CTAs diretos, Central do Radar, Modo Barbatana (minimizado) e reações instantâneas.
+- **Dashboard Executivo:** KPIs reais (Capital na Rua, Juros Projetados, Recebido no Mês, Inadimplência, Pedidos Pendentes), gráfico 6 meses Previsto × Recebido e Radar de Confiança.
 
 ## 🛠️ Stack
 
-- **Linguagem**: Python 3.14+
-- **Framework**: Django 6
-- **Frontend**: Tailwind CSS + HTMX + Alpine.js
-- **Banco**: PostgreSQL (Produção/Docker) | SQLite (Local automático quando `DB_NAME` está vazio)
-- **Gerenciador**: `uv`
-- **Configuração**: Pydantic Settings (`.env`)
-- **Testes & Lint**: `pytest`, `pytest-django`, `ruff`
-- **Infra**: Docker & Docker Compose
+- **Backend:** Python 3.14+ • Django 6 • Pydantic Settings • `uv`
+- **Frontend:** Tailwind CSS • HTMX • Alpine.js • SVG + Vanilla JS leve
+- **Banco:** PostgreSQL (Produção/Docker) | SQLite (automático localmente quando `DB_NAME` está vazio)
+- **Qualidade:** `pytest`, `pytest-django`, `ruff` e GitHub Actions CI
 
-## 📌 Requisitos
+## 🚀 Como Rodar (Local com Demo Pronta)
 
-- `uv` (Gerenciador de pacotes Python)
-- Python 3.14+ (para rodar localmente sem Docker)
-- Docker & Docker Compose (opcional)
-
-## 🚀 Como Rodar
-
-### Opção 1: Local (SQLite automático)
-
-1. Copie `.env.sample` para `.env` mantendo `DB_NAME=` vazio.
-2. Instale as dependências:
+1. Copie `.env.sample` para `.env` (mantenha `DB_NAME=` vazio para SQLite local).
+2. Instale dependências, aplique migrations e popule o ambiente de demonstração:
    ```bash
    uv sync
-   ```
-3. Aplique as migrações e crie um usuário:
-   ```bash
    uv run python manage.py migrate
-   uv run python manage.py createsuperuser
+   uv run python manage.py seed_demo --reset
    ```
-4. Inicie o servidor:
+3. Inicie o servidor:
    ```bash
    uv run python manage.py runserver
    ```
-5. Acesse `http://127.0.0.1:8000` (o login próprio está em `/auth/login/`).
+4. Acesse `http://127.0.0.1:8000` com `admin` / `admin123`.
+   - **`Djangiota Demo`**: carteira completa com pedidos pendentes, promissórias atrasadas, vencimentos de hoje e clientes em todas as faixas de score (Tubarão em alerta/caçador).
+   - **`Águas Calmas Crédito`**: segunda carteira 100% em dia (troque na sidebar para ver o Tubarão no modo tranquilo de óculos escuros!).
 
-### Opção 2: Com Docker (PostgreSQL)
+## 🐳 Docker (PostgreSQL)
 
-Preencha `DB_NAME`, `DB_USER`, `DB_PASSWORD` e `DB_HOST=db` no `.env` e use o `Makefile`:
+Preencha `DB_NAME`, `DB_USER`, `DB_PASSWORD` e `DB_HOST=db` no `.env`:
 
 ```bash
-make up        # Sobe os containers (web, postgres, redis)
-make migrate   # Roda as migrações
-make superuser # Cria o superusuário
-make test      # Executa a suíte pytest no container
+make up
+make migrate
+make superuser
 ```
 
-## 🧪 Testes e Qualidade
+## 🧪 Testes & Lint
 
 ```bash
-uv run pytest
+uv run pytest -v
 uv run ruff check .
 ```
 
-## 🏗️ Estrutura
+## 🏗️ Estrutura do Projeto
 
-- **apps/users/**: Autenticação própria, empresas (multi-tenant), membros e mixins de isolamento.
-- **apps/customers/**: Clientes (sacados) e rating de confiança.
-- **apps/loans/**: Dashboard, empréstimos/borderôs e parcelas/notas promissórias.
-- **core/**: Configurações globais (`settings.py`, `config.py`, `urls.py`).
-- **templates/**: Design system base (`base.html`, `base_auth.html`) e componentes reutilizáveis.
+- **`apps/users/`**: Autenticação própria, empresas (multi-tenant), mixins de isolamento e comando `seed_demo`.
+- **`apps/customers/`**: Clientes (sacados), validadores CPF/CNPJ, Rating de Confiança (`TrustScoreService`) e Política de Bonificação (`BonusPolicyService`).
+- **`apps/loans/`**: Dashboard Executivo, Pedidos, Borderôs, Notas Promissórias, motor financeiro (`BorderoCalculatorService`), baixas (`PromissoryPaymentService`) e layouts de impressão.
+- **`apps/shark/`**: Motor de briefing de pendências (`SharkAdvisorService`) e endpoints `/api/shark/briefing/` e `/api/shark/dismiss/`.
+- **`templates/` & `static/`**: Design System Tailwind/HTMX/Alpine, layouts de impressão A4 e Avatar do Tubarão (`shark_avatar.html`, `shark.css`, `shark.js`).

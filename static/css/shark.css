@@ -1,0 +1,205 @@
+/* ==========================================================================
+   Djangiota — Avatar Interativo do Tubarão
+   ========================================================================== */
+
+#djangiota-shark-stage {
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    z-index: 40;
+    overflow: hidden;
+}
+
+#shark-actor {
+    position: fixed;
+    left: 0;
+    top: 0;
+    pointer-events: none;
+    will-change: transform;
+    z-index: 42;
+}
+
+.shark-body-btn {
+    position: relative;
+    pointer-events: auto;
+    cursor: pointer;
+    background: transparent;
+    border: 0;
+    padding: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 112px;
+    height: 78px;
+    transition: filter 200ms ease;
+}
+
+.shark-body-btn:hover {
+    filter: drop-shadow(0 10px 18px rgba(15, 23, 42, 0.25));
+}
+
+.shark-svg-wrap {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: transform 280ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.shark-svg-wrap.facing-left {
+    transform: scaleX(-1);
+}
+
+.shark-svg {
+    width: 110px;
+    height: 74px;
+    overflow: visible;
+    animation: shark-bob 2.8s ease-in-out infinite;
+    filter: drop-shadow(0 8px 14px rgba(9, 24, 38, 0.22));
+}
+
+.shark-tail {
+    transform-box: fill-box;
+    transform-origin: 95% 50%;
+    animation: shark-tail-wag 0.9s ease-in-out infinite;
+}
+
+.shark-pectoral {
+    transform-box: fill-box;
+    transform-origin: 65% 20%;
+    animation: shark-fin-wave 1.8s ease-in-out infinite;
+}
+
+.shark-bubble-dot {
+    animation: shark-bubble-rise 2.4s ease-in infinite;
+}
+
+.shark-bubble-dot-2 {
+    animation: shark-bubble-rise 2.4s ease-in 1.1s infinite;
+}
+
+/* Estados de Mood */
+#shark-actor[data-mood="angry"] .shark-svg {
+    filter: drop-shadow(0 0 14px rgba(225, 29, 72, 0.45));
+}
+
+#shark-actor[data-mood="celebrating"] .shark-svg {
+    filter: drop-shadow(0 0 14px rgba(245, 158, 11, 0.45));
+    animation: shark-celebrate 0.8s ease-in-out infinite;
+}
+
+#shark-actor[data-mood="alert"] .shark-svg {
+    filter: drop-shadow(0 0 12px rgba(245, 158, 11, 0.35));
+}
+
+/* Visibilidade das expressões no SVG */
+.shark-expr { display: none; }
+#shark-actor[data-mood="calm"] .shark-expr-calm { display: inline; }
+#shark-actor[data-mood="alert"] .shark-expr-alert { display: inline; }
+#shark-actor[data-mood="angry"] .shark-expr-angry { display: inline; }
+#shark-actor[data-mood="celebrating"] .shark-expr-celebrating { display: inline; }
+
+/* Balão de Fala */
+#shark-bubble {
+    position: absolute;
+    bottom: 84px;
+    width: 310px;
+    max-width: calc(100vw - 24px);
+    pointer-events: auto;
+    transition: opacity 220ms ease, transform 220ms ease;
+    transform-origin: bottom center;
+}
+
+#shark-bubble.is-hidden {
+    opacity: 0;
+    pointer-events: none;
+    transform: translateY(8px) scale(0.96);
+}
+
+#shark-bubble.align-left {
+    left: 0;
+}
+
+#shark-bubble.align-right {
+    right: 0;
+}
+
+#shark-bubble.align-center {
+    left: 50%;
+    transform: translateX(-50%);
+}
+
+#shark-bubble.align-center.is-hidden {
+    transform: translateX(-50%) translateY(8px) scale(0.96);
+}
+
+/* Painel Central do Tubarão */
+#shark-panel {
+    position: fixed;
+    right: 20px;
+    bottom: 96px;
+    width: 360px;
+    max-width: calc(100vw - 24px);
+    max-height: 70vh;
+    pointer-events: auto;
+    z-index: 45;
+    transition: opacity 180ms ease, transform 180ms ease;
+}
+
+#shark-panel.is-hidden {
+    opacity: 0;
+    pointer-events: none;
+    transform: translateY(10px) scale(0.97);
+}
+
+/* Modo Barbatana (Minimizado) */
+#shark-fin-minimized {
+    position: fixed;
+    right: 20px;
+    bottom: 20px;
+    pointer-events: auto;
+    z-index: 44;
+    animation: shark-bob 3.2s ease-in-out infinite;
+}
+
+#shark-fin-minimized.is-hidden {
+    display: none;
+}
+
+@keyframes shark-bob {
+    0%, 100% { transform: translateY(0px) rotate(0deg); }
+    50% { transform: translateY(-5px) rotate(-1.5deg); }
+}
+
+@keyframes shark-celebrate {
+    0%, 100% { transform: translateY(0px) rotate(-2deg) scale(1); }
+    50% { transform: translateY(-9px) rotate(3deg) scale(1.04); }
+}
+
+@keyframes shark-tail-wag {
+    0%, 100% { transform: rotate(-10deg); }
+    50% { transform: rotate(12deg); }
+}
+
+@keyframes shark-fin-wave {
+    0%, 100% { transform: rotate(0deg); }
+    50% { transform: rotate(9deg); }
+}
+
+@keyframes shark-bubble-rise {
+    0% { opacity: 0; transform: translateY(4px) scale(0.7); }
+    35% { opacity: 0.75; }
+    100% { opacity: 0; transform: translateY(-16px) scale(1.15); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .shark-svg,
+    .shark-tail,
+    .shark-pectoral,
+    .shark-bubble-dot,
+    .shark-bubble-dot-2,
+    #shark-fin-minimized {
+        animation: none !important;
+    }
+}

@@ -1,14 +1,17 @@
 {% extends "base.html" %}
 
-{% block title %}Dashboard — Djangiota{% endblock %}
-{% block page_title %}Dashboard Financeiro{% endblock %}
+{% block title %}Dashboard Executivo — Djangiota{% endblock %}
+{% block page_title %}Dashboard Executivo{% endblock %}
 
 {% block page_actions %}
-<div class="flex items-center gap-2">
-    <a href="{% url 'proposal-create' %}" class="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm font-semibold text-slate-700 shadow-xs transition hover:bg-slate-50">
-        + Novo pedido
+<div class="flex flex-wrap items-center gap-2">
+    <a href="{% url 'customers:client_create' %}" class="hidden sm:inline-flex items-center rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 shadow-xs transition hover:bg-slate-50">
+        + Cliente
     </a>
-    <a href="{% url 'loan-create' %}" class="inline-flex items-center gap-2 rounded-xl bg-abyss-900 px-4 py-2 text-sm font-semibold text-white shadow-xs transition hover:bg-abyss-800">
+    <a href="{% url 'proposal-create' %}" class="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800 shadow-xs transition hover:bg-amber-100">
+        + Pedido
+    </a>
+    <a href="{% url 'loan-create' %}" class="inline-flex items-center gap-1.5 rounded-xl bg-abyss-900 px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-abyss-800">
         <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m7.5-7.5h-15"/></svg>
         Emitir borderô
     </a>
@@ -16,45 +19,54 @@
 {% endblock %}
 
 {% block content %}
-<!-- KPIs -->
-<div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+<!-- KPIs Executivos -->
+<div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
     <div class="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs">
-        <div class="flex items-center justify-between gap-3">
-            <span class="text-xs font-semibold uppercase tracking-wider text-slate-500">Borderôs em aberto</span>
+        <div class="flex items-center justify-between">
+            <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Capital na rua</span>
             <span class="h-2.5 w-2.5 rounded-full bg-sky-500"></span>
         </div>
-        <p class="mt-3 text-2xl font-extrabold tracking-tight text-slate-900">{{ stats.total_active_loans }}</p>
-        <p class="mt-1 text-xs text-slate-500">{{ stats.pending_proposals_count }} pedido{{ stats.pending_proposals_count|pluralize }} pendente{{ stats.pending_proposals_count|pluralize }}</p>
+        <p class="mt-2.5 text-xl font-extrabold tracking-tight text-slate-900">R$ {{ stats.capital_on_street|floatformat:2 }}</p>
+        <p class="mt-1 text-xs text-slate-500">{{ stats.total_active_loans }} borderô{{ stats.total_active_loans|pluralize }} em aberto</p>
     </div>
 
     <div class="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs">
-        <div class="flex items-center justify-between gap-3">
-            <span class="text-xs font-semibold uppercase tracking-wider text-slate-500">Capital na rua</span>
+        <div class="flex items-center justify-between">
+            <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Juros projetados</span>
             <span class="h-2.5 w-2.5 rounded-full bg-amber-500"></span>
         </div>
-        <p class="mt-3 text-2xl font-extrabold tracking-tight text-slate-900">R$ {{ stats.total_borrowed|floatformat:2 }}</p>
-        <p class="mt-1 text-xs text-slate-500">Total c/ juros: R$ {{ stats.total_with_interest|floatformat:2 }}</p>
+        <p class="mt-2.5 text-xl font-extrabold tracking-tight text-amber-700">R$ {{ stats.projected_interest|floatformat:2 }}</p>
+        <p class="mt-1 text-xs text-slate-500">Carteira ativa atual</p>
     </div>
 
     <div class="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs">
-        <div class="flex items-center justify-between gap-3">
-            <span class="text-xs font-semibold uppercase tracking-wider text-slate-500">Já recebido</span>
+        <div class="flex items-center justify-between">
+            <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Recebido no mês</span>
             <span class="h-2.5 w-2.5 rounded-full bg-emerald-500"></span>
         </div>
-        <p class="mt-3 text-2xl font-extrabold tracking-tight text-emerald-700">R$ {{ stats.total_paid|floatformat:2 }}</p>
-        <p class="mt-1 text-xs text-slate-500">Promissórias baixadas</p>
+        <p class="mt-2.5 text-xl font-extrabold tracking-tight text-emerald-700">R$ {{ stats.received_this_month|floatformat:2 }}</p>
+        <p class="mt-1 text-xs text-slate-500">Acumulado: R$ {{ stats.total_paid|floatformat:2 }}</p>
     </div>
 
-    <div class="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs">
-        <div class="flex items-center justify-between gap-3">
-            <span class="text-xs font-semibold uppercase tracking-wider text-slate-500">Promissórias atrasadas</span>
+    <div class="rounded-2xl border {% if stats.overdue_count %}border-rose-200 bg-rose-50/30{% else %}border-slate-200/80 bg-white{% endif %} p-5 shadow-xs">
+        <div class="flex items-center justify-between">
+            <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Em atraso</span>
             <span class="h-2.5 w-2.5 rounded-full {% if stats.overdue_count %}bg-rose-500{% else %}bg-emerald-500{% endif %}"></span>
         </div>
-        <p class="mt-3 text-2xl font-extrabold tracking-tight {% if stats.overdue_count %}text-rose-700{% else %}text-emerald-700{% endif %}">
-            {{ stats.overdue_count }}
+        <p class="mt-2.5 text-xl font-extrabold tracking-tight {% if stats.overdue_count %}text-rose-700{% else %}text-emerald-700{% endif %}">
+            R$ {{ stats.overdue_total|floatformat:2 }}
         </p>
+        <p class="mt-1 text-xs text-slate-500">{{ stats.overdue_count }} título{{ stats.overdue_count|pluralize }} • {{ stats.default_rate }}% inadimp.</p>
+    </div>
+
+    <div class="rounded-2xl border {% if stats.pending_proposals_count %}border-amber-200 bg-amber-50/40{% else %}border-slate-200/80 bg-white{% endif %} p-5 shadow-xs">
+        <div class="flex items-center justify-between">
+            <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Pedidos pendentes</span>
+            <span class="h-2.5 w-2.5 rounded-full bg-amber-500"></span>
+        </div>
+        <p class="mt-2.5 text-xl font-extrabold tracking-tight text-amber-800">{{ stats.pending_proposals_count }}</p>
         <p class="mt-1 text-xs text-slate-500">
-            <a href="{% url 'promissory-list' %}?tab=overdue" class="hover:underline">Abrir central de cobrança →</a>
+            <a href="{% url 'proposal-list' %}" class="hover:underline">R$ {{ stats.pending_volume|floatformat:2 }} em análise →</a>
         </p>
     </div>
 </div>
@@ -63,14 +75,15 @@
 <!-- Alerta rápido de Pedidos Pendentes -->
 <section class="overflow-hidden rounded-2xl border border-amber-200 bg-amber-50/60 shadow-xs">
     <div class="flex items-center justify-between border-b border-amber-200/70 px-5 py-3.5">
-        <h2 class="text-sm font-bold text-amber-950">Pedidos de empréstimo aguardando sua aprovação</h2>
+        <h2 class="text-sm font-bold text-amber-950">Pedidos aguardando aprovação</h2>
         <a href="{% url 'proposal-list' %}" class="text-xs font-semibold text-amber-800 hover:underline">Ver fila completa →</a>
     </div>
     <div class="divide-y divide-amber-200/60">
         {% for proposal in pending_proposals %}
         <div class="flex flex-wrap items-center justify-between gap-3 px-5 py-3 text-sm">
-            <div>
+            <div class="flex flex-wrap items-center gap-2">
                 <span class="font-bold text-slate-900">{{ proposal.debtor.name }}</span>
+                {% include 'components/trust_badge.html' with debtor=proposal.debtor %}
                 <span class="text-slate-600">• R$ {{ proposal.amount_borrowed|floatformat:2 }} ({{ proposal.num_installments }}x)</span>
             </div>
             <a href="{% url 'proposal-review' proposal.pk %}" class="rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-500">
@@ -82,9 +95,99 @@
 </section>
 {% endif %}
 
-<!-- Painéis Operacionais -->
+<!-- Gráfico Fluxo 6 Meses + Radar de Confiança -->
+<div class="grid gap-6 lg:grid-cols-12">
+    <!-- Gráfico Previsto x Recebido -->
+    <section class="lg:col-span-7 rounded-2xl border border-slate-200/80 bg-white p-6 shadow-xs flex flex-col justify-between">
+        <div class="flex flex-wrap items-center justify-between gap-3 mb-5">
+            <div>
+                <h2 class="text-sm font-bold text-slate-900">Fluxo de Caixa: Previsto × Recebido</h2>
+                <p class="text-xs text-slate-500">Últimos 3 meses, mês atual e próximos 2 meses</p>
+            </div>
+            <div class="flex items-center gap-3 text-[11px] font-semibold text-slate-600">
+                <span class="inline-flex items-center gap-1.5"><span class="h-2.5 w-2.5 rounded-sm bg-slate-300"></span>Previsto</span>
+                <span class="inline-flex items-center gap-1.5"><span class="h-2.5 w-2.5 rounded-sm bg-emerald-500"></span>Recebido</span>
+            </div>
+        </div>
+
+        <div class="grid grid-cols-6 gap-3 items-end h-48 pt-4 border-b border-slate-100">
+            {% for m in chart_months %}
+            <div class="flex flex-col items-center h-full justify-end group">
+                <div class="flex items-end justify-center gap-1.5 w-full h-36">
+                    <div
+                        class="w-4 sm:w-5 rounded-t-md bg-slate-200 transition-all group-hover:bg-slate-300"
+                        style="height: {% if m.expected_pct > 0 %}{{ m.expected_pct }}%{% else %}3px{% endif %}"
+                        title="Previsto ({{ m.label }}): R$ {{ m.expected|floatformat:2 }}"
+                    ></div>
+                    <div
+                        class="w-4 sm:w-5 rounded-t-md bg-emerald-500 transition-all group-hover:bg-emerald-400"
+                        style="height: {% if m.received_pct > 0 %}{{ m.received_pct }}%{% else %}3px{% endif %}"
+                        title="Recebido ({{ m.label }}): R$ {{ m.received|floatformat:2 }}"
+                    ></div>
+                </div>
+                <span class="mt-2 text-[11px] font-semibold {% if m.is_current %}text-emerald-700 font-bold{% else %}text-slate-500{% endif %}">
+                    {{ m.label }}
+                </span>
+            </div>
+            {% endfor %}
+        </div>
+    </section>
+
+    <!-- Radar de Confiança -->
+    <section class="lg:col-span-5 rounded-2xl border border-slate-200/80 bg-white p-6 shadow-xs space-y-5">
+        <div class="flex items-center justify-between gap-2">
+            <div>
+                <h2 class="text-sm font-bold text-slate-900">Radar de Confiança</h2>
+                <p class="text-xs text-slate-500">
+                    Bonificação:
+                    {% if bonus_policy.is_enabled %}
+                        <span class="font-semibold text-emerald-700">Ativa</span>
+                    {% else %}
+                        <span class="font-semibold text-slate-500">Desativada</span>
+                    {% endif %}
+                </p>
+            </div>
+            <a href="{% url 'customers:bonus_policy' %}" class="text-xs font-semibold text-emerald-700 hover:underline">Configurar →</a>
+        </div>
+
+        <div class="space-y-3">
+            <div>
+                <p class="text-[11px] font-bold uppercase tracking-wider text-emerald-700 mb-2">★ Top Bons Pagantes &amp; VIPs</p>
+                {% if top_good_payers %}
+                <div class="space-y-1.5">
+                    {% for client in top_good_payers %}
+                    <a href="{% url 'customers:client_detail' client.pk %}" class="flex items-center justify-between rounded-xl px-2.5 py-1.5 text-xs hover:bg-emerald-50/50 transition">
+                        <span class="font-semibold text-slate-800 truncate">{{ client.name }}</span>
+                        {% include 'components/trust_badge.html' with debtor=client %}
+                    </a>
+                    {% endfor %}
+                </div>
+                {% else %}
+                <p class="text-xs text-slate-400">Nenhum cliente com score &ge; 700 ainda.</p>
+                {% endif %}
+            </div>
+
+            <div class="border-t border-slate-100 pt-3">
+                <p class="text-[11px] font-bold uppercase tracking-wider text-rose-700 mb-2">⚠ Atenção &amp; Risco Alto</p>
+                {% if risk_debtors %}
+                <div class="space-y-1.5">
+                    {% for client in risk_debtors %}
+                    <a href="{% url 'customers:client_detail' client.pk %}" class="flex items-center justify-between rounded-xl px-2.5 py-1.5 text-xs hover:bg-rose-50/50 transition">
+                        <span class="font-semibold text-slate-800 truncate">{{ client.name }}</span>
+                        {% include 'components/trust_badge.html' with debtor=client %}
+                    </a>
+                    {% endfor %}
+                </div>
+                {% else %}
+                <p class="text-xs text-slate-400">Nenhum cliente em faixa de risco no momento.</p>
+                {% endif %}
+            </div>
+        </div>
+    </section>
+</div>
+
+<!-- Painéis Operacionais: Atrasadas x Próximos 7 Dias -->
 <div class="grid gap-6 lg:grid-cols-2">
-    <!-- Promissórias Atrasadas -->
     <section class="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-xs">
         <div class="flex items-center justify-between border-b border-slate-100 px-5 py-4">
             <h2 class="text-sm font-bold text-slate-900">Notas Promissórias vencidas</h2>
@@ -92,7 +195,7 @@
         </div>
         <div class="divide-y divide-slate-100">
             {% for payment in overdue_payments %}
-            <div class="flex items-center justify-between gap-4 px-5 py-3.5 hover:bg-rose-50/40">
+            <div class="flex items-center justify-between gap-3 px-5 py-3.5 hover:bg-rose-50/40">
                 <div class="min-w-0">
                     <a href="{% url 'loan-detail' payment.loan_id %}" class="truncate text-sm font-semibold text-slate-900 hover:text-emerald-700">
                         {{ payment.loan.debtor.name }}
@@ -101,9 +204,14 @@
                         {{ payment.display_code }} • Venceu {{ payment.due_date|date:"d/m/Y" }} ({{ payment.days_overdue }}d)
                     </p>
                 </div>
-                <div class="flex items-center gap-2 shrink-0">
-                    <span class="text-sm font-bold text-rose-700">R$ {{ payment.remaining_amount|floatformat:2 }}</span>
+                <div class="flex items-center gap-1.5 shrink-0">
+                    <span class="text-sm font-bold text-rose-700 mr-1">R$ {{ payment.remaining_amount|floatformat:2 }}</span>
                     <a href="{% url 'promissory-settle' payment.pk %}" class="rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-500">Baixar</a>
+                    {% with wa_url=payment.whatsapp_collection_url %}
+                        {% if wa_url %}
+                        <a href="{{ wa_url }}" target="_blank" rel="noopener noreferrer" class="rounded-lg border border-emerald-200 px-2 py-1 text-xs font-semibold text-emerald-700 hover:bg-emerald-50">WA</a>
+                        {% endif %}
+                    {% endwith %}
                 </div>
             </div>
             {% empty %}
@@ -112,15 +220,14 @@
         </div>
     </section>
 
-    <!-- Próximos Vencimentos -->
     <section class="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-xs">
         <div class="flex items-center justify-between border-b border-slate-100 px-5 py-4">
-            <h2 class="text-sm font-bold text-slate-900">Próximos vencimentos</h2>
-            <a href="{% url 'promissory-list' %}?tab=next_7_days" class="text-xs font-semibold text-emerald-700 hover:underline">Ver todos →</a>
+            <h2 class="text-sm font-bold text-slate-900">Próximos vencimentos (7 dias)</h2>
+            <a href="{% url 'promissory-list' %}?tab=next_7_days" class="text-xs font-semibold text-emerald-700 hover:underline">Central completa →</a>
         </div>
         <div class="divide-y divide-slate-100">
             {% for payment in upcoming_payments %}
-            <div class="flex items-center justify-between gap-4 px-5 py-3.5 hover:bg-slate-50">
+            <div class="flex items-center justify-between gap-3 px-5 py-3.5 hover:bg-slate-50">
                 <div class="min-w-0">
                     <a href="{% url 'loan-detail' payment.loan_id %}" class="truncate text-sm font-semibold text-slate-900 hover:text-emerald-700">
                         {{ payment.loan.debtor.name }}
@@ -133,58 +240,14 @@
                 </div>
             </div>
             {% empty %}
-            <p class="px-5 py-8 text-center text-sm text-slate-500">Nenhuma nota promissória programada.</p>
+            <p class="px-5 py-8 text-center text-sm text-slate-500">Nenhum vencimento nos próximos 7 dias.</p>
             {% endfor %}
         </div>
     </section>
 </div>
 
-<!-- Borderôs Ativos Recentes -->
-<section class="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-xs">
-    <div class="flex items-center justify-between border-b border-slate-100 px-5 py-4">
-        <h2 class="text-sm font-bold text-slate-900">Borderôs recentes em aberto</h2>
-        <a href="{% url 'loan-list' %}" class="text-xs font-semibold text-emerald-700 hover:text-emerald-600">Ver todos →</a>
-    </div>
-    {% if active_loans %}
-    <div class="overflow-x-auto">
-        <table class="min-w-full divide-y divide-slate-200/80 text-sm">
-            <thead class="bg-slate-50/80 text-left text-xs font-semibold uppercase tracking-wider text-slate-500">
-                <tr>
-                    <th class="px-5 py-3">Borderô / Sacado</th>
-                    <th class="px-5 py-3">Valores</th>
-                    <th class="px-5 py-3">Taxa</th>
-                    <th class="px-5 py-3">Promissórias</th>
-                    <th class="px-5 py-3 text-right">Ações</th>
-                </tr>
-            </thead>
-            <tbody class="divide-y divide-slate-100">
-                {% for loan in active_loans %}
-                <tr class="hover:bg-slate-50/70">
-                    <td class="px-5 py-3.5">
-                        <p class="font-bold text-slate-900">{{ loan.display_code }}</p>
-                        <p class="text-xs text-slate-500">{{ loan.debtor.name }}</p>
-                    </td>
-                    <td class="px-5 py-3.5">
-                        <p class="font-semibold text-slate-900">R$ {{ loan.amount_borrowed|floatformat:2 }}</p>
-                        <p class="text-xs text-amber-700">Total: R$ {{ loan.final_amount|floatformat:2 }}</p>
-                    </td>
-                    <td class="px-5 py-3.5 text-sm font-semibold text-slate-700">{{ loan.effective_interest_rate }}%</td>
-                    <td class="px-5 py-3.5 text-xs text-slate-600">{{ loan.num_installments }}x ({{ loan.get_installment_frequency_display }})</td>
-                    <td class="px-5 py-3.5 text-right">
-                        <a href="{% url 'loan-detail' loan.id %}" class="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100">
-                            Abrir borderô
-                        </a>
-                    </td>
-                </tr>
-                {% endfor %}
-            </tbody>
-        </table>
-    </div>
-    {% else %}
-    <div class="p-6">
-        {% url 'loan-create' as create_loan_url %}
-        {% include 'components/empty_state.html' with title='Nenhum borderô ativo ainda' description='Emita um borderô ou aprove um pedido pendente para começar a acompanhar sua carteira aqui.' cta_url=create_loan_url cta_label='Emitir primeiro borderô' %}
-    </div>
-    {% endif %}
-</section>
+{% if not active_loans and not pending_proposals and not total_debtors_count %}
+    {% url 'customers:client_create' as create_client_url %}
+    {% include 'components/empty_state.html' with title='Sua carteira está pronta para operar!' description='Comece cadastrando seu primeiro cliente (sacado), configure a bonificação para bons pagantes e emita seu primeiro borderô.' cta_url=create_client_url cta_label='Cadastrar primeiro cliente' %}
+{% endif %}
 {% endblock %}

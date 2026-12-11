@@ -10,6 +10,7 @@ from django.utils import timezone
 from django.views.decorators.http import require_POST
 from django.views.generic import DeleteView, DetailView, ListView, UpdateView
 
+from apps.customers.models import CompanyBonusPolicy, Debtor
 from apps.customers.services.bonus_policy import BonusPolicyService
 from apps.users.mixins import (
     CompanyScopedQuerysetMixin,
@@ -19,7 +20,7 @@ from apps.users.mixins import (
 
 from .forms import BorderoForm, PromissorySettleForm, ProposalRejectForm
 from .models import Loan, LoanPayment
-from .services.calculator import BorderoCalculatorService
+from .services.calculator import BorderoCalculatorService, add_months
 from .services.operations import (
     approve_proposal,
     create_proposal,
@@ -880,10 +881,11 @@ def bordero_promissories_print(request, pk):
 
 @company_required
 def loan_dashboard(request):
-    """Dashboard financeiro consolidado da carteira ativa."""
+    """Dashboard executivo consolidado da carteira ativa."""
     company = resolve_current_company(request)
     sync_overdue_for_company(company)
     today = timezone.localdate()
+    in_7_days = today + timedelta(days=7)
 
     open_loans = Loan.objects.filter(
         company=company,
@@ -893,41 +895,111 @@ def loan_dashboard(request):
     pending_proposals = Loan.objects.filter(
         company=company,
         status=Loan.STATUS_PENDING_APPROVAL,
-    ).select_related('debtor')
+    ).select_related('debtor').order_by('requested_at')
 
-    overdue_payments = (
+    open_payments = list(
         LoanPayment.objects.filter(
             loan__company=company,
-            status__in=[LoanPayment.STATUS_OVERDUE, LoanPayment.STATUS_PARTIALLY_PAID],
-            due_date__lt=today,
+            loan__status__in=[Loan.STATUS_ACTIVE, Loan.STATUS_OVERDUE],
+            status__in=[
+                LoanPayment.STATUS_PENDING,
+                LoanPayment.STATUS_OVERDUE,
+                LoanPayment.STATUS_PARTIALLY_PAID,
+            ],
         )
         .select_related('loan', 'loan__debtor')
         .order_by('due_date')
     )
 
-    upcoming_payments = (
-        LoanPayment.objects.filter(
-            loan__company=company,
-            status__in=[LoanPayment.STATUS_PENDING, LoanPayment.STATUS_PARTIALLY_PAID],
-            due_date__gte=today,
-        )
-        .select_related('loan', 'loan__debtor')
-        .order_by('due_date')[:8]
+    capital_on_street = sum((p.remaining_amount for p in open_payments), Decimal('0.00'))
+    overdue_payments = [
+        p for p in open_payments if p.status == LoanPayment.STATUS_OVERDUE or p.due_date < today
+    ]
+    overdue_total = sum((p.remaining_amount for p in overdue_payments), Decimal('0.00'))
+    default_rate = (
+        (overdue_total / capital_on_street * Decimal('100')).quantize(Decimal('0.1'))
+        if capital_on_street > Decimal('0.00')
+        else Decimal('0.0')
     )
+
+    upcoming_payments = [
+        p for p in open_payments if today <= p.due_date <= in_7_days
+    ][:8]
+
+    month_start = today.replace(day=1)
+    next_month_start = add_months(month_start, 1)
+    received_this_month = LoanPayment.objects.filter(
+        loan__company=company,
+        paid_date__gte=month_start,
+        paid_date__lt=next_month_start,
+        paid_amount__isnull=False,
+    ).aggregate(total=Sum('paid_amount'))['total'] or Decimal('0.00')
+
+    total_paid_all_time = LoanPayment.objects.filter(
+        loan__company=company,
+        paid_amount__isnull=False,
+    ).aggregate(total=Sum('paid_amount'))['total'] or Decimal('0.00')
+
+    projected_interest = open_loans.aggregate(total=Sum('total_interest'))['total'] or Decimal(
+        '0.00'
+    )
+    pending_volume = pending_proposals.aggregate(total=Sum('amount_borrowed'))['total'] or Decimal(
+        '0.00'
+    )
+
+    # Série de 6 meses: Previsto vs. Recebido (-3m até +2m)
+    month_abbr = [
+        '', 'Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun',
+        'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez',
+    ]
+    chart_months = []
+    max_chart_val = Decimal('1.00')
+    for offset in range(-3, 3):
+        m_start = add_months(month_start, offset)
+        m_end = add_months(m_start, 1)
+        expected_m = LoanPayment.objects.filter(
+            loan__company=company,
+            due_date__gte=m_start,
+            due_date__lt=m_end,
+        ).exclude(status=LoanPayment.STATUS_CANCELLED).aggregate(total=Sum('amount'))[
+            'total'
+        ] or Decimal('0.00')
+        received_m = LoanPayment.objects.filter(
+            loan__company=company,
+            paid_date__gte=m_start,
+            paid_date__lt=m_end,
+            paid_amount__isnull=False,
+        ).aggregate(total=Sum('paid_amount'))['total'] or Decimal('0.00')
+        max_chart_val = max(max_chart_val, expected_m, received_m)
+        chart_months.append(
+            {
+                'label': f'{month_abbr[m_start.month]}/{str(m_start.year)[2:]}',
+                'is_current': offset == 0,
+                'expected': expected_m,
+                'received': received_m,
+            }
+        )
+
+    for entry in chart_months:
+        entry['expected_pct'] = int((entry['expected'] / max_chart_val) * 100)
+        entry['received_pct'] = int((entry['received'] / max_chart_val) * 100)
+
+    # Radar de Confiança
+    top_good_payers = company.debtors.filter(trust_score__gte=700).order_by('-trust_score')[:5]
+    risk_debtors = company.debtors.filter(trust_score__lt=500).order_by('trust_score')[:5]
+    bonus_policy = CompanyBonusPolicy.get_or_create_for_company(company)
 
     stats = {
         'total_active_loans': open_loans.count(),
         'pending_proposals_count': pending_proposals.count(),
-        'total_borrowed': open_loans.aggregate(Sum('amount_borrowed'))['amount_borrowed__sum']
-        or Decimal('0.00'),
-        'total_with_interest': open_loans.aggregate(Sum('final_amount'))['final_amount__sum']
-        or Decimal('0.00'),
-        'total_paid': LoanPayment.objects.filter(
-            loan__company=company,
-            paid_amount__isnull=False,
-        ).aggregate(Sum('paid_amount'))['paid_amount__sum']
-        or Decimal('0.00'),
-        'overdue_count': overdue_payments.count(),
+        'pending_volume': pending_volume,
+        'capital_on_street': capital_on_street,
+        'projected_interest': projected_interest,
+        'received_this_month': received_this_month,
+        'total_paid': total_paid_all_time,
+        'overdue_count': len(overdue_payments),
+        'overdue_total': overdue_total,
+        'default_rate': default_rate,
     }
 
     return render(
@@ -939,5 +1011,10 @@ def loan_dashboard(request):
             'pending_proposals': pending_proposals[:5],
             'overdue_payments': overdue_payments[:8],
             'upcoming_payments': upcoming_payments,
+            'chart_months': chart_months,
+            'top_good_payers': top_good_payers,
+            'risk_debtors': risk_debtors,
+            'bonus_policy': bonus_policy,
+            'total_debtors_count': Debtor.objects.filter(company=company).count(),
         },
     )
