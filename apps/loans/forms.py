@@ -115,8 +115,12 @@ class BorderoForm(forms.ModelForm):
         }
         widgets = {
             'debtor': forms.Select(attrs={'class': INPUT_CSS}),
-            'loan_date': forms.DateInput(attrs={'type': 'date', 'class': INPUT_CSS}),
-            'first_payment_date': forms.DateInput(attrs={'type': 'date', 'class': INPUT_CSS}),
+            'loan_date': forms.DateInput(
+                format='%Y-%m-%d', attrs={'type': 'date', 'class': INPUT_CSS}
+            ),
+            'first_payment_date': forms.DateInput(
+                format='%Y-%m-%d', attrs={'type': 'date', 'class': INPUT_CSS}
+            ),
             'interest_type': forms.Select(attrs={'class': INPUT_CSS}),
             'interest_rate': forms.NumberInput(
                 attrs={'class': INPUT_CSS, 'step': '0.01', 'min': '0', 'placeholder': 'Ex.: 8.00'}
@@ -243,7 +247,7 @@ class PromissorySettleForm(forms.Form):
     )
     paid_date = forms.DateField(
         label='Data do recebimento',
-        widget=forms.DateInput(attrs={'type': 'date', 'class': INPUT_CSS}),
+        widget=forms.DateInput(format='%Y-%m-%d', attrs={'type': 'date', 'class': INPUT_CSS}),
     )
     late_fee_amount = BRLDecimalField(
         label='Multa / Mora (R$)',

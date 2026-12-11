@@ -5,10 +5,12 @@ from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.test import Client, TestCase
 from django.urls import reverse
+from django.utils import timezone
 
 from apps.customers.models import Debtor
 from apps.users.models import Company, CompanyMembership
 
+from .forms import PromissorySettleForm
 from .models import Loan, LoanPayment
 from .services.calculator import BorderoCalculatorService
 from .services.operations import (
@@ -369,3 +371,62 @@ class BorderoProposalAndPromissoryFlowTest(TestCase):
         self.assertEqual(
             self.client.post(reverse('promissory-rotate-token', args=(np_b.pk,))).status_code, 404
         )
+
+    def test_date_inputs_render_iso_format_on_edit_review_and_settle(self):
+        self.client.login(username='credor_a', password='password123')
+        today = timezone.localdate()
+        first_due = today + timedelta(days=30)
+
+        # 1. Edição de Borderô
+        edit_resp = self.client.get(reverse('loan-update', args=(self.loan_a.pk,)))
+        self.assertEqual(edit_resp.status_code, 200)
+        edit_html = edit_resp.content.decode()
+        self.assertIn(f'name="loan_date" value="{self.loan_a.loan_date.isoformat()}"', edit_html)
+        self.assertIn(
+            f'name="first_payment_date" value="{self.loan_a.first_payment_date.isoformat()}"',
+            edit_html,
+        )
+
+        # 2. Análise de Pedido Pendente
+        proposal = create_proposal(
+            company=self.company_a,
+            debtor=self.debtor_a,
+            amount_borrowed=Decimal('800.00'),
+            interest_rate=Decimal('8.00'),
+            num_installments=2,
+            loan_date=today,
+            first_payment_date=first_due,
+        )
+        review_resp = self.client.get(reverse('proposal-review', args=(proposal.pk,)))
+        self.assertEqual(review_resp.status_code, 200)
+        review_html = review_resp.content.decode()
+        self.assertIn(f'name="loan_date" value="{today.isoformat()}"', review_html)
+        self.assertIn(f'name="first_payment_date" value="{first_due.isoformat()}"', review_html)
+
+        # 3. Baixa de Nota Promissória (widget com objeto date, GET e re-render em erro)
+        settle_form = PromissorySettleForm(initial={'paid_date': date(2026, 3, 5)})
+        self.assertIn('value="2026-03-05"', str(settle_form['paid_date']))
+
+        np1 = self.loan_a.payments.order_by('installment_number').first()
+        settle_url = reverse('promissory-settle', args=(np1.pk,))
+        settle_get = self.client.get(settle_url)
+        self.assertEqual(settle_get.status_code, 200)
+        self.assertIn(
+            f'name="paid_date" value="{today.isoformat()}"',
+            settle_get.content.decode(),
+        )
+
+        custom_date = (today - timedelta(days=2)).isoformat()
+        settle_err = self.client.post(
+            settle_url,
+            {
+                'received_amount': '0,00',
+                'paid_date': custom_date,
+                'late_fee_amount': '0,00',
+                'discount_amount': '0,00',
+                'payment_method': LoanPayment.METHOD_PIX,
+                'notes': '',
+            },
+        )
+        self.assertEqual(settle_err.status_code, 200)
+        self.assertIn(f'name="paid_date" value="{custom_date}"', settle_err.content.decode())
