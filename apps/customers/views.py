@@ -2,7 +2,7 @@ from decimal import Decimal
 
 from django.contrib import messages
 from django.core.exceptions import ValidationError
-from django.db.models import Count, Q, Sum
+from django.db.models import Count, Q, RestrictedError, Sum
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from django.views.decorators.http import require_POST
@@ -105,7 +105,10 @@ def debtor_detail(request, pk):
 
     payments = LoanPayment.objects.filter(loan__debtor=debtor, loan__company=company)
     total_paid = payments.aggregate(total=Sum('paid_amount'))['total'] or Decimal('0.00')
-    open_balance = max(Decimal('0.00'), total_contracted - total_paid)
+    formal_paid = payments.filter(loan__status__in=formal_statuses).aggregate(
+        total=Sum('paid_amount')
+    )['total'] or Decimal('0.00')
+    open_balance = max(Decimal('0.00'), total_contracted - formal_paid)
 
     paid_count = payments.filter(status=LoanPayment.STATUS_PAID).count()
     overdue_count = payments.filter(
@@ -240,16 +243,33 @@ def debtor_toggle_block(request, pk):
 def debtor_delete(request, pk):
     company = resolve_current_company(request)
     debtor = get_object_or_404(company.debtors, pk=pk)
+    loans_count = debtor.loans.count()
+
     if request.method == 'POST':
+        if loans_count > 0:
+            messages.error(
+                request,
+                f'Não é possível excluir "{debtor.name}" porque existem {loans_count} '
+                'operação(ões) vinculada(s). Use "Bloquear cliente" para impedir novos créditos '
+                'preservando o histórico financeiro.',
+            )
+            return redirect('customers:client_detail', pk=debtor.pk)
         name = debtor.name
-        debtor.delete()
+        try:
+            debtor.delete()
+        except RestrictedError:
+            messages.error(
+                request,
+                f'Não é possível excluir "{name}" pois existem operações vinculadas.',
+            )
+            return redirect('customers:client_detail', pk=debtor.pk)
         messages.success(request, f'Cliente "{name}" excluído com sucesso.')
         return redirect('customers:client_list')
 
     return render(
         request,
         'customers/client_confirm_delete.html',
-        {'company': company, 'debtor': debtor},
+        {'company': company, 'debtor': debtor, 'loans_count': loans_count},
     )
 
 

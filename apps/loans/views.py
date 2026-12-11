@@ -20,6 +20,7 @@ from apps.users.mixins import (
 )
 
 from .forms import (
+    BorderoCancelForm,
     BorderoForm,
     PromissorySettleForm,
     ProposalRejectForm,
@@ -29,6 +30,7 @@ from .models import Loan, LoanPayment
 from .services.calculator import BorderoCalculatorService, add_months
 from .services.operations import (
     approve_proposal,
+    cancel_bordero,
     create_proposal,
     emit_bordero_directly,
     regenerate_unpaid_promissories,
@@ -415,17 +417,36 @@ class LoanDetailView(CompanyScopedQuerysetMixin, DetailView):
     context_object_name = 'loan'
 
     def get_queryset(self):
-        return super().get_queryset().select_related('debtor', 'reviewed_by')
+        return super().get_queryset().select_related('debtor', 'reviewed_by', 'cancelled_by')
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         loan = self.object
+        payments = list(loan.payments.all().order_by('installment_number'))
 
-        context['payments'] = loan.payments.all().order_by('installment_number')
-        context['paid_amount'] = loan.get_paid_amount()
-        context['remaining_amount'] = loan.remaining_amount
-        context['paid_installments'] = loan.get_paid_installments()
-        context['pending_installments'] = loan.get_pending_installments()
+        paid_amount = sum(
+            (p.paid_amount for p in payments if p.paid_amount is not None), Decimal('0.00')
+        )
+        paid_installments = sum(1 for p in payments if p.status == LoanPayment.STATUS_PAID)
+        pending_installments = sum(1 for p in payments if p.is_open)
+        cancelled_installments = sum(
+            1 for p in payments if p.status == LoanPayment.STATUS_CANCELLED
+        )
+        if loan.status in {Loan.STATUS_CANCELLED, Loan.STATUS_REJECTED}:
+            remaining_amount = Decimal('0.00')
+        else:
+            remaining_amount = max(Decimal('0.00'), loan.final_amount - paid_amount)
+
+        context['payments'] = payments
+        context['paid_amount'] = paid_amount
+        context['remaining_amount'] = remaining_amount
+        context['paid_installments'] = paid_installments
+        context['pending_installments'] = pending_installments
+        context['cancelled_installments'] = cancelled_installments
+        context['has_printable_promissories'] = any(
+            p.status != LoanPayment.STATUS_CANCELLED for p in payments
+        )
+        context['cancel_form'] = BorderoCancelForm()
         return context
 
 
@@ -498,6 +519,30 @@ class LoanUpdateView(CompanyScopedQuerysetMixin, UpdateView):
     form_class = BorderoForm
     template_name = 'loans/loan_form.html'
 
+    def _reject_inactive_bordero(self, loan):
+        if loan.status in {Loan.STATUS_CANCELLED, Loan.STATUS_REJECTED}:
+            messages.error(
+                self.request,
+                f'O borderô {loan.display_code} está {loan.get_status_display().lower()} '
+                'e não pode ser editado.',
+            )
+            return redirect('loan-detail', pk=loan.pk)
+        return None
+
+    def get(self, request, *args, **kwargs):
+        self.object = self.get_object()
+        blocked = self._reject_inactive_bordero(self.object)
+        if blocked is not None:
+            return blocked
+        return super().get(request, *args, **kwargs)
+
+    def post(self, request, *args, **kwargs):
+        self.object = self.get_object()
+        blocked = self._reject_inactive_bordero(self.object)
+        if blocked is not None:
+            return blocked
+        return super().post(request, *args, **kwargs)
+
     def get_form_kwargs(self):
         kwargs = super().get_form_kwargs()
         kwargs['company'] = self.get_current_company()
@@ -556,16 +601,66 @@ class LoanUpdateView(CompanyScopedQuerysetMixin, UpdateView):
 
 
 class LoanDeleteView(CompanyScopedQuerysetMixin, DeleteView):
-    """Exclui Borderô ou Pedido da empresa ativa."""
+    """Exclui Borderô ou Pedido da empresa ativa (bloqueado se houver recebimentos)."""
 
     model = Loan
     template_name = 'loans/loan_confirm_delete.html'
     success_url = reverse_lazy('loan-list')
 
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        loan = self.object
+        context['can_delete'] = loan.can_be_deleted
+        context['promissories_count'] = loan.payments.count()
+        context['paid_promissories_count'] = loan.payments.filter(
+            Q(status__in=[LoanPayment.STATUS_PAID, LoanPayment.STATUS_PARTIALLY_PAID])
+            | Q(paid_amount__gt=Decimal('0.00'))
+        ).count()
+        return context
+
     def form_valid(self, form):
+        if not self.object.can_be_deleted:
+            messages.error(
+                self.request,
+                f'O borderô {self.object.display_code} possui notas promissórias pagas ou '
+                'parciais e não pode ser excluído. Estorne as baixas ou utilize o cancelamento '
+                'formal.',
+            )
+            return redirect('loan-detail', pk=self.object.pk)
         code = self.object.display_code
         messages.success(self.request, f'{code} excluído com sucesso.')
         return super().form_valid(form)
+
+
+@company_required
+@require_POST
+def bordero_cancel(request, pk):
+    """Cancela formalmente um Borderô em aberto/atraso preservando a trilha contábil."""
+    company = resolve_current_company(request)
+    loan = get_object_or_404(Loan, pk=pk, company=company)
+    form = BorderoCancelForm(request.POST)
+
+    if not form.is_valid():
+        for field_errors in form.errors.values():
+            for err in field_errors:
+                messages.error(request, err)
+        return redirect('loan-detail', pk=loan.pk)
+
+    try:
+        cancel_bordero(
+            loan,
+            user=request.user,
+            reason=form.cleaned_data['cancellation_reason'],
+        )
+    except ValidationError as exc:
+        messages.error(request, exc.message if hasattr(exc, 'message') else str(exc))
+    else:
+        messages.warning(
+            request,
+            f'Borderô {loan.display_code} cancelado formalmente. As notas promissórias em aberto '
+            'foram marcadas como canceladas.',
+        )
+    return redirect('loan-detail', pk=loan.pk)
 
 
 # ---------------------------------------------------------------------------
@@ -934,6 +1029,12 @@ def promissory_whatsapp_redirect(request, pk):
         pk=pk,
         loan__company=company,
     )
+    if payment.status == LoanPayment.STATUS_CANCELLED:
+        messages.warning(
+            request,
+            f'A Nota Promissória {payment.display_code} está cancelada e não pode ser cobrada.',
+        )
+        return redirect('loan-detail', pk=payment.loan_id)
     public_url = request.build_absolute_uri(
         reverse('public-promissory-view', args=(payment.public_token,))
     )
@@ -957,6 +1058,12 @@ def promissory_rotate_token(request, pk):
         pk=pk,
         loan__company=company,
     )
+    if payment.status == LoanPayment.STATUS_CANCELLED:
+        messages.warning(
+            request,
+            f'A Nota Promissória {payment.display_code} está cancelada e não possui link ativo.',
+        )
+        return redirect('loan-detail', pk=payment.loan_id)
     payment.rotate_public_token()
     messages.success(
         request,

@@ -4,6 +4,7 @@ from decimal import Decimal
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.db import connection
+from django.db.models import RestrictedError
 from django.test import Client, TestCase
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
@@ -135,6 +136,58 @@ class CustomerMultiTenantAndFichaTest(TestCase):
         self.assertEqual(self.client.post(block_url).status_code, 404)
         self.assertEqual(self.client.post(delete_url).status_code, 404)
         self.assertTrue(Debtor.objects.filter(pk=self.debtor_b.pk).exists())
+
+    def test_debtor_with_loans_cannot_be_deleted_and_without_loans_can(self):
+        self.client.login(username='credor_a', password='password123')
+        today = timezone.localdate()
+        emit_bordero_directly(
+            company=self.company_a,
+            debtor=self.debtor_a,
+            user=self.user_a,
+            amount_borrowed=Decimal('500.00'),
+            interest_rate=Decimal('10.00'),
+            num_installments=1,
+            loan_date=today,
+            first_payment_date=today + timedelta(days=30),
+        )
+
+        # ORM RESTRICT protege contra exclusão em cascata direta do cliente
+        with self.assertRaises(RestrictedError):
+            self.debtor_a.delete()
+
+        # GET informa bloqueio de exclusão; POST redireciona sem excluir
+        delete_url = reverse('customers:client_delete', args=(self.debtor_a.pk,))
+        get_resp = self.client.get(delete_url)
+        self.assertEqual(get_resp.status_code, 200)
+        self.assertContains(get_resp, 'Exclusão bloqueada')
+
+        post_resp = self.client.post(delete_url)
+        self.assertRedirects(
+            post_resp, reverse('customers:client_detail', args=(self.debtor_a.pk,))
+        )
+        self.assertTrue(Debtor.objects.filter(pk=self.debtor_a.pk).exists())
+
+        # Cliente sem operações pode ser excluído normalmente
+        free_debtor = Debtor.objects.create(company=self.company_a, name='Sem Operações')
+        free_resp = self.client.post(reverse('customers:client_delete', args=(free_debtor.pk,)))
+        self.assertRedirects(free_resp, reverse('customers:client_list'))
+        self.assertFalse(Debtor.objects.filter(pk=free_debtor.pk).exists())
+
+        # Exclusão da empresa pai ainda funciona via cascata (Company -> Loan & Debtor)
+        company_tmp = Company.objects.create(name='Carteira Temporária')
+        debtor_tmp = Debtor.objects.create(company=company_tmp, name='Sacado Temp')
+        emit_bordero_directly(
+            company=company_tmp,
+            debtor=debtor_tmp,
+            user=self.user_a,
+            amount_borrowed=Decimal('200.00'),
+            interest_rate=Decimal('5.00'),
+            num_installments=1,
+            loan_date=today,
+            first_payment_date=today + timedelta(days=15),
+        )
+        company_tmp.delete()
+        self.assertFalse(Company.objects.filter(pk=company_tmp.pk).exists())
 
 
 class TrustRatingEngineTest(TestCase):

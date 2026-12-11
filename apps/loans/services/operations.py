@@ -214,9 +214,49 @@ def reject_proposal(loan: Loan, *, user, reason: str) -> Loan:
 
 
 @transaction.atomic
+def cancel_bordero(loan: Loan, *, user, reason: str) -> Loan:
+    """Cancela formalmente um borderô em aberto/atraso e suas promissórias não quitadas."""
+    locked_loan = Loan.objects.select_for_update().get(pk=loan.pk)
+    if not locked_loan.can_be_cancelled:
+        raise ValidationError('Apenas borderôs em aberto ou em atraso podem ser cancelados.')
+
+    clean_reason = (reason or '').strip()
+    if not clean_reason:
+        raise ValidationError('Informe o motivo do cancelamento do borderô.')
+
+    now = timezone.now()
+    locked_loan.payments.filter(
+        status__in=[
+            LoanPayment.STATUS_PENDING,
+            LoanPayment.STATUS_OVERDUE,
+            LoanPayment.STATUS_PARTIALLY_PAID,
+        ]
+    ).update(status=LoanPayment.STATUS_CANCELLED, updated_at=now)
+
+    locked_loan.status = Loan.STATUS_CANCELLED
+    locked_loan.cancellation_reason = clean_reason
+    locked_loan.cancelled_by = user
+    locked_loan.cancelled_at = now
+    locked_loan.save(
+        update_fields=[
+            'status',
+            'cancellation_reason',
+            'cancelled_by',
+            'cancelled_at',
+            'updated_at',
+        ]
+    )
+    return locked_loan
+
+
+@transaction.atomic
 def regenerate_unpaid_promissories(loan: Loan) -> None:
     """Recalcula e regenera as promissórias se o borderô ainda não tiver nenhum pagamento."""
-    if loan.status == Loan.STATUS_PENDING_APPROVAL:
+    if loan.status in {
+        Loan.STATUS_PENDING_APPROVAL,
+        Loan.STATUS_CANCELLED,
+        Loan.STATUS_REJECTED,
+    }:
         return
     if loan.has_paid_installments:
         raise ValidationError(

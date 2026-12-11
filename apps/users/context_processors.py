@@ -20,6 +20,7 @@ def active_company(request):
         ).count()
         overdue_promissories_count = LoanPayment.objects.filter(
             loan__company=company,
+            loan__status__in=[Loan.STATUS_ACTIVE, Loan.STATUS_OVERDUE],
             status__in=[
                 LoanPayment.STATUS_OVERDUE,
                 LoanPayment.STATUS_PENDING,

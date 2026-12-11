@@ -536,3 +536,179 @@ class BorderoProposalAndPromissoryFlowTest(TestCase):
             if q['sql'].lstrip().upper().startswith(('INSERT', 'UPDATE', 'DELETE'))
         ]
         self.assertEqual(repeat_writes, [])
+
+    def test_bordero_delete_guard_and_formal_cancellation_flow(self):
+        self.client.login(username='credor_a', password='password123')
+        today = timezone.localdate()
+
+        # Quita a 1ª promissória da loan_a -> exclusão física deve ser bloqueada
+        np1, np2 = list(self.loan_a.payments.order_by('installment_number'))
+        np2.due_date = today - timedelta(days=5)
+        np2.status = LoanPayment.STATUS_OVERDUE
+        np2.save(update_fields=['due_date', 'status'])
+        PromissoryPaymentService.settle(
+            payment=np1,
+            received_amount=np1.amount,
+            paid_date=today,
+            user=self.user_a,
+        )
+
+        delete_url = reverse('loan-delete', args=(self.loan_a.pk,))
+        del_get = self.client.get(delete_url)
+        self.assertEqual(del_get.status_code, 200)
+        self.assertContains(del_get, 'Exclusão bloqueada')
+
+        del_post = self.client.post(delete_url)
+        self.assertRedirects(del_post, reverse('loan-detail', args=(self.loan_a.pk,)))
+        self.assertTrue(Loan.objects.filter(pk=self.loan_a.pk).exists())
+
+        # Cancelamento sem motivo é rejeitado
+        cancel_url = reverse('bordero-cancel', args=(self.loan_a.pk,))
+        empty_cancel = self.client.post(cancel_url, {'cancellation_reason': '   '})
+        self.assertRedirects(empty_cancel, reverse('loan-detail', args=(self.loan_a.pk,)))
+        self.loan_a.refresh_from_db()
+        self.assertNotEqual(self.loan_a.status, Loan.STATUS_CANCELLED)
+
+        # Cancelamento formal com motivo: preserva NP1 paga e cancela NP2 vencida
+        ok_cancel = self.client.post(
+            cancel_url,
+            {'cancellation_reason': 'Acordo de encerramento antecipado.'},
+        )
+        self.assertRedirects(ok_cancel, reverse('loan-detail', args=(self.loan_a.pk,)))
+        self.loan_a.refresh_from_db()
+        np1.refresh_from_db()
+        np2.refresh_from_db()
+        self.assertEqual(self.loan_a.status, Loan.STATUS_CANCELLED)
+        self.assertEqual(self.loan_a.cancellation_reason, 'Acordo de encerramento antecipado.')
+        self.assertEqual(self.loan_a.cancelled_by, self.user_a)
+        self.assertIsNotNone(self.loan_a.cancelled_at)
+        self.assertEqual(self.loan_a.remaining_amount, Decimal('0.00'))
+        self.assertEqual(np1.status, LoanPayment.STATUS_PAID)
+        self.assertEqual(np2.status, LoanPayment.STATUS_CANCELLED)
+
+        # Promissória cancelada sai dos contadores de atraso e do link público
+        dash_resp = self.client.get(reverse('loan-dashboard'))
+        self.assertEqual(dash_resp.context['nav_overdue_promissories_count'], 0)
+        self.assertEqual(dash_resp.context['stats']['overdue_count'], 0)
+        shark_data = self.client.get(reverse('shark:briefing')).json()
+        self.assertEqual(shark_data['summary']['overdue_count'], 0)
+        self.assertEqual(
+            Client().get(reverse('public-promissory-view', args=(np2.public_token,))).status_code,
+            404,
+        )
+
+        # GET em bordero-cancel deve retornar 405 Method Not Allowed
+        self.assertEqual(self.client.get(cancel_url).status_code, 405)
+
+        # Não permite estornar NP paga, editar ou recancelar um borderô já cancelado
+        rev_resp = self.client.post(reverse('promissory-reverse', args=(np1.pk,)))
+        self.assertRedirects(rev_resp, reverse('loan-detail', args=(self.loan_a.pk,)))
+        np1.refresh_from_db()
+        self.assertEqual(np1.status, LoanPayment.STATUS_PAID)
+
+        edit_url = reverse('loan-update', args=(self.loan_a.pk,))
+        self.assertRedirects(
+            self.client.get(edit_url), reverse('loan-detail', args=(self.loan_a.pk,))
+        )
+        self.assertRedirects(
+            self.client.post(edit_url, {'notes': 'edit indevida'}),
+            reverse('loan-detail', args=(self.loan_a.pk,)),
+        )
+
+        recancel_resp = self.client.post(cancel_url, {'cancellation_reason': 'Repetido'})
+        self.assertRedirects(recancel_resp, reverse('loan-detail', args=(self.loan_a.pk,)))
+
+        # WhatsApp e rotação de link em promissória cancelada redirecionam com aviso
+        self.assertRedirects(
+            self.client.get(reverse('promissory-whatsapp', args=(np2.pk,))),
+            reverse('loan-detail', args=(self.loan_a.pk,)),
+        )
+        old_np2_token = np2.public_token
+        self.assertRedirects(
+            self.client.post(reverse('promissory-rotate-token', args=(np2.pk,))),
+            reverse('loan-detail', args=(self.loan_a.pk,)),
+        )
+        np2.refresh_from_db()
+        self.assertEqual(np2.public_token, old_np2_token)
+        self.assertEqual(np2.remaining_amount, Decimal('0.00'))
+
+        # Borderô parcialmente pago e depois cancelado continua protegido contra exclusão física
+        partial_loan = emit_bordero_directly(
+            company=self.company_a,
+            debtor=self.debtor_a,
+            user=self.user_a,
+            amount_borrowed=Decimal('600.00'),
+            interest_rate=Decimal('10.00'),
+            interest_type=Loan.INTEREST_FIXED_PERCENT,
+            num_installments=1,
+            loan_date=today,
+            first_payment_date=today + timedelta(days=30),
+        )
+        partial_np = partial_loan.payments.first()
+        PromissoryPaymentService.settle(
+            payment=partial_np,
+            received_amount=Decimal('200.00'),
+            paid_date=today,
+            user=self.user_a,
+        )
+        self.client.post(
+            reverse('bordero-cancel', args=(partial_loan.pk,)),
+            {'cancellation_reason': 'Cancelamento após pagamento parcial'},
+        )
+        partial_loan.refresh_from_db()
+        self.assertFalse(partial_loan.can_be_deleted)
+        self.assertRedirects(
+            self.client.post(reverse('loan-delete', args=(partial_loan.pk,))),
+            reverse('loan-detail', args=(partial_loan.pk,)),
+        )
+        self.assertTrue(Loan.objects.filter(pk=partial_loan.pk).exists())
+
+        # Borderô já quitado não pode ser cancelado
+        paid_loan = emit_bordero_directly(
+            company=self.company_a,
+            debtor=self.debtor_a,
+            user=self.user_a,
+            amount_borrowed=Decimal('300.00'),
+            interest_rate=Decimal('0.00'),
+            num_installments=1,
+            loan_date=today,
+            first_payment_date=today + timedelta(days=15),
+        )
+        PromissoryPaymentService.settle(
+            payment=paid_loan.payments.first(),
+            received_amount=Decimal('300.00'),
+            paid_date=today,
+            user=self.user_a,
+        )
+        paid_loan.refresh_from_db()
+        self.assertFalse(paid_loan.can_be_cancelled)
+        self.client.post(
+            reverse('bordero-cancel', args=(paid_loan.pk,)),
+            {'cancellation_reason': 'Tentativa em quitado'},
+        )
+        paid_loan.refresh_from_db()
+        self.assertEqual(paid_loan.status, Loan.STATUS_PAID)
+
+        # Isolamento multi-tenant no cancelamento (IDOR -> 404)
+        self.assertEqual(
+            self.client.post(
+                reverse('bordero-cancel', args=(self.loan_b.pk,)),
+                {'cancellation_reason': 'Tentativa indevida'},
+            ).status_code,
+            404,
+        )
+
+        # Borderô sem nenhum pagamento ainda pode ser excluído normalmente
+        unpaid_loan = emit_bordero_directly(
+            company=self.company_a,
+            debtor=self.debtor_a,
+            user=self.user_a,
+            amount_borrowed=Decimal('400.00'),
+            interest_rate=Decimal('5.00'),
+            num_installments=1,
+            loan_date=today,
+            first_payment_date=today + timedelta(days=30),
+        )
+        del_unpaid = self.client.post(reverse('loan-delete', args=(unpaid_loan.pk,)))
+        self.assertRedirects(del_unpaid, reverse('loan-list'))
+        self.assertFalse(Loan.objects.filter(pk=unpaid_loan.pk).exists())

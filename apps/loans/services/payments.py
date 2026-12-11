@@ -162,6 +162,14 @@ class PromissoryPaymentService:
         user=None,
         on_settled: Callable[[SettlementResult], None] | None = None,
     ) -> SettlementResult:
+        if payment.loan.status in {
+            Loan.STATUS_CANCELLED,
+            Loan.STATUS_REJECTED,
+            Loan.STATUS_PENDING_APPROVAL,
+        }:
+            raise ValidationError(
+                'Não é possível registrar baixa em uma nota promissória de borderô inativo.'
+            )
         if payment.status == LoanPayment.STATUS_PAID:
             raise ValidationError('Esta nota promissória já está quitada.')
         if payment.status == LoanPayment.STATUS_CANCELLED:
@@ -241,6 +249,10 @@ class PromissoryPaymentService:
         user=None,
         on_reversed: Callable[[LoanPayment], None] | None = None,
     ) -> LoanPayment:
+        if payment.loan.status == Loan.STATUS_CANCELLED:
+            raise ValidationError(
+                'Não é possível estornar notas promissórias de um borderô cancelado.'
+            )
         if payment.status not in {LoanPayment.STATUS_PAID, LoanPayment.STATUS_PARTIALLY_PAID}:
             raise ValidationError(
                 'Apenas notas promissórias pagas ou parciais podem ser estornadas.'

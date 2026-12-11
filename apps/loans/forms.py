@@ -173,7 +173,12 @@ class BorderoForm(forms.ModelForm):
             self.fields['debtor'].disabled = True
 
         self.is_structurally_locked = bool(
-            self.instance.pk and self.instance.has_paid_installments
+            self.instance.pk
+            and (
+                self.instance.has_paid_installments
+                or self.instance.status
+                in {Loan.STATUS_PAID, Loan.STATUS_CANCELLED, Loan.STATUS_REJECTED}
+            )
         )
         if self.is_structurally_locked:
             for field_name in self.LOCKED_WHEN_PAID_FIELDS:
@@ -230,6 +235,22 @@ class ProposalRejectForm(forms.Form):
                 'class': INPUT_CSS,
                 'rows': 3,
                 'placeholder': 'Ex.: Cliente com pendências em aberto ou valor acima do limite.',
+            }
+        ),
+    )
+
+
+class BorderoCancelForm(forms.Form):
+    cancellation_reason = forms.CharField(
+        label='Motivo do cancelamento',
+        required=True,
+        widget=forms.Textarea(
+            attrs={
+                'class': INPUT_CSS,
+                'rows': 3,
+                'placeholder': (
+                    'Ex.: Desistência do cliente antes da liberação ou erro operacional.'
+                ),
             }
         ),
     )

@@ -54,7 +54,7 @@ class Loan(models.Model):
 
     debtor = models.ForeignKey(
         'customers.Debtor',
-        on_delete=models.CASCADE,
+        on_delete=models.RESTRICT,
         related_name='loans',
         verbose_name='Cliente (Sacado)',
     )
@@ -208,6 +208,16 @@ class Loan(models.Model):
         verbose_name='Analisado por',
     )
     rejection_reason = models.TextField('Motivo da recusa', blank=True, default='')
+    cancellation_reason = models.TextField('Motivo do cancelamento', blank=True, default='')
+    cancelled_at = models.DateTimeField('Cancelado em', null=True, blank=True)
+    cancelled_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name='cancelled_loans',
+        verbose_name='Cancelado por',
+    )
 
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -238,10 +248,23 @@ class Loan(models.Model):
 
     @property
     def has_paid_installments(self) -> bool:
-        return self.payments.filter(status__in=['paid', 'partially_paid']).exists()
+        return self.payments.filter(
+            Q(status__in=[LoanPayment.STATUS_PAID, LoanPayment.STATUS_PARTIALLY_PAID])
+            | Q(paid_amount__gt=Decimal('0.00'))
+        ).exists()
+
+    @property
+    def can_be_cancelled(self) -> bool:
+        return self.status in {self.STATUS_ACTIVE, self.STATUS_OVERDUE}
+
+    @property
+    def can_be_deleted(self) -> bool:
+        return self.status != self.STATUS_PAID and not self.has_paid_installments
 
     @property
     def remaining_amount(self) -> Decimal:
+        if self.status in {self.STATUS_CANCELLED, self.STATUS_REJECTED}:
+            return Decimal('0.00')
         return max(Decimal('0.00'), self.final_amount - self.get_paid_amount())
 
     @property
@@ -432,7 +455,7 @@ class LoanPayment(models.Model):
 
     @property
     def remaining_amount(self) -> Decimal:
-        if self.status == self.STATUS_PAID:
+        if self.status in {self.STATUS_PAID, self.STATUS_CANCELLED}:
             return Decimal('0.00')
         paid = self.paid_amount or Decimal('0.00')
         return max(Decimal('0.00'), self.expected_total - paid)
