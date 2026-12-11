@@ -1,0 +1,101 @@
+{% load static %}
+<!DOCTYPE html>
+<html lang="pt-br" class="h-full antialiased">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>{% block title %}Acesso — Djangiota{% endblock %}</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    fontFamily: {
+                        sans: ['Inter', 'ui-sans-serif', 'system-ui', 'sans-serif'],
+                    },
+                    colors: {
+                        abyss: {
+                            800: '#0f2537',
+                            900: '#091826',
+                            950: '#050f19',
+                        },
+                    },
+                },
+            },
+        };
+    </script>
+    <link rel="stylesheet" href="{% static 'css/app.css' %}" />
+    <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.9/dist/cdn.min.js"></script>
+</head>
+<body class="h-full bg-slate-50 text-slate-900">
+    <div class="grid min-h-screen lg:grid-cols-12">
+        <!-- Painel Institucional -->
+        <div class="relative hidden lg:col-span-5 lg:flex lg:flex-col lg:justify-between bg-abyss-950 p-10 text-white overflow-hidden">
+            <div class="pointer-events-none absolute -top-24 -right-24 h-80 w-80 rounded-full bg-emerald-500/15 blur-3xl"></div>
+            <div class="pointer-events-none absolute -bottom-24 -left-24 h-80 w-80 rounded-full bg-cyan-500/15 blur-3xl"></div>
+
+            <div class="relative flex items-center gap-3.5">
+                <div class="flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-emerald-400 to-cyan-500 text-abyss-950 shadow-lg shadow-emerald-500/20">
+                    <svg class="h-7 w-7" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                        <path d="M19.5 18.5c-2.6-1.2-4.2-3.5-4.4-6.4-.2-2.9.6-5.7 2.2-8.1-4.8 1.5-8.9 5.3-11 10.3-.5 1.2-.8 2.4-1 3.7 2.2-.8 4.6-.7 6.8.2 2.4 1 5.1 1.1 7.4.3Z"/>
+                    </svg>
+                </div>
+                <div>
+                    <div class="text-xl font-extrabold tracking-tight">Djangiota</div>
+                    <div class="text-xs font-semibold uppercase tracking-[0.2em] text-emerald-400">Gestão de Crédito</div>
+                </div>
+            </div>
+
+            <div class="relative space-y-6">
+                <h2 class="text-3xl font-extrabold leading-tight tracking-tight text-white">
+                    Controle sua carteira de crédito com precisão de tubarão.
+                </h2>
+                <p class="text-sm leading-relaxed text-slate-300">
+                    Organize clientes, borderôs e notas promissórias em múltiplas carteiras, acompanhe o rating de confiança de cada pagador e nunca mais perca um vencimento.
+                </p>
+
+                <ul class="space-y-3 pt-2 text-sm text-slate-200">
+                    <li class="flex items-center gap-3">
+                        <span class="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-emerald-500/20 text-emerald-400">✓</span>
+                        <span>Gestão multi-empresa com isolamento total de carteiras</span>
+                    </li>
+                    <li class="flex items-center gap-3">
+                        <span class="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-emerald-500/20 text-emerald-400">✓</span>
+                        <span>Borderôs, notas promissórias e controle rigoroso de parcelas</span>
+                    </li>
+                    <li class="flex items-center gap-3">
+                        <span class="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-emerald-500/20 text-emerald-400">✓</span>
+                        <span>Rating de confiança e bonificação para bons pagantes</span>
+                    </li>
+                </ul>
+            </div>
+
+            <p class="relative text-xs text-slate-500">
+                Djangiota • Plataforma de gestão formalizada de empréstimos
+            </p>
+        </div>
+
+        <!-- Painel de Formulário -->
+        <div class="flex flex-col justify-center px-6 py-12 sm:px-12 lg:col-span-7">
+            <div class="mx-auto w-full max-w-md space-y-6">
+                <!-- Logo mobile -->
+                <div class="flex items-center gap-3 lg:hidden">
+                    <div class="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-emerald-400 to-cyan-500 text-abyss-950">
+                        <svg class="h-6 w-6" viewBox="0 0 24 24" fill="currentColor"><path d="M19.5 18.5c-2.6-1.2-4.2-3.5-4.4-6.4-.2-2.9.6-5.7 2.2-8.1-4.8 1.5-8.9 5.3-11 10.3-.5 1.2-.8 2.4-1 3.7 2.2-.8 4.6-.7 6.8.2 2.4 1 5.1 1.1 7.4.3Z"/></svg>
+                    </div>
+                    <span class="text-lg font-extrabold tracking-tight text-slate-900">Djangiota</span>
+                </div>
+
+                {% include 'components/messages.html' %}
+
+                <div class="rounded-2xl border border-slate-200/90 bg-white p-7 sm:p-8 shadow-sm">
+                    {% block content %}{% endblock %}
+                </div>
+            </div>
+        </div>
+    </div>
+</body>
+</html>

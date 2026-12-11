@@ -1,15 +1,35 @@
 {% extends 'base.html' %}
 
-{% block title %}Excluir cliente{% endblock %}
+{% block title %}Excluir cliente — Djangiota{% endblock %}
+{% block page_eyebrow %}{{ company.name }}{% endblock %}
+{% block page_title %}Confirmar exclusão{% endblock %}
 
 {% block content %}
-<h1>Excluir cliente</h1>
+<div class="mx-auto max-w-lg">
+    <div class="rounded-2xl border border-rose-200 bg-white p-6 sm:p-8 shadow-xs">
+        <div class="flex items-start gap-3">
+            <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-rose-100 text-rose-600">
+                <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z"/>
+                </svg>
+            </span>
+            <div>
+                <h2 class="text-base font-bold text-slate-900">Excluir cliente "{{ debtor.name }}"?</h2>
+                <p class="mt-1 text-sm text-slate-600">
+                    Esta ação removerá permanentemente o cadastro e todos os empréstimos vinculados a este cliente.
+                </p>
+            </div>
+        </div>
 
-<p>Deseja realmente excluir <strong>{{ debtor.name }}</strong>?</p>
-
-<form method="post">
-    {% csrf_token %}
-    <button type="submit">Excluir</button>
-    <a href="{% url 'customers:client_list' %}">Cancelar</a>
-</form>
+        <form method="post" class="mt-6 flex flex-wrap items-center gap-3">
+            {% csrf_token %}
+            <button type="submit" class="rounded-xl bg-rose-600 px-5 py-2.5 text-sm font-semibold text-white shadow-xs transition hover:bg-rose-500">
+                Sim, excluir cliente
+            </button>
+            <a href="{% url 'customers:client_list' %}" class="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50">
+                Cancelar
+            </a>
+        </form>
+    </div>
+</div>
 {% endblock %}

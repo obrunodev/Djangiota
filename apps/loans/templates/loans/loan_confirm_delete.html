@@ -1,49 +1,38 @@
 {% extends "base.html" %}
 
-{% block title %}Confirmar Deleção{% endblock %}
+{% block title %}Excluir Empréstimo — Djangiota{% endblock %}
+{% block page_title %}Confirmar exclusão{% endblock %}
 
 {% block content %}
-<div class="container-fluid mt-4">
-    <div class="row">
-        <div class="col-md-6 offset-md-3">
-            <div class="card border-danger">
-                <div class="card-header bg-danger text-white">
-                    <h5 class="mb-0">Confirmar Deleção</h5>
-                </div>
-                <div class="card-body">
-                    <div class="alert alert-warning mb-3">
-                        <i class="bi bi-exclamation-triangle"></i>
-                        <strong>Atenção!</strong> Você está prestes a deletar um empréstimo e todas as suas parcelas.
-                    </div>
-
-                    <p class="mb-3">Tem certeza que deseja deletar o empréstimo de <strong>{{ loan.debtor.name }}</strong>?</p>
-
-                    <div class="card mb-3 bg-light">
-                        <div class="card-body small">
-                            <p><strong>Valor:</strong> R$ {{ loan.amount_borrowed|floatformat:2 }}</p>
-                            <p><strong>Parcelas:</strong> {{ loan.num_installments }}x</p>
-                            <p><strong>Status:</strong> {{ loan.get_status_display }}</p>
-                        </div>
-                    </div>
-
-                    <p class="text-muted small mb-4">
-                        Esta ação não pode ser desfeita. Todos os dados associados a este empréstimo serão removidos permanentemente.
-                    </p>
-
-                    <form method="post">
-                        {% csrf_token %}
-                        <div class="d-flex gap-2">
-                            <button type="submit" class="btn btn-danger">
-                                <i class="bi bi-trash"></i> Sim, Deletar
-                            </button>
-                            <a href="{% url 'loan-detail' loan.id %}" class="btn btn-secondary">
-                                <i class="bi bi-x-circle"></i> Cancelar
-                            </a>
-                        </div>
-                    </form>
-                </div>
+<div class="mx-auto max-w-lg">
+    <div class="rounded-2xl border border-rose-200 bg-white p-6 sm:p-8 shadow-xs">
+        <div class="flex items-start gap-3">
+            <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-rose-100 text-rose-600">
+                <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z"/></svg>
+            </span>
+            <div>
+                <h2 class="text-base font-bold text-slate-900">Excluir empréstimo de "{{ loan.debtor.name }}"?</h2>
+                <p class="mt-1 text-sm text-slate-600">
+                    Todas as parcelas vinculadas também serão removidas permanentemente.
+                </p>
             </div>
         </div>
+
+        <div class="mt-4 rounded-xl bg-slate-50 p-4 text-sm text-slate-700 space-y-1">
+            <p><span class="text-slate-500">Valor:</span> <strong>R$ {{ loan.amount_borrowed|floatformat:2 }}</strong></p>
+            <p><span class="text-slate-500">Parcelas:</span> {{ loan.num_installments }}x</p>
+            <p><span class="text-slate-500">Status:</span> {{ loan.get_status_display }}</p>
+        </div>
+
+        <form method="post" class="mt-6 flex flex-wrap items-center gap-3">
+            {% csrf_token %}
+            <button type="submit" class="rounded-xl bg-rose-600 px-5 py-2.5 text-sm font-semibold text-white shadow-xs transition hover:bg-rose-500">
+                Sim, excluir empréstimo
+            </button>
+            <a href="{% url 'loan-detail' loan.id %}" class="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50">
+                Cancelar
+            </a>
+        </form>
     </div>
 </div>
 {% endblock %}

@@ -1,6 +1,7 @@
+from decimal import Decimal
+
 from django.db import models
 from django.utils import timezone
-from decimal import Decimal
 
 
 class Loan(models.Model):
@@ -24,7 +25,7 @@ class Loan(models.Model):
         on_delete=models.CASCADE,
         related_name='loans',
     )
-    
+
     # Informações básicas do empréstimo
     amount_borrowed = models.DecimalField(
         max_digits=10,
@@ -38,7 +39,7 @@ class Loan(models.Model):
     due_date = models.DateField(
         help_text="Data combinada para pagamento"
     )
-    
+
     # Configuração de juros
     interest_rate = models.DecimalField(
         max_digits=5,
@@ -46,7 +47,7 @@ class Loan(models.Model):
         default=Decimal('0.00'),
         help_text="Taxa de juros em percentual (ex: 5.00 para 5%)"
     )
-    
+
     # Configuração de parcelamento
     num_installments = models.IntegerField(
         default=1,
@@ -55,7 +56,7 @@ class Loan(models.Model):
     first_payment_date = models.DateField(
         help_text="Data do primeiro pagamento"
     )
-    
+
     # Campos calculados
     final_amount = models.DecimalField(
         max_digits=10,
@@ -75,7 +76,7 @@ class Loan(models.Model):
         editable=False,
         help_text="Total de juros a pagar"
     )
-    
+
     # Status e controle
     status = models.CharField(
         max_length=20,
@@ -108,30 +109,32 @@ class Loan(models.Model):
         2. Dias até o primeiro pagamento (quanto mais distante, maior o juro)
         """
         base_rate = Decimal(str(self.interest_rate))
-        
+
         # Ajuste por número de parcelas
         # A cada parcela adicional, aumenta 0.5% na taxa
         installment_adjustment = Decimal(str(max(0, self.num_installments - 1) * 0.5))
-        
+
         # Ajuste por dias até o primeiro pagamento
         # A cada 30 dias, aumenta 1% na taxa
         days_to_first_payment = (self.first_payment_date - self.loan_date).days
         payment_delay_adjustment = Decimal(str(days_to_first_payment / 30))
-        
+
         # Taxa final = taxa base + ajustes
         final_rate = base_rate + installment_adjustment + payment_delay_adjustment
-        
+
         # Cálculo de juros simples: J = C * i * t
         # Onde C é capital, i é taxa (em decimal), t é tempo em períodos
         # Usando anos como período base
         time_in_years = Decimal(str((self.due_date - self.loan_date).days / 365))
-        
+
         interest = self.amount_borrowed * (final_rate / Decimal('100')) * time_in_years
-        
+
         # Arredonda para 2 casas decimais
         self.total_interest = interest.quantize(Decimal('0.01'))
         self.final_amount = (self.amount_borrowed + self.total_interest).quantize(Decimal('0.01'))
-        self.installment_amount = (self.final_amount / Decimal(str(self.num_installments))).quantize(Decimal('0.01'))
+        self.installment_amount = (
+            self.final_amount / Decimal(str(self.num_installments))
+        ).quantize(Decimal('0.01'))
 
     def get_paid_amount(self):
         """Retorna o valor total já pago"""
@@ -165,7 +168,7 @@ class LoanPayment(models.Model):
         on_delete=models.CASCADE,
         related_name='payments'
     )
-    
+
     # Informações da parcela
     installment_number = models.IntegerField(
         help_text="Número da parcela (1, 2, 3...)"
@@ -178,7 +181,7 @@ class LoanPayment(models.Model):
     due_date = models.DateField(
         help_text="Data prevista para pagamento"
     )
-    
+
     # Status do pagamento
     status = models.CharField(
         max_length=20,
@@ -197,7 +200,7 @@ class LoanPayment(models.Model):
         blank=True,
         help_text="Valor que foi efetivamente pago (em caso de variação)"
     )
-    
+
     # Extras
     notes = models.TextField(
         blank=True,

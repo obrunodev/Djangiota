@@ -1,20 +1,39 @@
 {% extends 'base.html' %}
 
-{% block title %}{% if debtor %}Editar cliente{% else %}Cadastrar cliente{% endif %}{% endblock %}
+{% block title %}{% if debtor %}Editar cliente{% else %}Novo cliente{% endif %} — Djangiota{% endblock %}
+{% block page_eyebrow %}{{ company.name }}{% endblock %}
+{% block page_title %}{% if debtor %}Editar cliente{% else %}Cadastrar novo cliente{% endif %}{% endblock %}
 
 {% block content %}
-<h1>{% if debtor %}Editar cliente{% else %}Cadastrar cliente{% endif %}</h1>
+<div class="mx-auto max-w-2xl">
+    <div class="rounded-2xl border border-slate-200/80 bg-white p-6 sm:p-8 shadow-xs">
+        <div class="border-b border-slate-100 pb-4">
+            <h2 class="text-base font-bold text-slate-900">
+                {% if debtor %}Atualizar informações de {{ debtor.name }}{% else %}Informações do cliente (sacado){% endif %}
+            </h2>
+            <p class="mt-1 text-xs text-slate-500">
+                Este cadastro será vinculado exclusivamente à carteira <strong>{{ company.name }}</strong>.
+            </p>
+        </div>
 
-{% if company %}
-    <p>Empresa atual: <strong>{{ company.name }}</strong></p>
-{% endif %}
+        <form method="post" class="mt-6 space-y-5" novalidate>
+            {% csrf_token %}
 
-<form method="post">
-    {% csrf_token %}
-    <table>
-        {{ form.as_table }}
-    </table>
-    <button type="submit">Salvar</button>
-    <a href="{% url 'customers:client_list' %}">Cancelar</a>
-</form>
+            {% include 'components/form_field.html' with field=form.name %}
+            <div class="grid gap-5 sm:grid-cols-2">
+                {% include 'components/form_field.html' with field=form.whatsapp %}
+                {% include 'components/form_field.html' with field=form.trust_level %}
+            </div>
+
+            <div class="flex flex-wrap items-center gap-3 border-t border-slate-100 pt-5">
+                <button type="submit" class="rounded-xl bg-abyss-900 px-5 py-2.5 text-sm font-semibold text-white shadow-xs transition hover:bg-abyss-800">
+                    {% if debtor %}Salvar alterações{% else %}Cadastrar cliente{% endif %}
+                </button>
+                <a href="{% url 'customers:client_list' %}" class="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50">
+                    Cancelar
+                </a>
+            </div>
+        </form>
+    </div>
+</div>
 {% endblock %}

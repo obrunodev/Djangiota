@@ -1,23 +1,89 @@
 {% extends 'base.html' %}
 
-{% block title %}My companies{% endblock %}
+{% block title %}Minhas Empresas — Djangiota{% endblock %}
+{% block page_eyebrow %}Administração{% endblock %}
+{% block page_title %}Minhas Empresas e Carteiras{% endblock %}
+
+{% block page_actions %}
+<a href="{% url 'users:company_create' %}" class="inline-flex items-center gap-2 rounded-xl bg-abyss-900 px-4 py-2 text-sm font-semibold text-white shadow-xs transition hover:bg-abyss-800">
+    <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m7.5-7.5h-15"/></svg>
+    Nova carteira
+</a>
+{% endblock %}
 
 {% block content %}
-<h1>My companies</h1>
-{% if current_company %}
-    <p>Current company: <strong>{{ current_company.name }}</strong></p>
-{% endif %}
-<ul>
-    {% for company in companies %}
-        <li>
-            {% if current_company and company.id == current_company.id %}
-                <strong>{{ company.name }} (active)</strong>
-            {% else %}
-                {{ company.name }} - <a href="{% url 'users:switch_company' company.id %}?next={{ request.path|urlencode }}">Switch</a>
-            {% endif %}
-        </li>
-    {% empty %}
-        <li>No companies assigned.</li>
-    {% endfor %}
-</ul>
+<div class="grid gap-6 lg:grid-cols-12">
+    <!-- Lista de carteiras -->
+    <div class="lg:col-span-8 space-y-4">
+        {% if company_items %}
+        <div class="grid gap-4 sm:grid-cols-2">
+            {% for item in company_items %}
+            {% with company=item.company %}
+            <div class="flex flex-col justify-between rounded-2xl border {% if current_company and company.id == current_company.id %}border-emerald-300 bg-emerald-50/40 ring-1 ring-emerald-500/20{% else %}border-slate-200 bg-white{% endif %} p-5 shadow-xs transition hover:border-slate-300">
+                <div>
+                    <div class="flex items-start justify-between gap-3">
+                        <div class="flex items-center gap-3 min-w-0">
+                            <span class="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl {% if current_company and company.id == current_company.id %}bg-emerald-600 text-white{% else %}bg-slate-900 text-emerald-400{% endif %} text-sm font-extrabold">
+                                {{ company.name|first|upper }}
+                            </span>
+                            <div class="min-w-0">
+                                <h2 class="truncate text-base font-bold text-slate-900">{{ company.name }}</h2>
+                                <p class="text-xs text-slate-500">Perfil: <span class="font-medium capitalize">{{ item.role }}</span></p>
+                            </div>
+                        </div>
+
+                        {% if current_company and company.id == current_company.id %}
+                            {% include 'components/badge.html' with text='Ativa' variant='emerald' %}
+                        {% endif %}
+                    </div>
+
+                    <p class="mt-4 text-xs text-slate-500">
+                        Criada em {{ company.created_at|date:"d/m/Y" }}
+                    </p>
+                </div>
+
+                <div class="mt-5 pt-4 border-t border-slate-200/70 flex items-center justify-between gap-2">
+                    {% if current_company and company.id == current_company.id %}
+                        <a href="{% url 'loan-dashboard' %}" class="inline-flex items-center gap-1.5 text-sm font-semibold text-emerald-700 hover:text-emerald-600">
+                            Ir para o Dashboard
+                            <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M13.5 4.5L21 12m0 0l-7.5 7.5M21 12H3"/></svg>
+                        </a>
+                    {% else %}
+                        <form method="post" action="{% url 'users:switch_company' company.id %}" class="w-full">
+                            {% csrf_token %}
+                            <input type="hidden" name="next" value="{% url 'loan-dashboard' %}" />
+                            <button type="submit" class="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm font-semibold text-slate-800 transition hover:bg-slate-50">
+                                Ativar esta carteira
+                            </button>
+                        </form>
+                    {% endif %}
+                </div>
+            </div>
+            {% endwith %}
+            {% endfor %}
+        </div>
+        {% else %}
+            {% url 'users:company_create' as create_company_url %}
+            {% include 'components/empty_state.html' with title='Nenhuma carteira cadastrada ainda' description='Crie sua primeira empresa/carteira ao lado para começar a cadastrar clientes, borderôs e notas promissórias com isolamento total.' cta_url=create_company_url cta_label='Criar primeira carteira' %}
+        {% endif %}
+    </div>
+
+    <!-- Criação rápida de carteira -->
+    <div class="lg:col-span-4">
+        <div class="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
+            <h2 class="text-base font-bold text-slate-900">Criar nova carteira</h2>
+            <p class="mt-1 text-xs leading-relaxed text-slate-500">
+                Cada empresa/carteira mantém clientes, empréstimos e configurações totalmente isolados.
+            </p>
+
+            <form method="post" action="{% url 'users:company_create' %}" class="mt-5 space-y-4">
+                {% csrf_token %}
+                {% include 'components/form_field.html' with field=form.name %}
+                <button type="submit" class="w-full rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white shadow-xs transition hover:bg-emerald-500">
+                    Criar e ativar carteira
+                </button>
+            </form>
+        </div>
+    </div>
+</div>
 {% endblock %}

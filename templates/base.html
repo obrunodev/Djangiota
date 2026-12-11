@@ -1,170 +1,363 @@
 {% load static %}
 <!DOCTYPE html>
-<html lang="en">
+<html lang="pt-br" class="h-full bg-slate-50 antialiased">
 <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>{% block title %}Djangiota{% endblock %}</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
     <script src="https://cdn.tailwindcss.com"></script>
-    <link rel="stylesheet" href="{% static 'css/admin.css' %}" />
-    <style>
-        :root {
-            color-scheme: light;
-            font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-        }
-    </style>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    fontFamily: {
+                        sans: ['Inter', 'ui-sans-serif', 'system-ui', 'sans-serif'],
+                    },
+                    colors: {
+                        abyss: {
+                            800: '#0f2537',
+                            900: '#091826',
+                            950: '#050f19',
+                        },
+                    },
+                },
+            },
+        };
+    </script>
+    <link rel="stylesheet" href="{% static 'css/app.css' %}" />
+    <script src="https://unpkg.com/htmx.org@2.0.4" defer></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.9/dist/cdn.min.js"></script>
     {% block extra_head %}{% endblock %}
 </head>
-<body class="min-h-screen bg-slate-100 text-slate-900">
-    <div class="min-h-screen flex">
-        <aside class="hidden lg:flex lg:w-72 lg:flex-col lg:bg-slate-950 lg:text-slate-100 lg:border-r lg:border-slate-800">
-            <div class="flex h-20 items-center border-b border-slate-800 px-6 text-lg font-semibold tracking-tight">
-                <div class="mr-3 flex h-11 w-11 items-center justify-center rounded-2xl bg-slate-800 text-xl text-sky-400">D</div>
-                <div>
-                    <div class="text-sm uppercase tracking-[0.22em] text-slate-400">Djangiota</div>
-                    <div class="text-base font-semibold">Painel Admin</div>
+<body
+    class="h-full bg-slate-50 text-slate-900"
+    hx-headers='{"X-CSRFToken": "{{ csrf_token }}"}'
+    x-data="{ mobileMenuOpen: false }"
+>
+    {% with url_name=request.resolver_match.url_name namespace=request.resolver_match.namespace %}
+    <div class="flex min-h-screen">
+        <!-- Sidebar Desktop -->
+        <aside class="no-print hidden lg:fixed lg:inset-y-0 lg:z-30 lg:flex lg:w-72 lg:flex-col bg-abyss-950 text-slate-100 border-r border-slate-800/80">
+            <!-- Marca -->
+            <div class="flex h-20 items-center gap-3.5 border-b border-slate-800/80 px-6">
+                <div class="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-emerald-400 to-cyan-500 text-abyss-950 shadow-lg shadow-emerald-500/20">
+                    <!-- Barbatana Djangiota -->
+                    <svg class="h-6 w-6" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                        <path d="M19.5 18.5c-2.6-1.2-4.2-3.5-4.4-6.4-.2-2.9.6-5.7 2.2-8.1-4.8 1.5-8.9 5.3-11 10.3-.5 1.2-.8 2.4-1 3.7 2.2-.8 4.6-.7 6.8.2 2.4 1 5.1 1.1 7.4.3Z"/>
+                    </svg>
+                </div>
+                <div class="min-w-0">
+                    <div class="text-base font-extrabold tracking-tight text-white">Djangiota</div>
+                    <div class="text-[11px] font-medium uppercase tracking-[0.2em] text-emerald-400/90">Gestão de Crédito</div>
                 </div>
             </div>
-            <nav class="flex-1 space-y-1 p-4">
-                <a href="/loans/" class="group flex items-center gap-3 rounded-2xl px-4 py-3 text-sm font-semibold transition hover:bg-slate-800 hover:text-white">
-                    <span class="inline-flex h-9 w-9 items-center justify-center rounded-2xl bg-slate-800 text-sky-300">🏠</span>
+
+            <!-- Seletor de Carteira / Empresa -->
+            {% if request.user.is_authenticated %}
+            <div class="border-b border-slate-800/80 px-4 py-3.5" x-data="{ companyDropdown: false }">
+                <div class="text-[11px] font-semibold uppercase tracking-wider text-slate-400 px-2 mb-1.5">
+                    Carteira ativa
+                </div>
+                <div class="relative">
+                    <button
+                        type="button"
+                        @click="companyDropdown = !companyDropdown"
+                        class="flex w-full items-center justify-between gap-2 rounded-xl border border-slate-800 bg-abyss-900/90 px-3 py-2.5 text-left text-sm transition hover:border-slate-700 hover:bg-abyss-800"
+                    >
+                        <div class="flex items-center gap-2.5 min-w-0">
+                            <span class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-emerald-500/15 text-xs font-bold text-emerald-400">
+                                {% if current_company %}{{ current_company.name|first|upper }}{% else %}?{% endif %}
+                            </span>
+                            <span class="truncate font-semibold text-slate-100">
+                                {% if current_company %}
+                                    {{ current_company.name }}
+                                {% else %}
+                                    Selecionar carteira
+                                {% endif %}
+                            </span>
+                        </div>
+                        <svg class="h-4 w-4 shrink-0 text-slate-400 transition" :class="{ 'rotate-180': companyDropdown }" viewBox="0 0 20 20" fill="currentColor">
+                            <path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd" />
+                        </svg>
+                    </button>
+
+                    <div
+                        x-show="companyDropdown"
+                        x-cloak
+                        @click.outside="companyDropdown = false"
+                        x-transition
+                        class="absolute left-0 right-0 z-40 mt-2 rounded-xl border border-slate-700 bg-abyss-900 p-1.5 shadow-2xl"
+                    >
+                        {% for comp in user_companies %}
+                            <form method="post" action="{% url 'users:switch_company' comp.id %}">
+                                {% csrf_token %}
+                                <input type="hidden" name="next" value="{{ request.path }}" />
+                                <button
+                                    type="submit"
+                                    class="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-sm transition {% if current_company and comp.id == current_company.id %}bg-emerald-500/15 text-emerald-300 font-semibold{% else %}text-slate-200 hover:bg-slate-800{% endif %}"
+                                >
+                                    <span class="truncate">{{ comp.name }}</span>
+                                    {% if current_company and comp.id == current_company.id %}
+                                        <span class="text-[11px] font-bold text-emerald-400">Ativa</span>
+                                    {% endif %}
+                                </button>
+                            </form>
+                        {% empty %}
+                            <div class="px-2.5 py-2 text-xs text-slate-400">Nenhuma carteira cadastrada.</div>
+                        {% endfor %}
+                        <div class="mt-1 border-t border-slate-800 pt-1">
+                            <a href="{% url 'users:company_list' %}" class="flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-semibold text-cyan-400 hover:bg-slate-800">
+                                <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke-width="1.8" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m7.5-7.5h-15"/></svg>
+                                Gerenciar carteiras
+                            </a>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            {% endif %}
+
+            <!-- Navegação -->
+            <nav class="sidebar-scroll flex-1 space-y-1 overflow-y-auto px-4 py-4">
+                <div class="px-2 pb-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-500">Operação</div>
+
+                <a
+                    href="{% url 'loan-dashboard' %}"
+                    class="group flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition {% if url_name == 'loan-dashboard' %}bg-emerald-500/15 text-emerald-300 font-semibold ring-1 ring-emerald-500/30{% else %}text-slate-300 hover:bg-slate-800/80 hover:text-white{% endif %}"
+                >
+                    <svg class="h-5 w-5 shrink-0 {% if url_name == 'loan-dashboard' %}text-emerald-400{% else %}text-slate-400 group-hover:text-white{% endif %}" fill="none" viewBox="0 0 24 24" stroke-width="1.8" stroke="currentColor">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M3.75 3v11.25A2.25 2.25 0 006 16.5h2.25M3.75 3h-1.5m1.5 0h16.5m0 0h1.5m-1.5 0v11.25A2.25 2.25 0 0118 16.5h-2.25m-7.5 0h7.5m-7.5 0l-1 3m8.5-3l1 3m0 0l.5 1.5m-.5-1.5h-9.5m0 0l-.5 1.5"/>
+                    </svg>
                     Dashboard
                 </a>
-                <a href="{% url 'loan-list' %}" class="group flex items-center gap-3 rounded-2xl px-4 py-3 text-sm font-semibold transition hover:bg-slate-800 hover:text-white">
-                    <span class="inline-flex h-9 w-9 items-center justify-center rounded-2xl bg-slate-800 text-sky-300">💵</span>
+
+                <a
+                    href="{% url 'loan-list' %}"
+                    class="group flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition {% if url_name == 'loan-list' or url_name == 'loan-detail' or url_name == 'loan-create' or url_name == 'loan-update' or url_name == 'loan-delete' or url_name == 'loan-payment-create' %}bg-emerald-500/15 text-emerald-300 font-semibold ring-1 ring-emerald-500/30{% else %}text-slate-300 hover:bg-slate-800/80 hover:text-white{% endif %}"
+                >
+                    <svg class="h-5 w-5 shrink-0 {% if url_name == 'loan-list' or url_name == 'loan-detail' or url_name == 'loan-create' or url_name == 'loan-update' %}text-emerald-400{% else %}text-slate-400 group-hover:text-white{% endif %}" fill="none" viewBox="0 0 24 24" stroke-width="1.8" stroke="currentColor">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M19.5 14.25v-2.625a3.375 3.375 0 00-3.375-3.375h-1.5A1.125 1.125 0 0113.5 7.125v-1.5a3.375 3.375 0 00-3.375-3.375H8.25m0 12.75h7.5m-7.5 3H12M10.5 2.25H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 00-9-9z"/>
+                    </svg>
                     Empréstimos
                 </a>
-                <a href="{% url 'customers:client_list' %}" class="group flex items-center gap-3 rounded-2xl px-4 py-3 text-sm font-semibold transition hover:bg-slate-800 hover:text-white">
-                    <span class="inline-flex h-9 w-9 items-center justify-center rounded-2xl bg-slate-800 text-sky-300">👥</span>
+
+                <a
+                    href="{% url 'customers:client_list' %}"
+                    class="group flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition {% if namespace == 'customers' %}bg-emerald-500/15 text-emerald-300 font-semibold ring-1 ring-emerald-500/30{% else %}text-slate-300 hover:bg-slate-800/80 hover:text-white{% endif %}"
+                >
+                    <svg class="h-5 w-5 shrink-0 {% if namespace == 'customers' %}text-emerald-400{% else %}text-slate-400 group-hover:text-white{% endif %}" fill="none" viewBox="0 0 24 24" stroke-width="1.8" stroke="currentColor">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M15 19.128a9.38 9.38 0 002.625.372 9.337 9.337 0 004.121-.952 4.125 4.125 0 00-7.533-2.493M15 19.128v-.003c0-1.113-.285-2.16-.786-3.07M15 19.128v.106A12.318 12.318 0 018.624 21c-2.331 0-4.512-.645-6.374-1.766l-.001-.109a6.375 6.375 0 0111.964-3.07M12 6.375a3.375 3.375 0 11-6.75 0 3.375 3.375 0 016.75 0zm8.25 2.25a2.625 2.625 0 11-5.25 0 2.625 2.625 0 015.25 0z"/>
+                    </svg>
                     Clientes
                 </a>
-                <a href="{% url 'users:company_list' %}" class="group flex items-center gap-3 rounded-2xl px-4 py-3 text-sm font-semibold transition hover:bg-slate-800 hover:text-white">
-                    <span class="inline-flex h-9 w-9 items-center justify-center rounded-2xl bg-slate-800 text-sky-300">🏢</span>
+
+                <div class="px-2 pt-5 pb-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-500">Administração</div>
+
+                <a
+                    href="{% url 'users:company_list' %}"
+                    class="group flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition {% if namespace == 'users' %}bg-emerald-500/15 text-emerald-300 font-semibold ring-1 ring-emerald-500/30{% else %}text-slate-300 hover:bg-slate-800/80 hover:text-white{% endif %}"
+                >
+                    <svg class="h-5 w-5 shrink-0 {% if namespace == 'users' %}text-emerald-400{% else %}text-slate-400 group-hover:text-white{% endif %}" fill="none" viewBox="0 0 24 24" stroke-width="1.8" stroke="currentColor">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M3.75 21h16.5M4.5 3h15M5.25 3v18m13.5-18v18M9 6.75h1.5m-1.5 3h1.5m-1.5 3h1.5m3-6H15m-1.5 3H15m-1.5 3H15M9 21v-3.375c0-.621.504-1.125 1.125-1.125h3.75c.621 0 1.125.504 1.125 1.125V21"/>
+                    </svg>
                     Empresas
                 </a>
-                <a href="/admin/" class="group flex items-center gap-3 rounded-2xl px-4 py-3 text-sm font-semibold transition hover:bg-slate-800 hover:text-white">
-                    <span class="inline-flex h-9 w-9 items-center justify-center rounded-2xl bg-slate-800 text-sky-300">⚙️</span>
+
+                {% if request.user.is_staff %}
+                <a
+                    href="/admin/"
+                    class="group flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium text-slate-300 transition hover:bg-slate-800/80 hover:text-white"
+                >
+                    <svg class="h-5 w-5 shrink-0 text-slate-400 group-hover:text-white" fill="none" viewBox="0 0 24 24" stroke-width="1.8" stroke="currentColor">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M9.594 3.94c.09-.542.56-.94 1.11-.94h2.593c.55 0 1.02.398 1.11.94l.213 1.281c.063.374.313.686.645.87.074.04.147.083.22.127.324.196.72.257 1.075.124l1.217-.456a1.125 1.125 0 011.37.49l1.296 2.247a1.125 1.125 0 01-.26 1.431l-1.003.827c-.293.24-.438.613-.431.992a6.759 6.759 0 010 .255c-.007.378.138.75.43.99l1.005.828c.424.35.534.954.26 1.43l-1.298 2.247a1.125 1.125 0 01-1.369.491l-1.217-.456c-.355-.133-.75-.072-1.076.124a6.57 6.57 0 01-.22.128c-.331.183-.581.495-.644.869l-.213 1.28c-.09.543-.56.941-1.11.941h-2.594c-.55 0-1.02-.398-1.11-.94l-.213-1.281c-.062-.374-.312-.686-.644-.87a6.52 6.52 0 01-.22-.127c-.325-.196-.72-.257-1.076-.124l-1.217.456a1.125 1.125 0 01-1.369-.49l-1.297-2.247a1.125 1.125 0 01.26-1.431l1.004-.827c.292-.24.437-.613.43-.992a6.932 6.932 0 010-.255c.007-.378-.138-.75-.43-.99l-1.004-.828a1.125 1.125 0 01-.26-1.43l1.297-2.247a1.125 1.125 0 011.37-.491l1.216.456c.356.133.751.072 1.076-.124.072-.044.146-.087.22-.128.332-.183.582-.495.644-.869l.214-1.281z"/>
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/>
+                    </svg>
                     Admin Django
                 </a>
+                {% endif %}
             </nav>
-            <div class="border-t border-slate-800 p-4 text-sm text-slate-400">
-                <div class="font-semibold text-slate-200">Empresa atual</div>
-                <div class="mt-2 text-slate-300">
-                    {% if current_company %}
-                        {{ current_company.name }}
-                    {% else %}
-                        Nenhuma empresa selecionada
-                    {% endif %}
+
+            <!-- Rodapé Sidebar -->
+            <div class="border-t border-slate-800/80 p-4">
+                <div class="rounded-xl bg-abyss-900/90 border border-slate-800/80 px-3.5 py-3">
+                    <div class="flex items-center justify-between text-xs">
+                        <span class="font-semibold text-slate-300">MVP Djangiota</span>
+                        <span class="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-400">
+                            <span class="h-1.5 w-1.5 rounded-full bg-emerald-400"></span>
+                            Fase 1
+                        </span>
+                    </div>
+                    <p class="mt-1 text-[11px] leading-relaxed text-slate-400">
+                        Controle formalizado de crédito, clientes e carteiras.
+                    </p>
                 </div>
             </div>
         </aside>
 
-        <div class="flex flex-1 flex-col">
-            <header class="sticky top-0 z-20 border-b border-slate-200 bg-white/95 backdrop-blur">
-                <div class="mx-auto flex h-16 items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
-                    <div class="flex items-center gap-3">
-                        <button id="sidebarToggle" class="inline-flex h-11 w-11 items-center justify-center rounded-2xl border border-slate-200 bg-white text-slate-700 shadow-sm transition hover:bg-slate-50 lg:hidden" aria-label="Abrir menu">
-                            <span class="text-lg">☰</span>
+        <!-- Conteúdo Principal -->
+        <div class="flex flex-1 flex-col lg:pl-72 min-w-0">
+            <!-- Header -->
+            <header class="no-print sticky top-0 z-20 border-b border-slate-200/80 bg-white/90 backdrop-blur-md">
+                <div class="mx-auto flex h-16 max-w-7xl items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
+                    <div class="flex items-center gap-3 min-w-0">
+                        <button
+                            type="button"
+                            @click="mobileMenuOpen = true"
+                            class="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 shadow-xs transition hover:bg-slate-50 lg:hidden"
+                            aria-label="Abrir menu de navegação"
+                        >
+                            <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor">
+                                <path stroke-linecap="round" stroke-linejoin="round" d="M3.75 6.75h16.5M3.75 12h16.5m-16.5 5.25h16.5"/>
+                            </svg>
                         </button>
-                        <div>
-                            <p class="text-sm uppercase tracking-[0.24em] text-slate-500">Painel administrativo</p>
-                            <h1 class="text-lg font-semibold text-slate-900">Visão Geral</h1>
+                        <div class="min-w-0">
+                            <p class="text-[11px] font-semibold uppercase tracking-[0.18em] text-slate-400">
+                                {% block page_eyebrow %}{% if current_company %}{{ current_company.name }}{% else %}Djangiota{% endif %}{% endblock %}
+                            </p>
+                            <h1 class="truncate text-base sm:text-lg font-bold tracking-tight text-slate-900">
+                                {% block page_title %}Visão Geral{% endblock %}
+                            </h1>
                         </div>
                     </div>
 
                     <div class="flex items-center gap-3">
+                        {% block page_actions %}{% endblock %}
+
                         {% if request.user.is_authenticated %}
-                        <div class="hidden sm:flex min-w-0 items-center gap-3 rounded-2xl border border-slate-200 bg-slate-50 px-4 py-2 text-sm text-slate-700 shadow-sm">
-                            <span class="text-slate-500">Usuário</span>
-                            <span class="truncate font-semibold">{{ request.user.get_full_name|default:request.user.username }}</span>
-                        </div>
-                        <div class="relative">
-                            <button id="profileToggle" class="inline-flex h-11 w-11 items-center justify-center rounded-full bg-slate-900 text-white shadow-sm transition hover:bg-slate-800" aria-label="Abrir menu do perfil">
-                                {{ request.user.username|first|upper }}
+                        <div class="relative" x-data="{ profileOpen: false }">
+                            <button
+                                type="button"
+                                @click="profileOpen = !profileOpen"
+                                class="flex items-center gap-2.5 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-sm shadow-xs transition hover:bg-slate-50"
+                                aria-label="Menu da conta"
+                            >
+                                <span class="flex h-8 w-8 items-center justify-center rounded-lg bg-abyss-900 text-xs font-bold text-emerald-400">
+                                    {{ request.user.first_name|default:request.user.username|first|upper }}
+                                </span>
+                                <span class="hidden sm:block max-w-[140px] truncate font-semibold text-slate-700">
+                                    {{ request.user.get_full_name|default:request.user.username }}
+                                </span>
+                                <svg class="h-4 w-4 text-slate-400" viewBox="0 0 20 20" fill="currentColor">
+                                    <path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd"/>
+                                </svg>
                             </button>
-                            <div id="profileMenu" class="invisible absolute right-0 mt-2 w-48 rounded-2xl border border-slate-200 bg-white p-2 shadow-xl opacity-0 transition duration-200">
-                                <a href="{% url 'users:company_list' %}" class="block rounded-xl px-3 py-2 text-sm text-slate-700 transition hover:bg-slate-100">Perfil</a>
-                                <a href="/admin/logout/" class="block rounded-xl px-3 py-2 text-sm text-slate-700 transition hover:bg-slate-100">Logout</a>
+
+                            <div
+                                x-show="profileOpen"
+                                x-cloak
+                                @click.outside="profileOpen = false"
+                                x-transition
+                                class="absolute right-0 mt-2 w-56 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xl"
+                            >
+                                <div class="border-b border-slate-100 px-3 py-2">
+                                    <p class="truncate text-sm font-semibold text-slate-900">{{ request.user.get_full_name|default:request.user.username }}</p>
+                                    <p class="truncate text-xs text-slate-500">@{{ request.user.username }}</p>
+                                </div>
+                                <a href="{% url 'users:company_list' %}" class="mt-1 flex items-center gap-2 rounded-xl px-3 py-2 text-sm text-slate-700 transition hover:bg-slate-100">
+                                    <svg class="h-4 w-4 text-slate-400" fill="none" viewBox="0 0 24 24" stroke-width="1.8" stroke="currentColor">
+                                        <path stroke-linecap="round" stroke-linejoin="round" d="M3.75 21h16.5M4.5 3h15M5.25 3v18m13.5-18v18"/>
+                                    </svg>
+                                    Minhas empresas
+                                </a>
+                                <form method="post" action="{% url 'auth:logout' %}">
+                                    {% csrf_token %}
+                                    <button type="submit" class="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm font-medium text-rose-600 transition hover:bg-rose-50">
+                                        <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke-width="1.8" stroke="currentColor">
+                                            <path stroke-linecap="round" stroke-linejoin="round" d="M15.75 9V5.25A2.25 2.25 0 0013.5 3h-6a2.25 2.25 0 00-2.25 2.25v13.5A2.25 2.25 0 007.5 21h6a2.25 2.25 0 002.25-2.25V15m3 0l3-3m0 0l-3-3m3 3H9"/>
+                                        </svg>
+                                        Sair da conta
+                                    </button>
+                                </form>
                             </div>
                         </div>
                         {% else %}
-                        <a href="/admin/login/" class="inline-flex items-center rounded-2xl bg-sky-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-sky-500">Entrar</a>
+                        <a href="{% url 'auth:login' %}" class="inline-flex items-center rounded-xl bg-abyss-900 px-4 py-2 text-sm font-semibold text-white shadow-xs transition hover:bg-abyss-800">
+                            Entrar
+                        </a>
                         {% endif %}
                     </div>
                 </div>
             </header>
 
-            <main class="flex-1 overflow-hidden py-6 px-4 sm:px-6 lg:px-8">
-                <div class="mx-auto h-full max-w-7xl">
-                    {% if messages %}
-                        <div class="mb-6 space-y-2">
-                            {% for message in messages %}
-                                <div class="rounded-3xl border border-slate-200 bg-white px-4 py-3 text-sm shadow-sm text-slate-700">
-                                    {{ message }}
-                                </div>
-                            {% endfor %}
-                        </div>
-                    {% endif %}
-
-                    <div class="overflow-hidden rounded-[2rem] bg-white p-6 shadow-xl shadow-slate-200/20">
-                        {% block content %}{% endblock %}
-                    </div>
+            <!-- Main Content -->
+            <main class="flex-1 py-6 px-4 sm:px-6 lg:px-8">
+                <div class="mx-auto max-w-7xl space-y-6">
+                    {% include 'components/messages.html' %}
+                    {% block content %}{% endblock %}
                 </div>
             </main>
         </div>
     </div>
 
-    <div id="mobileSidebar" class="fixed inset-0 z-40 hidden bg-slate-950/40 lg:hidden">
-        <div class="absolute left-0 top-0 h-full w-72 overflow-y-auto bg-slate-950 p-5 text-slate-100 shadow-2xl">
-            <div class="mb-8 flex items-center justify-between">
-                <div class="flex items-center gap-3 text-lg font-semibold">
-                    <div class="flex h-11 w-11 items-center justify-center rounded-2xl bg-slate-800 text-sky-300">D</div>
-                    Admin
+    <!-- Drawer Mobile -->
+    <div
+        x-show="mobileMenuOpen"
+        x-cloak
+        class="no-print fixed inset-0 z-50 lg:hidden"
+        role="dialog"
+        aria-modal="true"
+    >
+        <div
+            x-show="mobileMenuOpen"
+            x-transition.opacity
+            @click="mobileMenuOpen = false"
+            class="fixed inset-0 bg-slate-950/60 backdrop-blur-xs"
+        ></div>
+
+        <div
+            x-show="mobileMenuOpen"
+            x-transition:enter="transition ease-out duration-200"
+            x-transition:enter-start="-translate-x-full"
+            x-transition:enter-end="translate-x-0"
+            x-transition:leave="transition ease-in duration-150"
+            x-transition:leave-start="translate-x-0"
+            x-transition:leave-end="-translate-x-full"
+            class="fixed inset-y-0 left-0 flex w-72 flex-col bg-abyss-950 p-5 text-slate-100 shadow-2xl"
+        >
+            <div class="mb-6 flex items-center justify-between border-b border-slate-800 pb-4">
+                <div class="flex items-center gap-3">
+                    <div class="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-emerald-400 to-cyan-500 text-abyss-950">
+                        <svg class="h-5 w-5" viewBox="0 0 24 24" fill="currentColor"><path d="M19.5 18.5c-2.6-1.2-4.2-3.5-4.4-6.4-.2-2.9.6-5.7 2.2-8.1-4.8 1.5-8.9 5.3-11 10.3-.5 1.2-.8 2.4-1 3.7 2.2-.8 4.6-.7 6.8.2 2.4 1 5.1 1.1 7.4.3Z"/></svg>
+                    </div>
+                    <span class="text-base font-extrabold tracking-tight text-white">Djangiota</span>
                 </div>
-                <button id="mobileSidebarClose" class="inline-flex h-11 w-11 items-center justify-center rounded-2xl bg-slate-800 text-slate-200 transition hover:bg-slate-700">✕</button>
+                <button
+                    type="button"
+                    @click="mobileMenuOpen = false"
+                    class="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-slate-800 text-slate-300 hover:bg-slate-700"
+                    aria-label="Fechar menu"
+                >
+                    <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
+                </button>
             </div>
-            <nav class="space-y-1">
-                <a href="/loans/" class="block rounded-2xl px-4 py-3 text-sm font-semibold transition hover:bg-slate-800">Dashboard</a>
-                <a href="{% url 'loan-list' %}" class="block rounded-2xl px-4 py-3 text-sm font-semibold transition hover:bg-slate-800">Empréstimos</a>
-                <a href="{% url 'customers:client_list' %}" class="block rounded-2xl px-4 py-3 text-sm font-semibold transition hover:bg-slate-800">Clientes</a>
-                <a href="{% url 'users:company_list' %}" class="block rounded-2xl px-4 py-3 text-sm font-semibold transition hover:bg-slate-800">Empresas</a>
-                <a href="/admin/" class="block rounded-2xl px-4 py-3 text-sm font-semibold transition hover:bg-slate-800">Admin Django</a>
+
+            <nav class="flex-1 space-y-1">
+                <a href="{% url 'loan-dashboard' %}" class="block rounded-xl px-3.5 py-2.5 text-sm font-medium {% if url_name == 'loan-dashboard' %}bg-emerald-500/15 text-emerald-300 font-semibold{% else %}text-slate-300 hover:bg-slate-800{% endif %}">Dashboard</a>
+                <a href="{% url 'loan-list' %}" class="block rounded-xl px-3.5 py-2.5 text-sm font-medium {% if url_name == 'loan-list' %}bg-emerald-500/15 text-emerald-300 font-semibold{% else %}text-slate-300 hover:bg-slate-800{% endif %}">Empréstimos</a>
+                <a href="{% url 'customers:client_list' %}" class="block rounded-xl px-3.5 py-2.5 text-sm font-medium {% if namespace == 'customers' %}bg-emerald-500/15 text-emerald-300 font-semibold{% else %}text-slate-300 hover:bg-slate-800{% endif %}">Clientes</a>
+                <a href="{% url 'users:company_list' %}" class="block rounded-xl px-3.5 py-2.5 text-sm font-medium {% if namespace == 'users' %}bg-emerald-500/15 text-emerald-300 font-semibold{% else %}text-slate-300 hover:bg-slate-800{% endif %}">Empresas</a>
+                {% if request.user.is_staff %}
+                <a href="/admin/" class="block rounded-xl px-3.5 py-2.5 text-sm font-medium text-slate-300 hover:bg-slate-800">Admin Django</a>
+                {% endif %}
             </nav>
+
+            {% if current_company %}
+            <div class="mt-4 border-t border-slate-800 pt-4 text-xs text-slate-400">
+                <span class="uppercase tracking-wider">Carteira ativa:</span>
+                <p class="mt-1 font-semibold text-emerald-400">{{ current_company.name }}</p>
+            </div>
+            {% endif %}
         </div>
     </div>
+    {% endwith %}
 
-    <script>
-        const sidebarToggle = document.getElementById('sidebarToggle');
-        const mobileSidebar = document.getElementById('mobileSidebar');
-        const mobileSidebarClose = document.getElementById('mobileSidebarClose');
-        const profileToggle = document.getElementById('profileToggle');
-        const profileMenu = document.getElementById('profileMenu');
+    <!-- Slot global para o Avatar do Tubarão (Fase 4) -->
+    <div id="shark-widget-root" class="no-print">
+        {% block shark_widget %}{% endblock %}
+    </div>
 
-        if (sidebarToggle && mobileSidebar) {
-            sidebarToggle.addEventListener('click', () => mobileSidebar.classList.toggle('hidden'));
-            mobileSidebarClose.addEventListener('click', () => mobileSidebar.classList.add('hidden'));
-            mobileSidebar.addEventListener('click', (event) => {
-                if (event.target === mobileSidebar) {
-                    mobileSidebar.classList.add('hidden');
-                }
-            });
-        }
-
-        if (profileToggle && profileMenu) {
-            profileToggle.addEventListener('click', () => {
-                profileMenu.classList.toggle('invisible');
-                profileMenu.classList.toggle('opacity-0');
-                profileMenu.classList.toggle('opacity-100');
-            });
-
-            document.addEventListener('click', (event) => {
-                if (!profileToggle.contains(event.target) && !profileMenu.contains(event.target)) {
-                    profileMenu.classList.add('invisible');
-                    profileMenu.classList.remove('opacity-100');
-                    profileMenu.classList.add('opacity-0');
-                }
-            });
-        }
-    </script>
+    {% block extra_scripts %}{% endblock %}
 </body>
 </html>

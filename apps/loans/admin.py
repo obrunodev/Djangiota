@@ -1,5 +1,6 @@
 from django.contrib import admin
 from django.utils.html import format_html
+
 from .models import Loan, LoanPayment
 
 
@@ -7,7 +8,15 @@ class LoanPaymentInline(admin.TabularInline):
     """Inline para mostrar pagamentos dentro do empréstimo"""
     model = LoanPayment
     extra = 1
-    fields = ('installment_number', 'amount', 'due_date', 'status', 'paid_date', 'paid_amount', 'notes')
+    fields = (
+        'installment_number',
+        'amount',
+        'due_date',
+        'status',
+        'paid_date',
+        'paid_amount',
+        'notes',
+    )
     readonly_fields = ('installment_number', 'amount')
 
 
@@ -93,7 +102,8 @@ class LoanAdmin(admin.ModelAdmin):
         }
         color = colors.get(obj.status, '#007bff')
         return format_html(
-            '<span style="background-color: {}; color: white; padding: 3px 8px; border-radius: 3px;">{}</span>',
+            '<span style="background-color: {}; color: white; '
+            'padding: 3px 8px; border-radius: 3px;">{}</span>',
             color,
             obj.get_status_display()
         )
@@ -145,7 +155,8 @@ class LoanPaymentAdmin(admin.ModelAdmin):
         }
         color = colors.get(obj.status, '#007bff')
         return format_html(
-            '<span style="background-color: {}; color: white; padding: 3px 8px; border-radius: 3px;">{}</span>',
+            '<span style="background-color: {}; color: white; '
+            'padding: 3px 8px; border-radius: 3px;">{}</span>',
             color,
             obj.get_status_display()
         )

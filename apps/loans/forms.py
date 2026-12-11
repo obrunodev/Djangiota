@@ -1,12 +1,14 @@
 from django import forms
 from django.forms import inlineformset_factory
+
+from apps.users.forms import INPUT_CSS
+
 from .models import Loan, LoanPayment
-from datetime import datetime, timedelta
 
 
 class LoanForm(forms.ModelForm):
     """Form para criar/editar empréstimos"""
-    
+
     class Meta:
         model = Loan
         fields = [
@@ -20,56 +22,50 @@ class LoanForm(forms.ModelForm):
             'status',
             'notes',
         ]
+        labels = {
+            'debtor': 'Cliente (Sacado)',
+            'amount_borrowed': 'Valor emprestado (R$)',
+            'loan_date': 'Data do empréstimo',
+            'due_date': 'Data de vencimento',
+            'interest_rate': 'Taxa de juros (%)',
+            'num_installments': 'Número de parcelas',
+            'first_payment_date': 'Data do primeiro pagamento',
+            'status': 'Status',
+            'notes': 'Observações',
+        }
         widgets = {
-            'loan_date': forms.DateInput(attrs={
-                'type': 'date',
-                'class': 'form-control'
-            }),
-            'due_date': forms.DateInput(attrs={
-                'type': 'date',
-                'class': 'form-control'
-            }),
-            'first_payment_date': forms.DateInput(attrs={
-                'type': 'date',
-                'class': 'form-control'
-            }),
-            'debtor': forms.Select(attrs={
-                'class': 'form-control'
-            }),
-            'amount_borrowed': forms.NumberInput(attrs={
-                'class': 'form-control',
-                'step': '0.01'
-            }),
-            'interest_rate': forms.NumberInput(attrs={
-                'class': 'form-control',
-                'step': '0.01',
-                'placeholder': 'Ex: 5.00'
-            }),
-            'num_installments': forms.NumberInput(attrs={
-                'class': 'form-control',
-                'min': '1'
-            }),
-            'status': forms.Select(attrs={
-                'class': 'form-control'
-            }),
-            'notes': forms.Textarea(attrs={
-                'class': 'form-control',
-                'rows': 3
-            }),
+            'loan_date': forms.DateInput(attrs={'type': 'date', 'class': INPUT_CSS}),
+            'due_date': forms.DateInput(attrs={'type': 'date', 'class': INPUT_CSS}),
+            'first_payment_date': forms.DateInput(attrs={'type': 'date', 'class': INPUT_CSS}),
+            'debtor': forms.Select(attrs={'class': INPUT_CSS}),
+            'amount_borrowed': forms.NumberInput(attrs={'class': INPUT_CSS, 'step': '0.01'}),
+            'interest_rate': forms.NumberInput(
+                attrs={'class': INPUT_CSS, 'step': '0.01', 'placeholder': 'Ex: 5.00'}
+            ),
+            'num_installments': forms.NumberInput(attrs={'class': INPUT_CSS, 'min': '1'}),
+            'status': forms.Select(attrs={'class': INPUT_CSS}),
+            'notes': forms.Textarea(attrs={'class': INPUT_CSS, 'rows': 3}),
         }
 
     def __init__(self, *args, **kwargs):
         self.company = kwargs.pop('company', None)
         super().__init__(*args, **kwargs)
-        
-        # Filtra devedores apenas da empresa atual
-        if self.company:
+
+        if self.company is not None:
             self.fields['debtor'].queryset = self.company.debtors.all()
+        else:
+            self.fields['debtor'].queryset = self.fields['debtor'].queryset.none()
+
+    def clean_debtor(self):
+        debtor = self.cleaned_data['debtor']
+        if self.company is None or debtor.company_id != self.company.id:
+            raise forms.ValidationError('Selecione um cliente pertencente à empresa ativa.')
+        return debtor
 
 
 class LoanPaymentForm(forms.ModelForm):
     """Form para registrar pagamentos"""
-    
+
     class Meta:
         model = LoanPayment
         fields = [
@@ -78,30 +74,24 @@ class LoanPaymentForm(forms.ModelForm):
             'paid_amount',
             'notes',
         ]
+        labels = {
+            'status': 'Status da parcela',
+            'paid_date': 'Data de pagamento',
+            'paid_amount': 'Valor pago (R$)',
+            'notes': 'Observações',
+        }
         widgets = {
-            'paid_date': forms.DateInput(attrs={
-                'type': 'date',
-                'class': 'form-control'
-            }),
-            'paid_amount': forms.NumberInput(attrs={
-                'class': 'form-control',
-                'step': '0.01'
-            }),
-            'status': forms.Select(attrs={
-                'class': 'form-control'
-            }),
-            'notes': forms.Textarea(attrs={
-                'class': 'form-control',
-                'rows': 2
-            }),
+            'paid_date': forms.DateInput(attrs={'type': 'date', 'class': INPUT_CSS}),
+            'paid_amount': forms.NumberInput(attrs={'class': INPUT_CSS, 'step': '0.01'}),
+            'status': forms.Select(attrs={'class': INPUT_CSS}),
+            'notes': forms.Textarea(attrs={'class': INPUT_CSS, 'rows': 2}),
         }
 
 
-# Formset para gerenciar múltiplos pagamentos
 LoanPaymentFormSet = inlineformset_factory(
     Loan,
     LoanPayment,
     form=LoanPaymentForm,
     extra=1,
-    can_delete=True
+    can_delete=True,
 )

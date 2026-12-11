@@ -1,0 +1,19 @@
+{% if is_paginated %}
+<nav class="flex flex-wrap items-center justify-between gap-3 pt-2" aria-label="Paginação">
+    <p class="text-xs font-medium text-slate-500">
+        Página <span class="font-semibold text-slate-800">{{ page_obj.number }}</span> de <span class="font-semibold text-slate-800">{{ page_obj.paginator.num_pages }}</span>
+    </p>
+    <div class="flex items-center gap-1.5">
+        {% if page_obj.has_previous %}
+            <a href="?page={{ page_obj.previous_page_number }}{% if request.GET.search %}&search={{ request.GET.search|urlencode }}{% endif %}{% if request.GET.status %}&status={{ request.GET.status|urlencode }}{% endif %}" class="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50">
+                Anterior
+            </a>
+        {% endif %}
+        {% if page_obj.has_next %}
+            <a href="?page={{ page_obj.next_page_number }}{% if request.GET.search %}&search={{ request.GET.search|urlencode }}{% endif %}{% if request.GET.status %}&status={{ request.GET.status|urlencode }}{% endif %}" class="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50">
+                Próxima
+            </a>
+        {% endif %}
+    </div>
+</nav>
+{% endif %}

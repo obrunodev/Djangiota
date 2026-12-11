@@ -1,4 +1,4 @@
-FROM python:3.12-slim
+FROM python:3.14-slim
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
 
 # Diretório de trabalho
@@ -10,7 +10,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     rm -rf /var/lib/apt/lists/*
 
 # Copia arquivos de dependência primeiro (aproveita o cache do Docker)
-COPY pyproject.toml uv.lock ./
+COPY pyproject.toml uv.lock .python-version ./
 
 # Instala as dependências sem instalar o projeto em si
 RUN uv sync --frozen --no-cache
