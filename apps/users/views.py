@@ -1,9 +1,11 @@
+from urllib.parse import urlsplit
+
 from django.contrib import messages
 from django.contrib.auth import login
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.views import LoginView, LogoutView
 from django.shortcuts import redirect, render
-from django.urls import reverse_lazy
+from django.urls import Resolver404, resolve, reverse, reverse_lazy
 from django.utils.http import url_has_allowed_host_and_scheme
 
 from .forms import CompanyForm, LoginForm, RegisterForm
@@ -97,6 +99,31 @@ def company_create(request):
     )
 
 
+def _safe_post_switch_redirect(next_url: str) -> str:
+    """Evita 404 ao trocar de empresa estando em tela de item específico (pk de outra carteira)."""
+    path = urlsplit(next_url).path
+    try:
+        match = resolve(path)
+    except Resolver404:
+        return reverse('loan-dashboard')
+
+    if not match.kwargs:
+        return next_url
+
+    if match.namespace == 'customers':
+        return reverse('customers:client_list')
+    if match.url_name and match.url_name.startswith('proposal-'):
+        return reverse('proposal-list')
+    if match.url_name and match.url_name.startswith('promissory-'):
+        return reverse('promissory-list')
+    if match.url_name and (
+        match.url_name.startswith('loan-') or match.url_name.startswith('bordero-')
+    ):
+        return reverse('loan-list')
+
+    return reverse('loan-dashboard')
+
+
 @login_required
 def switch_company(request, company_id):
     company = request.user.get_companies().filter(pk=company_id).first()
@@ -112,6 +139,6 @@ def switch_company(request, company_id):
         allowed_hosts={request.get_host()},
         require_https=request.is_secure(),
     ):
-        return redirect(next_url)
+        return redirect(_safe_post_switch_redirect(next_url))
 
     return redirect('users:company_list')

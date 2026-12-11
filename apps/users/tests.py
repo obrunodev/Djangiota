@@ -84,6 +84,32 @@ class CompanySwitchingTest(TestCase):
         self.assertRedirects(response, reverse('loan-dashboard'))
         self.assertEqual(self.client.session.get('current_company_id'), self.company_b.id)
 
+    def test_switch_company_from_item_detail_falls_back_to_section_list(self):
+        # Evita 404 ao trocar de empresa estando em tela de cliente/borderô específico
+        resp_customer = self.client.post(
+            reverse('users:switch_company', args=(self.company_b.id,)),
+            {'next': reverse('customers:client_detail', args=(999,))},
+        )
+        self.assertRedirects(resp_customer, reverse('customers:client_list'))
+
+        resp_bordero = self.client.post(
+            reverse('users:switch_company', args=(self.company_a.id,)),
+            {'next': reverse('loan-detail', args=(999,))},
+        )
+        self.assertRedirects(resp_bordero, reverse('loan-list'))
+
+        resp_proposal = self.client.post(
+            reverse('users:switch_company', args=(self.company_b.id,)),
+            {'next': reverse('proposal-review', args=(999,))},
+        )
+        self.assertRedirects(resp_proposal, reverse('proposal-list'))
+
+        resp_promissory = self.client.post(
+            reverse('users:switch_company', args=(self.company_a.id,)),
+            {'next': reverse('promissory-settle', args=(999,))},
+        )
+        self.assertRedirects(resp_promissory, reverse('promissory-list'))
+
     def test_switch_company_blocks_open_redirect(self):
         response = self.client.post(
             reverse('users:switch_company', args=(self.company_b.id,)),
