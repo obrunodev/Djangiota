@@ -1,7 +1,7 @@
 from datetime import date, timedelta
 from decimal import Decimal
 
-from django.db.models import Q, Sum
+from django.db.models import Sum
 from django.urls import reverse
 from django.utils import timezone
 
@@ -33,17 +33,8 @@ class SharkAdvisorService:
 
         # 1) Notas Promissórias Atrasadas (Prioridade Crítica)
         overdue_payments = list(
-            LoanPayment.objects.filter(
-                loan__company=company,
-                loan__status__in=[Loan.STATUS_ACTIVE, Loan.STATUS_OVERDUE],
-            )
-            .filter(
-                Q(status=LoanPayment.STATUS_OVERDUE)
-                | Q(
-                    status__in=[LoanPayment.STATUS_PENDING, LoanPayment.STATUS_PARTIALLY_PAID],
-                    due_date__lt=today,
-                )
-            )
+            LoanPayment.objects.filter(loan__company=company)
+            .overdue(today)
             .select_related('loan', 'loan__debtor')
             .order_by('due_date')
         )

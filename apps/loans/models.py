@@ -3,7 +3,8 @@ from decimal import ROUND_HALF_UP, Decimal
 
 from django.conf import settings
 from django.db import models
-from django.db.models import Q, Sum
+from django.db.models import DecimalField, F, Q, Sum, Value
+from django.db.models.functions import Coalesce, Greatest
 from django.utils import timezone
 
 from .services.calculator import BorderoCalculatorService
@@ -269,11 +270,9 @@ class Loan(models.Model):
 
     @property
     def overdue_installments_count(self) -> int:
-        today = timezone.localdate()
-        return self.payments.filter(
-            Q(status='overdue')
-            | Q(status__in=['pending', 'partially_paid'], due_date__lt=today)
-        ).count()
+        if self.status not in {self.STATUS_ACTIVE, self.STATUS_OVERDUE}:
+            return 0
+        return self.payments.overdue().count()
 
     def __str__(self):
         return f'{self.display_code} — {self.debtor.name} (R$ {self.amount_borrowed})'
@@ -318,6 +317,43 @@ class Loan(models.Model):
 
     def get_pending_installments(self) -> int:
         return self.payments.filter(status__in=['pending', 'overdue', 'partially_paid']).count()
+
+
+class LoanPaymentQuerySet(models.QuerySet):
+    """QuerySet canônico de Notas Promissórias para filtros de aberto/atraso e saldo."""
+
+    @staticmethod
+    def remaining_amount_expression():
+        return Greatest(
+            F('amount')
+            + F('late_fee_amount')
+            - F('discount_amount')
+            - Coalesce(F('paid_amount'), Value(Decimal('0.00'))),
+            Value(Decimal('0.00')),
+            output_field=DecimalField(max_digits=12, decimal_places=2),
+        )
+
+    def open_for_active_loans(self):
+        return self.filter(
+            loan__status__in=[Loan.STATUS_ACTIVE, Loan.STATUS_OVERDUE],
+            status__in=[
+                LoanPayment.STATUS_PENDING,
+                LoanPayment.STATUS_OVERDUE,
+                LoanPayment.STATUS_PARTIALLY_PAID,
+            ],
+        )
+
+    def overdue(self, reference_date=None):
+        ref = reference_date or timezone.localdate()
+        return self.filter(
+            loan__status__in=[Loan.STATUS_ACTIVE, Loan.STATUS_OVERDUE],
+        ).filter(
+            Q(status=LoanPayment.STATUS_OVERDUE)
+            | Q(
+                status__in=[LoanPayment.STATUS_PENDING, LoanPayment.STATUS_PARTIALLY_PAID],
+                due_date__lt=ref,
+            )
+        )
 
 
 class LoanPayment(models.Model):
@@ -437,6 +473,8 @@ class LoanPayment(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
+    objects = LoanPaymentQuerySet.as_manager()
+
     class Meta:
         ordering = ['due_date', 'loan', 'installment_number']
         unique_together = ('loan', 'installment_number')
@@ -490,6 +528,26 @@ class LoanPayment(models.Model):
         daily_mora = base * (self.loan.daily_interest_percent / Decimal('100')) * Decimal(days)
         return (fine + daily_mora).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
 
+    def pending_suggested_fee(self, reference_date=None) -> Decimal:
+        """Retorna encargos sugeridos ainda não incorporados ao campo late_fee_amount."""
+        if not self.is_open or self.late_fee_amount > Decimal('0.00'):
+            return Decimal('0.00')
+        return self.suggested_late_fee(reference_date=reference_date)
+
+    def estimated_total_to_pay(self, reference_date=None) -> Decimal:
+        """Total estimado para quitação na data de referência sem duplicar multas já lançadas."""
+        if not self.is_open:
+            return Decimal('0.00')
+        effective_fee = self.late_fee_amount + self.pending_suggested_fee(
+            reference_date=reference_date
+        )
+        paid = self.paid_amount or Decimal('0.00')
+        total = max(
+            Decimal('0.00'),
+            self.amount + effective_fee - self.discount_amount - paid,
+        )
+        return total.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+
     def rotate_public_token(self) -> str:
         """Gera um novo token público, revogando imediatamente qualquer link anterior."""
         self.public_token = generate_public_token()
@@ -516,11 +574,11 @@ class LoanPayment(models.Model):
             else ''
         )
 
-        days_late = self.days_overdue()
         today = timezone.localdate()
+        days_late = self.days_overdue(today)
 
         if days_late > 0:
-            suggested_fee = self.suggested_late_fee(today)
+            suggested_fee = self.pending_suggested_fee(today)
             fee_note = (
                 f'\n• Encargos estimados por atraso: R$ {self._fmt_brl(suggested_fee)}'
                 if suggested_fee > Decimal('0.00')

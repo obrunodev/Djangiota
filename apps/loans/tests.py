@@ -12,6 +12,8 @@ from django.urls import reverse
 from django.utils import timezone
 
 from apps.customers.models import Debtor
+from apps.customers.services.bonus_policy import BonusPolicyService
+from apps.shark.services import SharkAdvisorService
 from apps.users.models import Company, CompanyMembership
 
 from .forms import PromissorySettleForm
@@ -712,3 +714,139 @@ class BorderoProposalAndPromissoryFlowTest(TestCase):
         del_unpaid = self.client.post(reverse('loan-delete', args=(unpaid_loan.pk,)))
         self.assertRedirects(del_unpaid, reverse('loan-list'))
         self.assertFalse(Loan.objects.filter(pk=unpaid_loan.pk).exists())
+
+    def test_public_promissory_and_whatsapp_do_not_double_charge_recorded_late_fee(self):
+        self.client.login(username='credor_a', password='password123')
+        today = timezone.localdate()
+
+        overdue_loan = emit_bordero_directly(
+            company=self.company_a,
+            debtor=self.debtor_a,
+            user=self.user_a,
+            amount_borrowed=Decimal('500.00'),
+            interest_rate=Decimal('0.00'),
+            interest_type=Loan.INTEREST_FIXED_PERCENT,
+            num_installments=1,
+            loan_date=today - timedelta(days=40),
+            first_payment_date=today - timedelta(days=10),
+            late_fee_percent=Decimal('2.00'),
+            daily_interest_percent=Decimal('0.100'),
+        )
+        np = overdue_loan.payments.first()
+
+        # Antes de qualquer baixa, encargos sugeridos aparecem na via pública e batem com a baixa
+        expected_initial_fee = np.suggested_late_fee(today)
+        self.assertGreater(expected_initial_fee, Decimal('0.00'))
+        pub_before = Client().get(reverse('public-promissory-view', args=(np.public_token,)))
+        self.assertEqual(pub_before.status_code, 200)
+        self.assertEqual(pub_before.context['suggested_fee'], expected_initial_fee)
+        self.assertEqual(
+            pub_before.context['estimated_total'],
+            (Decimal('500.00') + expected_initial_fee).quantize(Decimal('0.01')),
+        )
+
+        # Registra baixa parcial gravando multa de R$ 20,00 -> restante = 500 + 20 - 200 = 320,00
+        PromissoryPaymentService.settle(
+            payment=np,
+            received_amount=Decimal('200.00'),
+            paid_date=today,
+            late_fee_amount=Decimal('20.00'),
+            user=self.user_a,
+        )
+        np.refresh_from_db()
+        self.assertEqual(np.remaining_amount, Decimal('320.00'))
+        self.assertEqual(np.pending_suggested_fee(today), Decimal('0.00'))
+        self.assertEqual(np.estimated_total_to_pay(today), Decimal('320.00'))
+
+        # Via pública NÃO soma multa novamente e bate com o valor inicial da tela de baixa
+        pub_after = Client().get(reverse('public-promissory-view', args=(np.public_token,)))
+        self.assertEqual(pub_after.status_code, 200)
+        self.assertEqual(pub_after.context['suggested_fee'], Decimal('0.00'))
+        self.assertEqual(pub_after.context['estimated_total'], Decimal('320.00'))
+        self.assertContains(pub_after, 'Encargos já inclusos no saldo')
+
+        settle_get = self.client.get(reverse('promissory-settle', args=(np.pk,)))
+        self.assertEqual(settle_get.context['suggested_fee'], Decimal('0.00'))
+        self.assertEqual(settle_get.context['form'].initial['received_amount'], Decimal('320.00'))
+        self.assertEqual(settle_get.context['form'].initial['late_fee_amount'], Decimal('20.00'))
+        self.assertNotContains(settle_get, 'sugeridas:')
+        self.assertContains(settle_get, 'Encargos já registrados e inclusos')
+
+        # Mensagem de cobrança WhatsApp também não duplica encargos já embutidos
+        wa_url = np.build_whatsapp_collection_url()
+        self.assertIn('320%2C00', wa_url)
+        self.assertNotIn('Encargos%20estimados', wa_url)
+
+        # Desconto maior que o valor nominal não deve somar multa após clamp prematuro
+        np.paid_amount = None
+        np.late_fee_amount = Decimal('0.00')
+        np.discount_amount = Decimal('505.00')
+        np.status = LoanPayment.STATUS_OVERDUE
+        pending_fee = np.pending_suggested_fee(today)
+        self.assertEqual(
+            np.estimated_total_to_pay(today),
+            max(Decimal('0.00'), Decimal('500.00') + pending_fee - Decimal('505.00')).quantize(
+                Decimal('0.01')
+            ),
+        )
+        np.discount_amount = Decimal('600.00')
+        self.assertEqual(np.estimated_total_to_pay(today), Decimal('0.00'))
+
+    def test_overdue_counters_ignore_payments_of_cancelled_loans_across_views(self):
+        self.client.login(username='credor_a', password='password123')
+        today = timezone.localdate()
+
+        # Simula um borderô cancelado cujo pagamento ainda ficou com status overdue no banco
+        cancelled_loan = emit_bordero_directly(
+            company=self.company_a,
+            debtor=self.debtor_a,
+            user=self.user_a,
+            amount_borrowed=Decimal('400.00'),
+            interest_rate=Decimal('0.00'),
+            num_installments=1,
+            loan_date=today - timedelta(days=40),
+            first_payment_date=today - timedelta(days=10),
+        )
+        Loan.objects.filter(pk=cancelled_loan.pk).update(status=Loan.STATUS_CANCELLED)
+        cancelled_loan.refresh_from_db()
+        self.assertEqual(cancelled_loan.overdue_installments_count, 0)
+
+        proposal = create_proposal(
+            company=self.company_a,
+            debtor=self.debtor_a,
+            amount_borrowed=Decimal('300.00'),
+            interest_rate=Decimal('5.00'),
+            num_installments=1,
+            loan_date=today,
+            first_payment_date=today + timedelta(days=30),
+        )
+
+        # Sidebar, promissórias, clientes, ficha e fila/análise de pedidos devem reportar 0 atrasos
+        prom_resp = self.client.get(f"{reverse('promissory-list')}?tab=overdue")
+        self.assertEqual(prom_resp.context['nav_overdue_promissories_count'], 0)
+        self.assertEqual(prom_resp.context['counts']['overdue'], 0)
+        self.assertEqual(len(prom_resp.context['promissories']), 0)
+
+        prop_list = self.client.get(reverse('proposal-list'))
+        listed = next(p for p in prop_list.context['proposals'] if p.pk == proposal.pk)
+        self.assertEqual(listed.debtor_overdue_count, 0)
+
+        prop_review = self.client.get(reverse('proposal-review', args=(proposal.pk,)))
+        self.assertEqual(prop_review.context['debtor_overdue_count'], 0)
+
+        clients_resp = self.client.get(f"{reverse('customers:client_list')}?status=overdue")
+        self.assertNotContains(clients_resp, self.debtor_a.name)
+
+        detail_resp = self.client.get(reverse('customers:client_detail', args=(self.debtor_a.pk,)))
+        self.assertEqual(detail_resp.context['summary']['overdue_count'], 0)
+        # loan_a (R$ 1.100,00) está em aberto; cancelled_loan (R$ 400,00) NÃO entra no open_balance
+        self.assertEqual(detail_resp.context['summary']['open_balance'], Decimal('1100.00'))
+        self.assertFalse(
+            BonusPolicyService.has_overdue_promissories(self.company_a, self.debtor_a, today)
+        )
+        self.assertEqual(
+            SharkAdvisorService.build_briefing(self.company_a, reference_date=today)['summary'][
+                'overdue_count'
+            ],
+            0,
+        )

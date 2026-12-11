@@ -1,4 +1,4 @@
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 
 from django.contrib import messages
 from django.core.exceptions import ValidationError
@@ -7,7 +7,7 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from django.views.decorators.http import require_POST
 
-from apps.loans.models import Loan, LoanPayment
+from apps.loans.models import Loan, LoanPayment, LoanPaymentQuerySet
 from apps.users.mixins import company_required, resolve_current_company
 
 from .forms import (
@@ -31,10 +31,16 @@ def debtor_list(request):
         loans_count=Count('loans', distinct=True),
         overdue_payments_count=Count(
             'loans__payments',
-            filter=Q(loans__payments__status='overdue')
-            | Q(
-                loans__payments__status__in=['pending', 'partially_paid'],
-                loans__payments__due_date__lt=today,
+            filter=Q(loans__status__in=[Loan.STATUS_ACTIVE, Loan.STATUS_OVERDUE])
+            & (
+                Q(loans__payments__status=LoanPayment.STATUS_OVERDUE)
+                | Q(
+                    loans__payments__status__in=[
+                        LoanPayment.STATUS_PENDING,
+                        LoanPayment.STATUS_PARTIALLY_PAID,
+                    ],
+                    loans__payments__due_date__lt=today,
+                )
             ),
             distinct=True,
         ),
@@ -105,19 +111,15 @@ def debtor_detail(request, pk):
 
     payments = LoanPayment.objects.filter(loan__debtor=debtor, loan__company=company)
     total_paid = payments.aggregate(total=Sum('paid_amount'))['total'] or Decimal('0.00')
-    formal_paid = payments.filter(loan__status__in=formal_statuses).aggregate(
-        total=Sum('paid_amount')
-    )['total'] or Decimal('0.00')
-    open_balance = max(Decimal('0.00'), total_contracted - formal_paid)
+    open_balance = (
+        payments.open_for_active_loans().aggregate(
+            total=Sum(LoanPaymentQuerySet.remaining_amount_expression())
+        )['total']
+        or Decimal('0.00')
+    ).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
 
     paid_count = payments.filter(status=LoanPayment.STATUS_PAID).count()
-    overdue_count = payments.filter(
-        Q(status=LoanPayment.STATUS_OVERDUE)
-        | Q(
-            status__in=[LoanPayment.STATUS_PENDING, LoanPayment.STATUS_PARTIALLY_PAID],
-            due_date__lt=today,
-        )
-    ).count()
+    overdue_count = payments.overdue(today).count()
 
     trust_events = debtor.trust_events.select_related('loan', 'payment', 'created_by')[:30]
     bonus_sample = BonusPolicyService.evaluate_for_debtor(company, debtor, Decimal('10.00'))

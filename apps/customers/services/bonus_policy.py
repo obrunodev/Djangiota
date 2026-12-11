@@ -2,7 +2,6 @@ from dataclasses import dataclass
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 
-from django.db.models import Q
 from django.utils import timezone
 
 from apps.customers.models import CompanyBonusPolicy, Debtor
@@ -28,20 +27,14 @@ class BonusPolicyService:
     def has_overdue_promissories(
         cls, company, debtor: Debtor, reference_date: date | None = None
     ) -> bool:
-        from apps.loans.models import Loan, LoanPayment
+        from apps.loans.models import LoanPayment
 
         ref = reference_date or timezone.localdate()
-        return LoanPayment.objects.filter(
-            loan__company=company,
-            loan__debtor=debtor,
-            loan__status__in=[Loan.STATUS_ACTIVE, Loan.STATUS_OVERDUE],
-        ).filter(
-            Q(status=LoanPayment.STATUS_OVERDUE)
-            | Q(
-                status__in=[LoanPayment.STATUS_PENDING, LoanPayment.STATUS_PARTIALLY_PAID],
-                due_date__lt=ref,
-            )
-        ).exists()
+        return (
+            LoanPayment.objects.filter(loan__company=company, loan__debtor=debtor)
+            .overdue(ref)
+            .exists()
+        )
 
     @classmethod
     def evaluate_for_debtor(

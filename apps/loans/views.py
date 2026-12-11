@@ -126,13 +126,18 @@ def proposal_list(request):
         .annotate(
             debtor_overdue_count=Count(
                 'debtor__loans__payments',
-                filter=Q(debtor__loans__payments__status=LoanPayment.STATUS_OVERDUE)
-                | Q(
-                    debtor__loans__payments__status__in=[
-                        LoanPayment.STATUS_PENDING,
-                        LoanPayment.STATUS_PARTIALLY_PAID,
-                    ],
-                    debtor__loans__payments__due_date__lt=today,
+                filter=Q(
+                    debtor__loans__status__in=[Loan.STATUS_ACTIVE, Loan.STATUS_OVERDUE],
+                )
+                & (
+                    Q(debtor__loans__payments__status=LoanPayment.STATUS_OVERDUE)
+                    | Q(
+                        debtor__loans__payments__status__in=[
+                            LoanPayment.STATUS_PENDING,
+                            LoanPayment.STATUS_PARTIALLY_PAID,
+                        ],
+                        debtor__loans__payments__due_date__lt=today,
+                    )
                 ),
                 distinct=True,
             )
@@ -231,16 +236,14 @@ def proposal_review(request, pk):
         status=Loan.STATUS_PENDING_APPROVAL,
     )
     today = timezone.localdate()
-    debtor_overdue_count = LoanPayment.objects.filter(
-        loan__company=company,
-        loan__debtor=proposal.debtor,
-    ).filter(
-        Q(status=LoanPayment.STATUS_OVERDUE)
-        | Q(
-            status__in=[LoanPayment.STATUS_PENDING, LoanPayment.STATUS_PARTIALLY_PAID],
-            due_date__lt=today,
+    debtor_overdue_count = (
+        LoanPayment.objects.filter(
+            loan__company=company,
+            loan__debtor=proposal.debtor,
         )
-    ).count()
+        .overdue(today)
+        .count()
+    )
 
     review_form = BorderoForm(
         request.POST if request.POST.get('action') == 'approve' else None,
@@ -692,26 +695,17 @@ def promissory_list(request):
             | Q(loan__debtor__name__icontains=search)
         )
 
+    open_qs = base_qs.open_for_active_loans()
+    overdue_qs = base_qs.overdue(today)
+
     counts = {
-        'open': base_qs.filter(
-            status__in=[
-                LoanPayment.STATUS_PENDING,
-                LoanPayment.STATUS_OVERDUE,
-                LoanPayment.STATUS_PARTIALLY_PAID,
-            ]
-        ).count(),
-        'overdue': base_qs.filter(
-            Q(status=LoanPayment.STATUS_OVERDUE)
-            | Q(
-                status__in=[LoanPayment.STATUS_PENDING, LoanPayment.STATUS_PARTIALLY_PAID],
-                due_date__lt=today,
-            )
-        ).count(),
-        'due_today': base_qs.filter(
+        'open': open_qs.count(),
+        'overdue': overdue_qs.count(),
+        'due_today': open_qs.filter(
             status__in=[LoanPayment.STATUS_PENDING, LoanPayment.STATUS_PARTIALLY_PAID],
             due_date=today,
         ).count(),
-        'next_7_days': base_qs.filter(
+        'next_7_days': open_qs.filter(
             status__in=[LoanPayment.STATUS_PENDING, LoanPayment.STATUS_PARTIALLY_PAID],
             due_date__gte=today,
             due_date__lte=in_7_days,
@@ -720,20 +714,14 @@ def promissory_list(request):
     }
 
     if tab == 'overdue':
-        promissories = base_qs.filter(
-            Q(status=LoanPayment.STATUS_OVERDUE)
-            | Q(
-                status__in=[LoanPayment.STATUS_PENDING, LoanPayment.STATUS_PARTIALLY_PAID],
-                due_date__lt=today,
-            )
-        ).order_by('due_date')
+        promissories = overdue_qs.order_by('due_date')
     elif tab == 'due_today':
-        promissories = base_qs.filter(
+        promissories = open_qs.filter(
             status__in=[LoanPayment.STATUS_PENDING, LoanPayment.STATUS_PARTIALLY_PAID],
             due_date=today,
         ).order_by('due_date')
     elif tab == 'next_7_days':
-        promissories = base_qs.filter(
+        promissories = open_qs.filter(
             status__in=[LoanPayment.STATUS_PENDING, LoanPayment.STATUS_PARTIALLY_PAID],
             due_date__gte=today,
             due_date__lte=in_7_days,
@@ -741,13 +729,7 @@ def promissory_list(request):
     elif tab == 'paid':
         promissories = base_qs.filter(status=LoanPayment.STATUS_PAID).order_by('-paid_date')
     else:
-        promissories = base_qs.filter(
-            status__in=[
-                LoanPayment.STATUS_PENDING,
-                LoanPayment.STATUS_OVERDUE,
-                LoanPayment.STATUS_PARTIALLY_PAID,
-            ]
-        ).order_by('due_date')
+        promissories = open_qs.order_by('due_date')
 
     return render(
         request,
@@ -776,13 +758,9 @@ def promissory_settle(request, pk):
         return redirect('loan-detail', pk=payment.loan_id)
 
     today = timezone.localdate()
-    suggested_fee = payment.suggested_late_fee(reference_date=today)
-    initial_fee = payment.late_fee_amount if payment.late_fee_amount > 0 else suggested_fee
-    paid_so_far = payment.paid_amount or Decimal('0.00')
-    remaining_with_fee = max(
-        Decimal('0.00'),
-        payment.amount + initial_fee - payment.discount_amount - paid_so_far,
-    )
+    suggested_fee = payment.pending_suggested_fee(reference_date=today)
+    initial_fee = (payment.late_fee_amount + suggested_fee).quantize(Decimal('0.01'))
+    remaining_with_fee = payment.estimated_total_to_pay(reference_date=today)
 
     if request.method == 'POST':
         form = PromissorySettleForm(request.POST)
@@ -994,8 +972,8 @@ def public_promissory_view(request, token):
     )
     today = timezone.localdate()
     days_overdue = payment.days_overdue(today)
-    suggested_fee = payment.suggested_late_fee(today)
-    estimated_total = (payment.remaining_amount + suggested_fee).quantize(Decimal('0.01'))
+    suggested_fee = payment.pending_suggested_fee(today)
+    estimated_total = payment.estimated_total_to_pay(today)
 
     response = render(
         request,

@@ -105,7 +105,7 @@
                 <div class="grid gap-3 sm:grid-cols-2">
                     <div class="rounded-xl border border-slate-200 bg-slate-50 p-4">
                         <p class="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                            {% if payment.status == 'partially_paid' %}Saldo restante{% else %}Valor da parcela{% endif %}
+                            {% if payment.status == 'partially_paid' or payment.late_fee_amount > 0 or payment.discount_amount > 0 %}Saldo restante{% else %}Valor da parcela{% endif %}
                         </p>
                         <p class="mt-1 text-2xl font-black text-slate-900">R$ {{ payment.remaining_amount|floatformat:2 }}</p>
                         {% if payment.paid_amount %}
@@ -121,6 +121,10 @@
                         {% if suggested_fee > 0 %}
                             <p class="mt-1 text-xs text-rose-700 font-medium">
                                 Encargos estimados: + R$ {{ suggested_fee|floatformat:2 }} (Total est.: R$ {{ estimated_total|floatformat:2 }})
+                            </p>
+                        {% elif payment.late_fee_amount > 0 %}
+                            <p class="mt-1 text-xs text-rose-700 font-medium">
+                                Encargos já inclusos no saldo: R$ {{ payment.late_fee_amount|floatformat:2 }}
                             </p>
                         {% endif %}
                     </div>

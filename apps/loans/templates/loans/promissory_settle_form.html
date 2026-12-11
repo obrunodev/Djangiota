@@ -22,6 +22,10 @@
         <p class="mt-2 text-xs text-rose-800">
             Multa ({{ loan.late_fee_percent }}%) + mora diária ({{ loan.daily_interest_percent }}%/dia) sugeridas: <strong>R$ {{ suggested_fee|floatformat:2 }}</strong>. Você pode ajustar ou zerar abaixo.
         </p>
+        {% elif payment.late_fee_amount > 0 %}
+        <p class="mt-2 text-xs text-rose-800">
+            Encargos já registrados e inclusos no saldo restante: <strong>R$ {{ payment.late_fee_amount|floatformat:2 }}</strong>. Você pode ajustar ou zerar abaixo.
+        </p>
         {% endif %}
     </section>
 

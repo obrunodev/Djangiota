@@ -189,6 +189,49 @@ class CustomerMultiTenantAndFichaTest(TestCase):
         company_tmp.delete()
         self.assertFalse(Company.objects.filter(pk=company_tmp.pk).exists())
 
+    def test_debtor_detail_open_balance_ignores_late_fees_from_other_paid_loans(self):
+        self.client.login(username='credor_a', password='password123')
+        today = timezone.localdate()
+
+        # Borderô 1: contratado R$ 1.000,00, quitado com multa de R$ 120,00 (total pago R$ 1.120,00)
+        loan_paid = emit_bordero_directly(
+            company=self.company_a,
+            debtor=self.debtor_a,
+            user=self.user_a,
+            amount_borrowed=Decimal('1000.00'),
+            interest_rate=Decimal('0.00'),
+            interest_type=Loan.INTEREST_FIXED_PERCENT,
+            num_installments=1,
+            loan_date=today - timedelta(days=40),
+            first_payment_date=today - timedelta(days=10),
+        )
+        PromissoryPaymentService.settle(
+            payment=loan_paid.payments.first(),
+            received_amount=Decimal('1120.00'),
+            paid_date=today,
+            late_fee_amount=Decimal('120.00'),
+            user=self.user_a,
+        )
+
+        # Borderô 2: ativo, R$ 500,00 em aberto (multa do borderô 1 NÃO pode abater este saldo)
+        emit_bordero_directly(
+            company=self.company_a,
+            debtor=self.debtor_a,
+            user=self.user_a,
+            amount_borrowed=Decimal('500.00'),
+            interest_rate=Decimal('0.00'),
+            interest_type=Loan.INTEREST_FIXED_PERCENT,
+            num_installments=1,
+            loan_date=today,
+            first_payment_date=today + timedelta(days=30),
+        )
+
+        resp = self.client.get(reverse('customers:client_detail', args=(self.debtor_a.pk,)))
+        self.assertEqual(resp.status_code, 200)
+        summary = resp.context['summary']
+        self.assertEqual(summary['total_paid'], Decimal('1120.00'))
+        self.assertEqual(summary['open_balance'], Decimal('500.00'))
+
 
 class TrustRatingEngineTest(TestCase):
     def setUp(self):
