@@ -1,0 +1,240 @@
+from datetime import date
+from decimal import Decimal
+
+from django.core.exceptions import ValidationError
+from django.db import transaction
+from django.utils import timezone
+
+from apps.loans.models import Loan, LoanPayment
+
+from .calculator import (
+    BorderoCalculatorService,
+    format_promissory_code,
+    generate_bordero_code,
+)
+
+
+def _validate_debtor_for_credit(company, debtor) -> None:
+    if debtor.company_id != company.id:
+        raise ValidationError('O cliente selecionado não pertence à empresa ativa.')
+    if debtor.is_blocked:
+        raise ValidationError(
+            f'O cliente "{debtor.name}" está bloqueado para novos pedidos e borderôs.'
+        )
+
+
+def _create_promissories_for_loan(loan: Loan, schedule) -> list[LoanPayment]:
+    total = len(schedule)
+    today = timezone.localdate()
+    payments = []
+    for item in schedule:
+        status = (
+            LoanPayment.STATUS_OVERDUE
+            if item.due_date < today
+            else LoanPayment.STATUS_PENDING
+        )
+        payments.append(
+            LoanPayment(
+                loan=loan,
+                promissory_code=format_promissory_code(loan.code, item.number, total),
+                installment_number=item.number,
+                amount=item.amount,
+                due_date=item.due_date,
+                status=status,
+            )
+        )
+    return LoanPayment.objects.bulk_create(payments)
+
+
+@transaction.atomic
+def create_proposal(
+    *,
+    company,
+    debtor,
+    amount_borrowed: Decimal,
+    interest_rate: Decimal,
+    num_installments: int,
+    loan_date: date,
+    first_payment_date: date,
+    interest_type: str = Loan.INTEREST_SIMPLE_MONTHLY,
+    installment_frequency: str = Loan.FREQ_MONTHLY,
+    late_fee_percent: Decimal = Decimal('2.00'),
+    daily_interest_percent: Decimal = Decimal('0.033'),
+    bonus_discount_rate: Decimal = Decimal('0.00'),
+    bonus_rule_label: str = '',
+    purpose: str = '',
+    notes: str = '',
+) -> Loan:
+    """Registra um pedido de empréstimo pendente de análise (sem gerar promissórias ainda)."""
+    _validate_debtor_for_credit(company, debtor)
+
+    loan = Loan(
+        company=company,
+        debtor=debtor,
+        amount_borrowed=amount_borrowed,
+        interest_rate=interest_rate,
+        bonus_discount_rate=bonus_discount_rate,
+        bonus_rule_label=bonus_rule_label,
+        interest_type=interest_type,
+        installment_frequency=installment_frequency,
+        num_installments=num_installments,
+        loan_date=loan_date,
+        first_payment_date=first_payment_date,
+        late_fee_percent=late_fee_percent,
+        daily_interest_percent=daily_interest_percent,
+        status=Loan.STATUS_PENDING_APPROVAL,
+        purpose=purpose,
+        notes=notes,
+    )
+    loan.save()
+    return loan
+
+
+@transaction.atomic
+def emit_bordero_directly(
+    *,
+    company,
+    debtor,
+    user,
+    amount_borrowed: Decimal,
+    interest_rate: Decimal,
+    num_installments: int,
+    loan_date: date,
+    first_payment_date: date,
+    interest_type: str = Loan.INTEREST_SIMPLE_MONTHLY,
+    installment_frequency: str = Loan.FREQ_MONTHLY,
+    late_fee_percent: Decimal = Decimal('2.00'),
+    daily_interest_percent: Decimal = Decimal('0.033'),
+    bonus_discount_rate: Decimal = Decimal('0.00'),
+    bonus_rule_label: str = '',
+    purpose: str = '',
+    notes: str = '',
+) -> Loan:
+    """Emite diretamente um Borderô formalizado e todas as suas Notas Promissórias."""
+    _validate_debtor_for_credit(company, debtor)
+
+    code = generate_bordero_code(company, reference_date=loan_date)
+    loan = Loan(
+        company=company,
+        debtor=debtor,
+        code=code,
+        amount_borrowed=amount_borrowed,
+        interest_rate=interest_rate,
+        bonus_discount_rate=bonus_discount_rate,
+        bonus_rule_label=bonus_rule_label,
+        interest_type=interest_type,
+        installment_frequency=installment_frequency,
+        num_installments=num_installments,
+        loan_date=loan_date,
+        first_payment_date=first_payment_date,
+        late_fee_percent=late_fee_percent,
+        daily_interest_percent=daily_interest_percent,
+        status=Loan.STATUS_ACTIVE,
+        purpose=purpose,
+        notes=notes,
+        reviewed_by=user,
+        reviewed_at=timezone.now(),
+    )
+    calc = loan.calculate_interest_and_installments()
+    loan.save()
+    _create_promissories_for_loan(loan, calc.schedule)
+
+    if any(item.due_date < timezone.localdate() for item in calc.schedule):
+        loan.status = Loan.STATUS_OVERDUE
+        loan.save(update_fields=['status', 'updated_at'])
+
+    return loan
+
+
+@transaction.atomic
+def approve_proposal(loan: Loan, *, user, overrides: dict | None = None) -> Loan:
+    """Aprova um pedido pendente, atribuindo código BRD e gerando todas as Notas Promissórias."""
+    if loan.status != Loan.STATUS_PENDING_APPROVAL:
+        raise ValidationError('Apenas pedidos pendentes podem ser aprovados.')
+    _validate_debtor_for_credit(loan.company, loan.debtor)
+
+    if overrides:
+        allowed_fields = {
+            'amount_borrowed',
+            'interest_rate',
+            'bonus_discount_rate',
+            'bonus_rule_label',
+            'interest_type',
+            'installment_frequency',
+            'num_installments',
+            'loan_date',
+            'first_payment_date',
+            'late_fee_percent',
+            'daily_interest_percent',
+            'purpose',
+            'notes',
+        }
+        for field, value in overrides.items():
+            if field in allowed_fields and value is not None:
+                setattr(loan, field, value)
+
+    if not loan.code:
+        loan.code = generate_bordero_code(loan.company, reference_date=loan.loan_date)
+
+    loan.status = Loan.STATUS_ACTIVE
+    loan.reviewed_by = user
+    loan.reviewed_at = timezone.now()
+    loan.rejection_reason = ''
+
+    calc = loan.calculate_interest_and_installments()
+    loan.save()
+
+    loan.payments.all().delete()
+    _create_promissories_for_loan(loan, calc.schedule)
+
+    if any(item.due_date < timezone.localdate() for item in calc.schedule):
+        loan.status = Loan.STATUS_OVERDUE
+        loan.save(update_fields=['status', 'updated_at'])
+
+    return loan
+
+
+@transaction.atomic
+def reject_proposal(loan: Loan, *, user, reason: str) -> Loan:
+    """Recusa um pedido pendente registrando motivo e auditoria."""
+    if loan.status != Loan.STATUS_PENDING_APPROVAL:
+        raise ValidationError('Apenas pedidos pendentes podem ser recusados.')
+    clean_reason = (reason or '').strip()
+    if not clean_reason:
+        raise ValidationError('Informe o motivo da recusa do pedido.')
+
+    loan.status = Loan.STATUS_REJECTED
+    loan.rejection_reason = clean_reason
+    loan.reviewed_by = user
+    loan.reviewed_at = timezone.now()
+    loan.save(
+        update_fields=['status', 'rejection_reason', 'reviewed_by', 'reviewed_at', 'updated_at']
+    )
+    return loan
+
+
+@transaction.atomic
+def regenerate_unpaid_promissories(loan: Loan) -> None:
+    """Recalcula e regenera as promissórias se o borderô ainda não tiver nenhum pagamento."""
+    if loan.status == Loan.STATUS_PENDING_APPROVAL:
+        return
+    if loan.has_paid_installments:
+        raise ValidationError(
+            'Não é possível alterar valores ou parcelas de um borderô que já possui pagamentos.'
+        )
+    if not loan.code:
+        loan.code = generate_bordero_code(loan.company, reference_date=loan.loan_date)
+
+    calc = BorderoCalculatorService.calculate(
+        amount_borrowed=loan.amount_borrowed,
+        base_interest_rate=loan.interest_rate,
+        bonus_discount_rate=loan.bonus_discount_rate,
+        num_installments=loan.num_installments,
+        loan_date=loan.loan_date,
+        first_payment_date=loan.first_payment_date,
+        interest_type=loan.interest_type,
+        installment_frequency=loan.installment_frequency,
+    )
+    loan.save()
+    loan.payments.all().delete()
+    _create_promissories_for_loan(loan, calc.schedule)

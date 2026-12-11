@@ -1,0 +1,201 @@
+{% extends 'base.html' %}
+
+{% block title %}{{ debtor.name }} — Ficha do Cliente{% endblock %}
+{% block page_eyebrow %}Ficha do Cliente (Sacado){% endblock %}
+{% block page_title %}{{ debtor.name }}{% endblock %}
+
+{% block page_actions %}
+<div class="flex flex-wrap items-center gap-2">
+    {% if debtor.whatsapp_link %}
+    <a href="{{ debtor.whatsapp_link }}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-sm font-semibold text-white shadow-xs transition hover:bg-emerald-500">
+        WhatsApp
+    </a>
+    {% endif %}
+    {% if not debtor.is_blocked %}
+    <a href="{% url 'proposal-create' %}?debtor={{ debtor.pk }}" class="inline-flex items-center gap-1.5 rounded-xl bg-abyss-900 px-3.5 py-2 text-sm font-semibold text-white shadow-xs transition hover:bg-abyss-800">
+        + Novo pedido
+    </a>
+    {% endif %}
+    <a href="{% url 'customers:client_update' debtor.pk %}" class="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm font-semibold text-slate-700 transition hover:bg-slate-50">
+        Editar
+    </a>
+</div>
+{% endblock %}
+
+{% block content %}
+{% if debtor.is_blocked %}
+<div class="rounded-2xl border border-rose-200 bg-rose-50 px-5 py-3.5 text-sm font-medium text-rose-900 flex items-center justify-between gap-4">
+    <span>Este cliente está <strong>bloqueado</strong> para emissão de novos pedidos e borderôs.</span>
+    <form method="post" action="{% url 'customers:client_toggle_block' debtor.pk %}">
+        {% csrf_token %}
+        <button type="submit" class="rounded-lg bg-white px-3 py-1.5 text-xs font-semibold text-rose-700 border border-rose-200 hover:bg-rose-100">
+            Desbloquear
+        </button>
+    </form>
+</div>
+{% endif %}
+
+<!-- KPIs da Ficha -->
+<div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+    <div class="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs">
+        <span class="text-xs font-semibold uppercase tracking-wider text-slate-500">Total emprestado</span>
+        <p class="mt-2 text-2xl font-extrabold text-slate-900">R$ {{ summary.total_borrowed|floatformat:2 }}</p>
+        <p class="mt-1 text-xs text-slate-500">{{ summary.formal_loans_count }} borderô{{ summary.formal_loans_count|pluralize }}</p>
+    </div>
+    <div class="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs">
+        <span class="text-xs font-semibold uppercase tracking-wider text-slate-500">Saldo em aberto</span>
+        <p class="mt-2 text-2xl font-extrabold text-amber-700">R$ {{ summary.open_balance|floatformat:2 }}</p>
+        <p class="mt-1 text-xs text-slate-500">Contratado: R$ {{ summary.total_contracted|floatformat:2 }}</p>
+    </div>
+    <div class="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs">
+        <span class="text-xs font-semibold uppercase tracking-wider text-slate-500">Total pago</span>
+        <p class="mt-2 text-2xl font-extrabold text-emerald-700">R$ {{ summary.total_paid|floatformat:2 }}</p>
+        <p class="mt-1 text-xs text-slate-500">{{ summary.paid_count }} promissória{{ summary.paid_count|pluralize }} quitada{{ summary.paid_count|pluralize }}</p>
+    </div>
+    <div class="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs">
+        <span class="text-xs font-semibold uppercase tracking-wider text-slate-500">Promissórias atrasadas</span>
+        <p class="mt-2 text-2xl font-extrabold {% if summary.overdue_count %}text-rose-700{% else %}text-emerald-700{% endif %}">
+            {{ summary.overdue_count }}
+        </p>
+        <p class="mt-1 text-xs text-slate-500">Títulos vencidos em aberto</p>
+    </div>
+</div>
+
+<div class="grid gap-6 lg:grid-cols-12">
+    <!-- Histórico de Operações -->
+    <div class="lg:col-span-8 space-y-6">
+        <section class="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-xs">
+            <div class="flex items-center justify-between border-b border-slate-100 px-6 py-4">
+                <h2 class="text-sm font-bold text-slate-900">Histórico de Pedidos e Borderôs</h2>
+                {% if not debtor.is_blocked %}
+                <a href="{% url 'loan-create' %}?debtor={{ debtor.pk }}" class="text-xs font-semibold text-emerald-700 hover:text-emerald-600">
+                    + Emitir borderô direto
+                </a>
+                {% endif %}
+            </div>
+
+            {% if loans %}
+            <div class="overflow-x-auto">
+                <table class="min-w-full divide-y divide-slate-200/80 text-sm">
+                    <thead class="bg-slate-50/80 text-left text-xs font-semibold uppercase tracking-wider text-slate-500">
+                        <tr>
+                            <th class="px-5 py-3">Código</th>
+                            <th class="px-5 py-3">Valores</th>
+                            <th class="px-5 py-3">Parcelas</th>
+                            <th class="px-5 py-3">Status</th>
+                            <th class="px-5 py-3 text-right">Ação</th>
+                        </tr>
+                    </thead>
+                    <tbody class="divide-y divide-slate-100">
+                        {% for loan in loans %}
+                        <tr class="hover:bg-slate-50/60">
+                            <td class="px-5 py-3.5">
+                                <p class="font-bold text-slate-900">{{ loan.display_code }}</p>
+                                <p class="text-xs text-slate-500">{{ loan.loan_date|date:"d/m/Y" }}</p>
+                            </td>
+                            <td class="px-5 py-3.5">
+                                <p class="font-semibold text-slate-900">R$ {{ loan.amount_borrowed|floatformat:2 }}</p>
+                                <p class="text-xs text-slate-500">Final: R$ {{ loan.final_amount|floatformat:2 }}</p>
+                            </td>
+                            <td class="px-5 py-3.5 text-xs text-slate-700">
+                                {{ loan.num_installments }}x de R$ {{ loan.installment_amount|floatformat:2 }}
+                            </td>
+                            <td class="px-5 py-3.5">
+                                {% if loan.status == 'pending_approval' %}
+                                    {% include 'components/badge.html' with text='Pedido Pendente' variant='amber' %}
+                                {% elif loan.status == 'active' %}
+                                    {% include 'components/badge.html' with text='Em Aberto' variant='sky' %}
+                                {% elif loan.status == 'paid' %}
+                                    {% include 'components/badge.html' with text='Quitado' variant='emerald' %}
+                                {% elif loan.status == 'overdue' %}
+                                    {% include 'components/badge.html' with text='Em Atraso' variant='rose' %}
+                                {% else %}
+                                    {% include 'components/badge.html' with text=loan.get_status_display variant='slate' %}
+                                {% endif %}
+                            </td>
+                            <td class="px-5 py-3.5 text-right">
+                                {% if loan.status == 'pending_approval' %}
+                                    <a href="{% url 'proposal-review' loan.pk %}" class="rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-400">
+                                        Analisar
+                                    </a>
+                                {% else %}
+                                    <a href="{% url 'loan-detail' loan.pk %}" class="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100">
+                                        Ver borderô
+                                    </a>
+                                {% endif %}
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            {% else %}
+            <div class="p-6 text-center text-sm text-slate-500">
+                Nenhuma operação registrada para este cliente ainda.
+            </div>
+            {% endif %}
+        </section>
+    </div>
+
+    <!-- Dados Cadastrais & Confiança -->
+    <div class="lg:col-span-4 space-y-6">
+        <!-- Rating de Confiança (será expandido na Fase 3) -->
+        <section class="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-xs space-y-3">
+            <div class="flex items-center justify-between">
+                <h2 class="text-sm font-bold text-slate-900">Rating de Confiança</h2>
+                {% if debtor.trust_level == 'high' %}
+                    {% include 'components/badge.html' with text='Alto' variant='emerald' %}
+                {% elif debtor.trust_level == 'medium' %}
+                    {% include 'components/badge.html' with text='Médio' variant='amber' %}
+                {% else %}
+                    {% include 'components/badge.html' with text='Baixo' variant='rose' %}
+                {% endif %}
+            </div>
+            <p class="text-xs leading-relaxed text-slate-500">
+                Classificação atual do cliente na carteira. Na próxima etapa (Fase 3), o score dinâmico de 0 a 1000 com extrato automático será exibido aqui.
+            </p>
+        </section>
+
+        <!-- Cadastro -->
+        <section class="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-xs space-y-3 text-sm">
+            <h2 class="text-sm font-bold text-slate-900">Dados cadastrais</h2>
+            <dl class="space-y-2.5 text-sm">
+                <div>
+                    <dt class="text-xs font-semibold uppercase tracking-wider text-slate-400">CPF / CNPJ</dt>
+                    <dd class="text-slate-800">{{ debtor.formatted_document|default:"Não informado" }}</dd>
+                </div>
+                <div>
+                    <dt class="text-xs font-semibold uppercase tracking-wider text-slate-400">WhatsApp</dt>
+                    <dd class="text-slate-800">{{ debtor.whatsapp|default:"Não informado" }}</dd>
+                </div>
+                <div>
+                    <dt class="text-xs font-semibold uppercase tracking-wider text-slate-400">E-mail</dt>
+                    <dd class="text-slate-800">{{ debtor.email|default:"Não informado" }}</dd>
+                </div>
+                <div>
+                    <dt class="text-xs font-semibold uppercase tracking-wider text-slate-400">Endereço</dt>
+                    <dd class="text-slate-800">{{ debtor.address|default:"Não informado" }}</dd>
+                </div>
+                {% if debtor.notes %}
+                <div>
+                    <dt class="text-xs font-semibold uppercase tracking-wider text-slate-400">Observações</dt>
+                    <dd class="text-slate-700 whitespace-pre-line">{{ debtor.notes }}</dd>
+                </div>
+                {% endif %}
+            </dl>
+
+            <div class="pt-4 border-t border-slate-100 flex items-center justify-between gap-2">
+                <form method="post" action="{% url 'customers:client_toggle_block' debtor.pk %}">
+                    {% csrf_token %}
+                    <button type="submit" class="rounded-lg border {% if debtor.is_blocked %}border-emerald-200 text-emerald-700 hover:bg-emerald-50{% else %}border-rose-200 text-rose-700 hover:bg-rose-50{% endif %} px-3 py-1.5 text-xs font-semibold transition">
+                        {% if debtor.is_blocked %}Desbloquear cliente{% else %}Bloquear cliente{% endif %}
+                    </button>
+                </form>
+                <a href="{% url 'customers:client_delete' debtor.pk %}" class="text-xs font-semibold text-rose-600 hover:text-rose-500">
+                    Excluir cadastro
+                </a>
+            </div>
+        </section>
+    </div>
+</div>
+{% endblock %}

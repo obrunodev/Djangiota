@@ -4,9 +4,27 @@
 {% block page_title %}{{ title }}{% endblock %}
 
 {% block content %}
-<div class="mx-auto max-w-3xl">
-    <div class="rounded-2xl border border-slate-200/80 bg-white p-6 sm:p-8 shadow-xs">
-        <form method="post" class="space-y-6" novalidate>
+<div class="grid gap-6 lg:grid-cols-12 items-start">
+    <!-- Formulário -->
+    <div class="lg:col-span-7 rounded-2xl border border-slate-200/80 bg-white p-6 sm:p-8 shadow-xs">
+        {% if subtitle %}
+        <div class="border-b border-slate-100 pb-4 mb-6">
+            <p class="text-sm text-slate-600">{{ subtitle }}</p>
+        </div>
+        {% endif %}
+
+        {% if form.is_structurally_locked %}
+        <div class="mb-6 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-medium text-amber-900">
+            Este borderô já possui notas promissórias pagas ou parciais. Os campos de valor, taxa e parcelamento estão bloqueados para preservar a auditoria financeira.
+        </div>
+        {% endif %}
+
+        <form
+            id="bordero-form"
+            method="post"
+            class="space-y-6"
+            novalidate
+        >
             {% csrf_token %}
 
             {% if form.non_field_errors %}
@@ -24,30 +42,56 @@
 
             <div class="grid gap-5 sm:grid-cols-2">
                 {% include 'components/form_field.html' with field=form.loan_date %}
-                {% include 'components/form_field.html' with field=form.due_date %}
+                {% include 'components/form_field.html' with field=form.first_payment_date %}
             </div>
 
             <div class="border-t border-slate-100 pt-5">
-                <h2 class="text-sm font-bold text-slate-900">Juros e parcelamento</h2>
+                <h2 class="text-sm font-bold text-slate-900">Condições de juros e notas promissórias</h2>
                 <div class="mt-4 grid gap-5 sm:grid-cols-2">
+                    {% include 'components/form_field.html' with field=form.interest_type %}
                     {% include 'components/form_field.html' with field=form.interest_rate %}
+                    {% include 'components/form_field.html' with field=form.installment_frequency %}
                     {% include 'components/form_field.html' with field=form.num_installments %}
-                    {% include 'components/form_field.html' with field=form.first_payment_date %}
-                    {% include 'components/form_field.html' with field=form.status %}
                 </div>
             </div>
 
-            {% include 'components/form_field.html' with field=form.notes %}
+            <div class="border-t border-slate-100 pt-5">
+                <h2 class="text-sm font-bold text-slate-900">Encargos de atraso e contexto</h2>
+                <div class="mt-4 grid gap-5 sm:grid-cols-2">
+                    {% include 'components/form_field.html' with field=form.late_fee_percent %}
+                    {% include 'components/form_field.html' with field=form.daily_interest_percent %}
+                </div>
+                <div class="mt-4 space-y-4">
+                    {% include 'components/form_field.html' with field=form.purpose %}
+                    {% include 'components/form_field.html' with field=form.notes %}
+                </div>
+            </div>
 
             <div class="flex flex-wrap items-center gap-3 border-t border-slate-100 pt-5">
-                <button type="submit" class="rounded-xl bg-abyss-900 px-5 py-2.5 text-sm font-semibold text-white shadow-xs transition hover:bg-abyss-800">
-                    Salvar empréstimo
+                <button
+                    type="submit"
+                    class="rounded-xl {% if is_proposal_mode %}bg-amber-600 hover:bg-amber-500{% else %}bg-abyss-900 hover:bg-abyss-800{% endif %} px-5 py-2.5 text-sm font-semibold text-white shadow-xs transition"
+                >
+                    {{ submit_label|default:"Salvar" }}
                 </button>
-                <a href="{% url 'loan-list' %}" class="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50">
+                <a href="{{ cancel_url }}" class="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50">
                     Cancelar
                 </a>
             </div>
         </form>
+    </div>
+
+    <!-- Simulador Lateral (HTMX reativo sem interferir no submit do form) -->
+    <div
+        id="simulation-preview"
+        class="lg:col-span-5 lg:sticky lg:top-24"
+        hx-post="{% url 'loan-simulate' %}"
+        hx-include="#bordero-form"
+        hx-trigger="load, change from:#bordero-form, input delay:350ms from:#bordero-form"
+        hx-swap="innerHTML"
+        hx-sync="this:replace"
+    >
+        {% include 'loans/partials/simulation_preview.html' %}
     </div>
 </div>
 {% endblock %}

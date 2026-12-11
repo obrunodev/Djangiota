@@ -2,6 +2,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 
 from django.contrib.auth import get_user_model
+from django.core.exceptions import ValidationError
 from django.test import Client, TestCase
 from django.urls import reverse
 
@@ -9,11 +10,90 @@ from apps.customers.models import Debtor
 from apps.users.models import Company, CompanyMembership
 
 from .models import Loan, LoanPayment
+from .services.calculator import BorderoCalculatorService
+from .services.operations import (
+    approve_proposal,
+    create_proposal,
+    emit_bordero_directly,
+    reject_proposal,
+)
+from .services.payments import PromissoryPaymentService, sync_overdue_for_company
+from .utils.currency_words import currency_to_words_ptbr, date_to_words_ptbr
 
 User = get_user_model()
 
 
-class LoanSecurityAndMultiTenantTest(TestCase):
+class CalculatorAndCurrencyWordsTest(TestCase):
+    def test_calculator_fixed_percent_absorbs_rounding_cents_in_last_installment(self):
+        result = BorderoCalculatorService.calculate(
+            amount_borrowed=Decimal('100.00'),
+            base_interest_rate=Decimal('0.00'),
+            num_installments=3,
+            loan_date=date(2026, 1, 31),
+            first_payment_date=date(2026, 1, 31),
+            interest_type=Loan.INTEREST_FIXED_PERCENT,
+            installment_frequency=Loan.FREQ_MONTHLY,
+        )
+        self.assertEqual(result.final_amount, Decimal('100.00'))
+        self.assertEqual([item.amount for item in result.schedule], [
+            Decimal('33.33'),
+            Decimal('33.33'),
+            Decimal('33.34'),
+        ])
+        self.assertEqual(sum(item.amount for item in result.schedule), result.final_amount)
+        # Verifica clamp de dia 31 -> 28 de fevereiro -> 31 de março
+        self.assertEqual(
+            [item.due_date for item in result.schedule],
+            [date(2026, 1, 31), date(2026, 2, 28), date(2026, 3, 31)],
+        )
+
+    def test_calculator_simple_monthly_and_bonus_discount(self):
+        result = BorderoCalculatorService.calculate(
+            amount_borrowed=Decimal('1000.00'),
+            base_interest_rate=Decimal('10.00'),
+            bonus_discount_rate=Decimal('2.00'),
+            num_installments=2,
+            loan_date=date(2026, 3, 1),
+            first_payment_date=date(2026, 3, 31),
+            interest_type=Loan.INTEREST_SIMPLE_MONTHLY,
+            installment_frequency=Loan.FREQ_MONTHLY,
+        )
+        self.assertEqual(result.effective_interest_rate, Decimal('8.00'))
+        # 60 dias (01/03 -> 30/04) = 2 meses * 8% = 160.00
+        self.assertEqual(result.total_interest, Decimal('160.00'))
+        self.assertEqual(result.final_amount, Decimal('1160.00'))
+
+    def test_calculator_rejects_invalid_inputs(self):
+        with self.assertRaises(ValueError):
+            BorderoCalculatorService.calculate(
+                amount_borrowed=Decimal('0.00'),
+                base_interest_rate=Decimal('5.00'),
+                num_installments=1,
+                loan_date=date(2026, 1, 1),
+                first_payment_date=date(2026, 2, 1),
+            )
+        with self.assertRaises(ValueError):
+            BorderoCalculatorService.calculate(
+                amount_borrowed=Decimal('500.00'),
+                base_interest_rate=Decimal('5.00'),
+                num_installments=1,
+                loan_date=date(2026, 2, 10),
+                first_payment_date=date(2026, 2, 1),
+            )
+
+    def test_currency_and_date_to_words_ptbr(self):
+        self.assertEqual(currency_to_words_ptbr(Decimal('0.00')), 'zero reais')
+        self.assertEqual(currency_to_words_ptbr(Decimal('1.00')), 'um real')
+        self.assertEqual(currency_to_words_ptbr(Decimal('100.00')), 'cem reais')
+        self.assertEqual(
+            currency_to_words_ptbr(Decimal('1250.50')),
+            'mil duzentos e cinquenta reais e cinquenta centavos',
+        )
+        self.assertEqual(currency_to_words_ptbr(Decimal('1000000.00')), 'um milhão de reais')
+        self.assertEqual(date_to_words_ptbr(date(2026, 12, 11)), '11 de dezembro de 2026')
+
+
+class BorderoProposalAndPromissoryFlowTest(TestCase):
     def setUp(self):
         self.user_a = User.objects.create_user(username='credor_a', password='password123')
         self.user_b = User.objects.create_user(username='credor_b', password='password123')
@@ -22,110 +102,198 @@ class LoanSecurityAndMultiTenantTest(TestCase):
         CompanyMembership.objects.create(user=self.user_a, company=self.company_a, role='owner')
         CompanyMembership.objects.create(user=self.user_b, company=self.company_b, role='owner')
 
-        self.debtor_a = Debtor.objects.create(company=self.company_a, name='Sacado A')
+        self.debtor_a = Debtor.objects.create(
+            company=self.company_a,
+            name='Sacado A',
+            document='52998224725',
+            whatsapp='11999990000',
+            address='Rua das Flores, 100 - São Paulo/SP',
+        )
         self.debtor_b = Debtor.objects.create(company=self.company_b, name='Sacado B')
 
         today = date.today()
-        self.loan_a = Loan.objects.create(
+        self.loan_a = emit_bordero_directly(
             company=self.company_a,
             debtor=self.debtor_a,
+            user=self.user_a,
             amount_borrowed=Decimal('1000.00'),
-            loan_date=today,
-            due_date=today + timedelta(days=60),
             interest_rate=Decimal('10.00'),
+            interest_type=Loan.INTEREST_FIXED_PERCENT,
+            installment_frequency=Loan.FREQ_MONTHLY,
             num_installments=2,
+            loan_date=today,
             first_payment_date=today + timedelta(days=30),
         )
-        LoanPayment.objects.create(
-            loan=self.loan_a,
-            installment_number=1,
-            amount=self.loan_a.installment_amount,
-            due_date=today + timedelta(days=30),
-            status='pending',
-        )
-
-        self.loan_b = Loan.objects.create(
+        self.loan_b = emit_bordero_directly(
             company=self.company_b,
             debtor=self.debtor_b,
+            user=self.user_b,
             amount_borrowed=Decimal('2000.00'),
-            loan_date=today,
-            due_date=today + timedelta(days=60),
-            interest_rate=Decimal('12.00'),
+            interest_rate=Decimal('10.00'),
+            interest_type=Loan.INTEREST_FIXED_PERCENT,
+            installment_frequency=Loan.FREQ_MONTHLY,
             num_installments=2,
+            loan_date=today,
             first_payment_date=today + timedelta(days=30),
         )
         self.client = Client()
 
-    def test_anonymous_cannot_access_dashboard_or_payment(self):
-        for url in (
-            reverse('loan-dashboard'),
-            reverse('loan-list'),
-            reverse('loan-detail', args=(self.loan_a.pk,)),
-            reverse('loan-payment-create', args=(self.loan_a.pk,)),
-        ):
-            response = self.client.get(url)
-            self.assertEqual(response.status_code, 302)
-            self.assertIn(reverse('auth:login'), response.url)
+    def test_proposal_lifecycle_approve_and_reject(self):
+        today = date.today()
+        proposal = create_proposal(
+            company=self.company_a,
+            debtor=self.debtor_a,
+            amount_borrowed=Decimal('600.00'),
+            interest_rate=Decimal('10.00'),
+            interest_type=Loan.INTEREST_FIXED_PERCENT,
+            num_installments=3,
+            loan_date=today,
+            first_payment_date=today + timedelta(days=30),
+            purpose='Capital de giro',
+        )
+        self.assertEqual(proposal.status, Loan.STATUS_PENDING_APPROVAL)
+        self.assertEqual(proposal.code, '')
+        self.assertEqual(proposal.payments.count(), 0)
 
-    def test_idor_blocked_for_detail_update_delete_and_payment(self):
+        approved = approve_proposal(proposal, user=self.user_a)
+        self.assertEqual(approved.status, Loan.STATUS_ACTIVE)
+        self.assertTrue(approved.code.startswith(f'BRD-{today.year}-'))
+        self.assertEqual(approved.payments.count(), 3)
+        first_np = approved.payments.order_by('installment_number').first()
+        self.assertTrue(first_np.promissory_code.startswith(f'NP-{today.year}-'))
+        self.assertTrue(first_np.promissory_code.endswith('-01/03'))
+
+        proposal_2 = create_proposal(
+            company=self.company_a,
+            debtor=self.debtor_a,
+            amount_borrowed=Decimal('5000.00'),
+            interest_rate=Decimal('8.00'),
+            num_installments=5,
+            loan_date=today,
+            first_payment_date=today + timedelta(days=30),
+        )
+        rejected = reject_proposal(proposal_2, user=self.user_a, reason='Acima do limite')
+        self.assertEqual(rejected.status, Loan.STATUS_REJECTED)
+        self.assertEqual(rejected.rejection_reason, 'Acima do limite')
+
+    def test_blocked_debtor_cannot_create_proposal_or_bordero(self):
+        self.debtor_a.is_blocked = True
+        self.debtor_a.save()
+        today = date.today()
+        with self.assertRaises(ValidationError):
+            create_proposal(
+                company=self.company_a,
+                debtor=self.debtor_a,
+                amount_borrowed=Decimal('300.00'),
+                interest_rate=Decimal('5.00'),
+                num_installments=1,
+                loan_date=today,
+                first_payment_date=today + timedelta(days=30),
+            )
+
+    def test_partial_and_full_settlement_reversal_and_overdue_sync(self):
+        payments = list(self.loan_a.payments.order_by('installment_number'))
+        np1, np2 = payments[0], payments[1]
+
+        # Baixa parcial na NP 1
+        res_partial = PromissoryPaymentService.settle(
+            payment=np1,
+            received_amount=Decimal('200.00'),
+            paid_date=date.today(),
+            payment_method=LoanPayment.METHOD_PIX,
+        )
+        self.assertFalse(res_partial.was_fully_paid)
+        self.assertEqual(np1.status, LoanPayment.STATUS_PARTIALLY_PAID)
+        self.assertEqual(np1.remaining_amount, Decimal('350.00'))
+
+        # Quita restante da NP 1
+        res_full_1 = PromissoryPaymentService.settle(
+            payment=np1,
+            received_amount=Decimal('350.00'),
+            paid_date=date.today(),
+        )
+        self.assertTrue(res_full_1.was_fully_paid)
+        self.assertFalse(res_full_1.loan_fully_paid)
+        self.assertEqual(np1.status, LoanPayment.STATUS_PAID)
+
+        # Simula NP 2 vencida e sincroniza atrasos
+        np2.due_date = date.today() - timedelta(days=5)
+        np2.save(update_fields=['due_date'])
+        sync_res = sync_overdue_for_company(self.company_a)
+        self.assertEqual(sync_res['updated_payments'], 1)
+        np2.refresh_from_db()
+        self.loan_a.refresh_from_db()
+        self.assertEqual(np2.status, LoanPayment.STATUS_OVERDUE)
+        self.assertEqual(self.loan_a.status, Loan.STATUS_OVERDUE)
+
+        # Quita NP 2 -> Borderô fica automaticamente Quitado
+        res_full_2 = PromissoryPaymentService.settle(
+            payment=np2,
+            received_amount=np2.amount,
+            paid_date=date.today(),
+        )
+        self.assertTrue(res_full_2.loan_fully_paid)
+        self.loan_a.refresh_from_db()
+        self.assertEqual(self.loan_a.status, Loan.STATUS_PAID)
+        self.assertEqual(self.loan_a.remaining_amount, Decimal('0.00'))
+
+        # Estorna NP 2 -> volta para overdue e Borderô volta para overdue
+        PromissoryPaymentService.reverse(payment=np2)
+        np2.refresh_from_db()
+        self.loan_a.refresh_from_db()
+        self.assertEqual(np2.status, LoanPayment.STATUS_OVERDUE)
+        self.assertEqual(self.loan_a.status, Loan.STATUS_OVERDUE)
+
+    def test_idor_blocked_across_all_phase2_endpoints(self):
         self.client.login(username='credor_a', password='password123')
+        np_b = self.loan_b.payments.first()
+
+        for url in (
+            reverse('loan-detail', args=(self.loan_b.pk,)),
+            reverse('loan-update', args=(self.loan_b.pk,)),
+            reverse('bordero-print', args=(self.loan_b.pk,)),
+            reverse('bordero-promissories-print', args=(self.loan_b.pk,)),
+            reverse('promissory-settle', args=(np_b.pk,)),
+            reverse('promissory-print', args=(np_b.pk,)),
+        ):
+            self.assertEqual(self.client.get(url).status_code, 404, msg=f'IDOR falhou em {url}')
 
         self.assertEqual(
-            self.client.get(reverse('loan-detail', args=(self.loan_b.pk,))).status_code,
+            self.client.post(reverse('promissory-reverse', args=(np_b.pk,))).status_code,
             404,
         )
-        self.assertEqual(
-            self.client.get(reverse('loan-update', args=(self.loan_b.pk,))).status_code,
-            404,
-        )
-        self.assertEqual(
-            self.client.post(reverse('loan-delete', args=(self.loan_b.pk,))).status_code,
-            404,
-        )
-        self.assertEqual(
-            self.client.get(reverse('loan-payment-create', args=(self.loan_b.pk,))).status_code,
-            404,
-        )
-        self.assertTrue(Loan.objects.filter(pk=self.loan_b.pk).exists())
 
-    def test_cannot_create_loan_for_debtor_of_another_company(self):
+    def test_htmx_simulator_promissory_list_and_print_views(self):
         self.client.login(username='credor_a', password='password123')
         today = date.today()
-        response = self.client.post(
-            reverse('loan-create'),
+
+        sim_resp = self.client.post(
+            reverse('loan-simulate'),
             {
-                'debtor': self.debtor_b.pk,
-                'amount_borrowed': '500.00',
+                'debtor': self.debtor_a.pk,
+                'amount_borrowed': '1000.00',
+                'interest_rate': '10.00',
+                'interest_type': Loan.INTEREST_FIXED_PERCENT,
+                'installment_frequency': Loan.FREQ_MONTHLY,
+                'num_installments': '2',
                 'loan_date': today.isoformat(),
-                'due_date': (today + timedelta(days=30)).isoformat(),
-                'interest_rate': '5.00',
-                'num_installments': 1,
                 'first_payment_date': (today + timedelta(days=30)).isoformat(),
-                'status': 'active',
-                'notes': '',
             },
         )
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(Loan.objects.filter(company=self.company_a).count(), 1)
+        self.assertEqual(sim_resp.status_code, 200)
+        self.assertContains(sim_resp, '1100,00' if ',' in sim_resp.content.decode() else '1100.00')
 
-    def test_dashboard_and_payment_registration_work_for_own_company(self):
-        self.client.login(username='credor_a', password='password123')
+        prom_list = self.client.get(reverse('promissory-list'))
+        self.assertEqual(prom_list.status_code, 200)
+        self.assertContains(prom_list, self.loan_a.payments.first().display_code)
 
-        dashboard_resp = self.client.get(reverse('loan-dashboard'))
-        self.assertEqual(dashboard_resp.status_code, 200)
-        self.assertContains(dashboard_resp, 'Sacado A')
-        self.assertNotContains(dashboard_resp, 'Sacado B')
+        print_bordero = self.client.get(reverse('bordero-print', args=(self.loan_a.pk,)))
+        self.assertEqual(print_bordero.status_code, 200)
+        self.assertContains(print_bordero, self.loan_a.code)
+        self.assertContains(print_bordero, 'mil e cem reais')
 
-        pay_resp = self.client.post(
-            reverse('loan-payment-create', args=(self.loan_a.pk,)),
-            {
-                'status': 'paid',
-                'paid_date': date.today().isoformat(),
-                'paid_amount': str(self.loan_a.installment_amount),
-                'notes': 'Pago via PIX',
-            },
-        )
-        self.assertRedirects(pay_resp, reverse('loan-detail', args=(self.loan_a.pk,)))
-        payment = self.loan_a.payments.get(installment_number=1)
-        self.assertEqual(payment.status, 'paid')
-        self.assertEqual(payment.paid_amount, self.loan_a.installment_amount)
+        np1 = self.loan_a.payments.order_by('installment_number').first()
+        print_np = self.client.get(reverse('promissory-print', args=(np1.pk,)))
+        self.assertEqual(print_np.status_code, 200)
+        self.assertContains(print_np, 'NOTA PROMISSÓRIA')
+        self.assertContains(print_np, 'quinhentos e cinquenta reais')

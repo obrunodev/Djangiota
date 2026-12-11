@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>{% block title %}Documento — Djangiota{% endblock %}</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        @page {
+            size: A4 portrait;
+            margin: 14mm;
+        }
+        @media print {
+            .no-print { display: none !important; }
+            body { background: #ffffff !important; }
+            .page-break-avoid { break-inside: avoid; page-break-inside: avoid; }
+        }
+    </style>
+</head>
+<body class="bg-slate-100 text-slate-900 antialiased">
+    <!-- Barra de ação fora da impressão -->
+    <div class="no-print sticky top-0 z-10 border-b border-slate-200 bg-white px-6 py-3 shadow-xs">
+        <div class="mx-auto flex max-w-4xl items-center justify-between gap-4">
+            <span class="text-sm font-bold text-slate-800">{% block toolbar_title %}Pré-visualização de Impressão{% endblock %}</span>
+            <div class="flex items-center gap-2">
+                <button onclick="window.print()" class="rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800">
+                    Imprimir / Salvar PDF
+                </button>
+                <button onclick="window.close()" class="rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50">
+                    Fechar
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <main class="mx-auto my-6 max-w-4xl px-4 print:my-0 print:px-0">
+        {% block content %}{% endblock %}
+    </main>
+</body>
+</html>

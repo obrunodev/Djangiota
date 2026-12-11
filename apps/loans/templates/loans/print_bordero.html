@@ -1,0 +1,111 @@
+{% extends "base_print.html" %}
+
+{% block title %}Borderô {{ loan.display_code }} — {{ company.name }}{% endblock %}
+{% block toolbar_title %}Borderô de Operação {{ loan.display_code }}{% endblock %}
+
+{% block content %}
+<article class="rounded-2xl border border-slate-300 bg-white p-8 shadow-sm print:rounded-none print:border-0 print:p-0 print:shadow-none">
+    <!-- Cabeçalho Formal -->
+    <header class="flex items-start justify-between border-b-2 border-slate-900 pb-5">
+        <div>
+            <p class="text-xs font-bold uppercase tracking-[0.2em] text-slate-500">Borderô de Operação de Crédito</p>
+            <h1 class="mt-1 text-2xl font-extrabold text-slate-900">{{ company.name }}</h1>
+        </div>
+        <div class="text-right">
+            <p class="text-lg font-extrabold text-slate-900">{{ loan.display_code }}</p>
+            <p class="text-xs text-slate-600">Emissão: {{ loan.loan_date|date:"d/m/Y" }}</p>
+            <p class="text-xs text-slate-600">Vencimento final: {{ loan.due_date|date:"d/m/Y" }}</p>
+        </div>
+    </header>
+
+    <!-- Partes -->
+    <section class="mt-6 grid grid-cols-2 gap-6 rounded-xl border border-slate-200 bg-slate-50/70 p-4 text-xs">
+        <div>
+            <p class="font-bold uppercase tracking-wider text-slate-500">Sacado / Emitente</p>
+            <p class="mt-1 text-sm font-bold text-slate-900">{{ loan.debtor.name }}</p>
+            <p class="mt-0.5 text-slate-700">CPF/CNPJ: {{ loan.debtor.formatted_document|default:"Não informado" }}</p>
+            <p class="text-slate-700">Endereço: {{ loan.debtor.address|default:"Não informado" }}</p>
+            {% if loan.debtor.whatsapp %}<p class="text-slate-700">Contato: {{ loan.debtor.whatsapp }}</p>{% endif %}
+        </div>
+        <div>
+            <p class="font-bold uppercase tracking-wider text-slate-500">Credor / Favorecido</p>
+            <p class="mt-1 text-sm font-bold text-slate-900">{{ company.name }}</p>
+            <p class="mt-0.5 text-slate-700">Modalidade: {{ loan.get_interest_type_display }}</p>
+            <p class="text-slate-700">Periodicidade: {{ loan.get_installment_frequency_display }}</p>
+            {% if loan.purpose %}<p class="text-slate-700">Finalidade: {{ loan.purpose }}</p>{% endif %}
+        </div>
+    </section>
+
+    <!-- Resumo Financeiro -->
+    <section class="mt-6">
+        <h2 class="text-xs font-bold uppercase tracking-wider text-slate-600 mb-2">Demonstrativo Financeiro</h2>
+        <div class="grid grid-cols-4 gap-3 text-center">
+            <div class="rounded-lg border border-slate-200 p-3">
+                <p class="text-[11px] uppercase text-slate-500">Capital Principal</p>
+                <p class="mt-1 text-base font-extrabold text-slate-900">R$ {{ loan.amount_borrowed|floatformat:2 }}</p>
+            </div>
+            <div class="rounded-lg border border-slate-200 p-3">
+                <p class="text-[11px] uppercase text-slate-500">Taxa Efetiva</p>
+                <p class="mt-1 text-base font-extrabold text-slate-900">{{ loan.effective_interest_rate }}%</p>
+                {% if loan.bonus_discount_rate > 0 %}
+                <p class="text-[10px] text-emerald-700">Bônus: -{{ loan.bonus_discount_rate }}%</p>
+                {% endif %}
+            </div>
+            <div class="rounded-lg border border-slate-200 p-3">
+                <p class="text-[11px] uppercase text-slate-500">Encargos / Juros</p>
+                <p class="mt-1 text-base font-extrabold text-slate-900">R$ {{ loan.total_interest|floatformat:2 }}</p>
+            </div>
+            <div class="rounded-lg border-2 border-slate-900 p-3">
+                <p class="text-[11px] uppercase text-slate-600 font-semibold">Total do Borderô</p>
+                <p class="mt-1 text-base font-extrabold text-slate-900">R$ {{ loan.final_amount|floatformat:2 }}</p>
+            </div>
+        </div>
+        <p class="mt-2.5 text-xs text-slate-600">
+            Valor total por extenso: <strong class="uppercase">{{ final_amount_words }}</strong>.
+            Em caso de atraso, incidem multa de {{ loan.late_fee_percent }}% e juros de mora de {{ loan.daily_interest_percent }}% ao dia.
+        </p>
+    </section>
+
+    <!-- Relação de Notas Promissórias -->
+    <section class="mt-6">
+        <h2 class="text-xs font-bold uppercase tracking-wider text-slate-600 mb-2">Relação de Notas Promissórias Vinculadas ({{ payments|length }})</h2>
+        <table class="w-full border-collapse border border-slate-300 text-xs">
+            <thead class="bg-slate-100 text-left uppercase text-slate-600">
+                <tr>
+                    <th class="border border-slate-300 px-3 py-2">Código</th>
+                    <th class="border border-slate-300 px-3 py-2">Parcela</th>
+                    <th class="border border-slate-300 px-3 py-2">Vencimento</th>
+                    <th class="border border-slate-300 px-3 py-2 text-right">Valor Nominal</th>
+                    <th class="border border-slate-300 px-3 py-2">Situação</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for payment in payments %}
+                <tr>
+                    <td class="border border-slate-300 px-3 py-2 font-bold">{{ payment.display_code }}</td>
+                    <td class="border border-slate-300 px-3 py-2">{{ payment.installment_number }}/{{ loan.num_installments }}</td>
+                    <td class="border border-slate-300 px-3 py-2">{{ payment.due_date|date:"d/m/Y" }}</td>
+                    <td class="border border-slate-300 px-3 py-2 text-right font-semibold">R$ {{ payment.amount|floatformat:2 }}</td>
+                    <td class="border border-slate-300 px-3 py-2">{{ payment.get_status_display }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </section>
+
+    <!-- Assinaturas -->
+    <footer class="mt-12 pt-4">
+        <p class="text-xs text-slate-600">Emitido em {{ loan_date_words }}.</p>
+        <div class="mt-10 grid grid-cols-2 gap-10 text-center text-xs">
+            <div>
+                <div class="border-t border-slate-900 pt-2 font-bold text-slate-900">{{ loan.debtor.name }}</div>
+                <div class="text-slate-500">Emitente / Sacado{% if loan.debtor.formatted_document %} — {{ loan.debtor.formatted_document }}{% endif %}</div>
+            </div>
+            <div>
+                <div class="border-t border-slate-900 pt-2 font-bold text-slate-900">{{ company.name }}</div>
+                <div class="text-slate-500">Credor / Favorecido</div>
+            </div>
+        </div>
+    </footer>
+</article>
+{% endblock %}

@@ -5,14 +5,29 @@ from . import views
 urlpatterns = [
     # Dashboard
     path('', views.loan_dashboard, name='loan-dashboard'),
-
-    # Empréstimos
-    path('loans/', views.LoanListView.as_view(), name='loan-list'),
-    path('loans/create/', views.LoanCreateView.as_view(), name='loan-create'),
-    path('loans/<int:pk>/', views.LoanDetailView.as_view(), name='loan-detail'),
-    path('loans/<int:pk>/edit/', views.LoanUpdateView.as_view(), name='loan-update'),
-    path('loans/<int:pk>/delete/', views.LoanDeleteView.as_view(), name='loan-delete'),
-
-    # Pagamentos
+    # Simulador ao vivo (HTMX)
+    path('simular/', views.loan_simulate, name='loan-simulate'),
+    # Pedidos de Empréstimo (Propostas Pendentes)
+    path('pedidos/', views.proposal_list, name='proposal-list'),
+    path('pedidos/novo/', views.proposal_create, name='proposal-create'),
+    path('pedidos/<int:pk>/analisar/', views.proposal_review, name='proposal-review'),
+    # Borderôs
+    path('borderos/', views.LoanListView.as_view(), name='loan-list'),
+    path('borderos/novo/', views.loan_create, name='loan-create'),
+    path('borderos/<int:pk>/', views.LoanDetailView.as_view(), name='loan-detail'),
+    path('borderos/<int:pk>/editar/', views.LoanUpdateView.as_view(), name='loan-update'),
+    path('borderos/<int:pk>/excluir/', views.LoanDeleteView.as_view(), name='loan-delete'),
+    path('borderos/<int:pk>/imprimir/', views.bordero_print, name='bordero-print'),
+    path(
+        'borderos/<int:pk>/promissorias/imprimir/',
+        views.bordero_promissories_print,
+        name='bordero-promissories-print',
+    ),
+    # Notas Promissórias
+    path('promissorias/', views.promissory_list, name='promissory-list'),
+    path('promissorias/<int:pk>/baixar/', views.promissory_settle, name='promissory-settle'),
+    path('promissorias/<int:pk>/estornar/', views.promissory_reverse, name='promissory-reverse'),
+    path('promissorias/<int:pk>/imprimir/', views.promissory_print, name='promissory-print'),
+    # Rota legada mantida por compatibilidade
     path('loans/<int:loan_id>/payment/', views.loan_payment_create, name='loan-payment-create'),
 ]

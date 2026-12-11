@@ -15,35 +15,44 @@
 <!-- Filtros -->
 <div class="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs">
     <form method="get" class="grid gap-3 sm:grid-cols-12">
-        <div class="sm:col-span-6">
+        <div class="sm:col-span-5">
             <label for="search" class="sr-only">Buscar cliente</label>
             <input
                 id="search"
                 type="text"
                 name="search"
                 value="{{ search }}"
-                placeholder="Buscar por nome ou WhatsApp..."
+                placeholder="Buscar por nome, CPF/CNPJ ou WhatsApp..."
                 class="block w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
             />
         </div>
-        <div class="sm:col-span-3">
-            <label for="trust_level" class="sr-only">Nível de confiança</label>
+        <div class="sm:col-span-2">
             <select
-                id="trust_level"
                 name="trust_level"
                 class="block w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
             >
-                <option value="">Todos os níveis</option>
+                <option value="">Confiança (todas)</option>
                 {% for value, label in trust_choices %}
                     <option value="{{ value }}" {% if selected_trust_level == value %}selected{% endif %}>{{ label }}</option>
                 {% endfor %}
+            </select>
+        </div>
+        <div class="sm:col-span-2">
+            <select
+                name="status"
+                class="block w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
+            >
+                <option value="">Situação (todas)</option>
+                <option value="active" {% if selected_status == 'active' %}selected{% endif %}>Ativos</option>
+                <option value="overdue" {% if selected_status == 'overdue' %}selected{% endif %}>Com atraso</option>
+                <option value="blocked" {% if selected_status == 'blocked' %}selected{% endif %}>Bloqueados</option>
             </select>
         </div>
         <div class="sm:col-span-3 flex items-center gap-2">
             <button type="submit" class="flex-1 rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-slate-800">
                 Filtrar
             </button>
-            {% if search or selected_trust_level %}
+            {% if search or selected_trust_level or selected_status %}
                 <a href="{% url 'customers:client_list' %}" class="rounded-xl border border-slate-200 px-3 py-2.5 text-sm font-medium text-slate-600 transition hover:bg-slate-50">
                     Limpar
                 </a>
@@ -55,20 +64,23 @@
 <!-- Tabela de Clientes -->
 {% if debtors %}
 <div class="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-xs">
-    <div class="flex items-center justify-between border-b border-slate-100 px-5 py-3.5">
+    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-5 py-3.5">
         <p class="text-xs font-semibold uppercase tracking-wider text-slate-500">
             Exibindo {{ debtors|length }} de {{ total_debtors }} cliente{{ total_debtors|pluralize }}
         </p>
+        {% if blocked_count %}
+            <span class="text-xs font-semibold text-rose-600">{{ blocked_count }} bloqueado{{ blocked_count|pluralize }}</span>
+        {% endif %}
     </div>
 
     <div class="overflow-x-auto">
         <table class="min-w-full divide-y divide-slate-200/80 text-sm">
             <thead class="bg-slate-50/80 text-left text-xs font-semibold uppercase tracking-wider text-slate-500">
                 <tr>
-                    <th class="px-5 py-3.5">Cliente</th>
-                    <th class="px-5 py-3.5">WhatsApp</th>
+                    <th class="px-5 py-3.5">Cliente (Sacado)</th>
+                    <th class="px-5 py-3.5">Contato</th>
                     <th class="px-5 py-3.5">Confiança</th>
-                    <th class="px-5 py-3.5">Cadastro</th>
+                    <th class="px-5 py-3.5">Situação</th>
                     <th class="px-5 py-3.5 text-right">Ações</th>
                 </tr>
             </thead>
@@ -76,18 +88,29 @@
                 {% for debtor in debtors %}
                 <tr class="transition hover:bg-slate-50/70">
                     <td class="px-5 py-4">
-                        <div class="flex items-center gap-3">
-                            <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-xs font-bold text-slate-700">
+                        <a href="{% url 'customers:client_detail' debtor.pk %}" class="group flex items-center gap-3">
+                            <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl {% if debtor.is_blocked %}bg-rose-100 text-rose-700{% else %}bg-slate-100 text-slate-700{% endif %} text-xs font-bold">
                                 {{ debtor.name|first|upper }}
                             </span>
-                            <span class="font-semibold text-slate-900">{{ debtor.name }}</span>
-                        </div>
+                            <div>
+                                <p class="font-semibold text-slate-900 group-hover:text-emerald-700">{{ debtor.name }}</p>
+                                <p class="text-xs text-slate-500">
+                                    {% if debtor.formatted_document %}{{ debtor.formatted_document }}{% else %}Documento não informado{% endif %}
+                                </p>
+                            </div>
+                        </a>
                     </td>
-                    <td class="px-5 py-4 text-slate-600">
-                        {% if debtor.whatsapp %}
-                            {{ debtor.whatsapp }}
+                    <td class="px-5 py-4">
+                        {% if debtor.whatsapp_link %}
+                            <a href="{{ debtor.whatsapp_link }}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 hover:text-emerald-600">
+                                <span>{{ debtor.whatsapp }}</span>
+                                <span class="rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] uppercase">WhatsApp</span>
+                            </a>
                         {% else %}
-                            <span class="text-slate-400">Não informado</span>
+                            <span class="text-xs text-slate-400">Sem WhatsApp</span>
+                        {% endif %}
+                        {% if debtor.email %}
+                            <p class="text-xs text-slate-500">{{ debtor.email }}</p>
                         {% endif %}
                     </td>
                     <td class="px-5 py-4">
@@ -99,15 +122,29 @@
                             {% include 'components/badge.html' with text=debtor.get_trust_level_display variant='rose' %}
                         {% endif %}
                     </td>
-                    <td class="px-5 py-4 text-xs text-slate-500">
-                        {{ debtor.created_at|date:"d/m/Y" }}
+                    <td class="px-5 py-4">
+                        <div class="flex flex-wrap items-center gap-1.5">
+                            {% if debtor.is_blocked %}
+                                {% include 'components/badge.html' with text='Bloqueado' variant='rose' %}
+                            {% else %}
+                                {% include 'components/badge.html' with text='Ativo' variant='emerald' %}
+                            {% endif %}
+                            {% if debtor.overdue_payments_count %}
+                                <span class="inline-flex items-center rounded-full bg-rose-50 px-2 py-0.5 text-[11px] font-bold text-rose-700 ring-1 ring-rose-600/20">
+                                    {{ debtor.overdue_payments_count }} atraso{{ debtor.overdue_payments_count|pluralize }}
+                                </span>
+                            {% endif %}
+                        </div>
                     </td>
                     <td class="px-5 py-4">
-                        <div class="flex items-center justify-end gap-2">
-                            <a href="{% url 'customers:client_update' debtor.pk %}" class="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-100">
+                        <div class="flex items-center justify-end gap-1.5">
+                            <a href="{% url 'customers:client_detail' debtor.pk %}" class="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-100">
+                                Ficha
+                            </a>
+                            <a href="{% url 'customers:client_update' debtor.pk %}" class="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-100">
                                 Editar
                             </a>
-                            <a href="{% url 'customers:client_delete' debtor.pk %}" class="inline-flex items-center gap-1 rounded-lg border border-rose-200 px-2.5 py-1.5 text-xs font-semibold text-rose-700 transition hover:bg-rose-50">
+                            <a href="{% url 'customers:client_delete' debtor.pk %}" class="rounded-lg border border-rose-200 px-2.5 py-1.5 text-xs font-semibold text-rose-700 transition hover:bg-rose-50">
                                 Excluir
                             </a>
                         </div>
@@ -120,10 +157,10 @@
 </div>
 {% else %}
     {% url 'customers:client_create' as create_client_url %}
-    {% if search or selected_trust_level %}
+    {% if search or selected_trust_level or selected_status %}
         {% include 'components/empty_state.html' with title='Nenhum cliente encontrado com esses filtros' description='Tente ajustar o termo de busca ou limpar os filtros aplicados.' %}
     {% else %}
-        {% include 'components/empty_state.html' with title='Nenhum cliente cadastrado ainda' description='Cadastre seus primeiros clientes para emitir empréstimos, acompanhar pagamentos e construir o histórico de confiança.' cta_url=create_client_url cta_label='Cadastrar primeiro cliente' %}
+        {% include 'components/empty_state.html' with title='Nenhum cliente cadastrado ainda' description='Cadastre seus primeiros clientes (sacados) para receber pedidos, emitir borderôs e acompanhar notas promissórias.' cta_url=create_client_url cta_label='Cadastrar primeiro cliente' %}
     {% endif %}
 {% endif %}
 {% endblock %}

@@ -1,0 +1,69 @@
+<div class="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs space-y-4">
+    <div class="flex items-center justify-between border-b border-slate-100 pb-3">
+        <div>
+            <p class="text-[11px] font-semibold uppercase tracking-wider text-emerald-600">Simulador ao vivo</p>
+            <h3 class="text-sm font-bold text-slate-900">Prévia do Borderô</h3>
+        </div>
+        <span class="htmx-indicator inline-flex items-center gap-1 text-xs font-medium text-slate-400">
+            Calculando...
+        </span>
+    </div>
+
+    {% if selected_debtor and selected_debtor.is_blocked %}
+    <div class="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-semibold text-rose-800">
+        Atenção: o cliente {{ selected_debtor.name }} está bloqueado para novos créditos.
+    </div>
+    {% endif %}
+
+    {% if error_message %}
+    <div class="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-3 text-xs font-medium text-amber-900">
+        {{ error_message }}
+    </div>
+    {% elif simulation %}
+    <dl class="grid grid-cols-2 gap-3 rounded-xl bg-slate-50 p-3.5 text-xs">
+        <div>
+            <dt class="text-slate-500">Capital principal</dt>
+            <dd class="mt-0.5 text-sm font-bold text-slate-900">R$ {{ simulation.principal|floatformat:2 }}</dd>
+        </div>
+        <div>
+            <dt class="text-slate-500">Taxa efetiva</dt>
+            <dd class="mt-0.5 text-sm font-bold text-amber-700">
+                {{ simulation.effective_interest_rate }}%
+                {% if simulation.bonus_discount_rate > 0 %}
+                    <span class="text-[10px] font-semibold text-emerald-700">(-{{ simulation.bonus_discount_rate }}%)</span>
+                {% endif %}
+            </dd>
+        </div>
+        <div>
+            <dt class="text-slate-500">Total de juros</dt>
+            <dd class="mt-0.5 text-sm font-bold text-emerald-700">R$ {{ simulation.total_interest|floatformat:2 }}</dd>
+        </div>
+        <div>
+            <dt class="text-slate-500">Total do Borderô</dt>
+            <dd class="mt-0.5 text-base font-extrabold text-slate-900">R$ {{ simulation.final_amount|floatformat:2 }}</dd>
+        </div>
+    </dl>
+
+    <div>
+        <div class="flex items-center justify-between text-xs font-semibold text-slate-500 mb-2">
+            <span>Cronograma ({{ simulation.num_installments }} nota{{ simulation.num_installments|pluralize }})</span>
+            <span>Venc. final: {{ simulation.due_date|date:"d/m/Y" }}</span>
+        </div>
+        <div class="max-h-72 overflow-y-auto divide-y divide-slate-100 rounded-xl border border-slate-100 text-xs">
+            {% for item in simulation.schedule %}
+            <div class="flex items-center justify-between px-3 py-2">
+                <div class="flex items-center gap-2">
+                    <span class="rounded bg-slate-100 px-1.5 py-0.5 font-bold text-slate-700">#{{ item.number|stringformat:"02d" }}</span>
+                    <span class="text-slate-600">{{ item.due_date|date:"d/m/Y" }}</span>
+                </div>
+                <span class="font-bold text-slate-900">R$ {{ item.amount|floatformat:2 }}</span>
+            </div>
+            {% endfor %}
+        </div>
+    </div>
+    {% else %}
+    <p class="text-xs leading-relaxed text-slate-500">
+        Preencha o valor, taxa, datas e número de parcelas para simular o borderô e o cronograma de notas promissórias em tempo real.
+    </p>
+    {% endif %}
+</div>

@@ -1,218 +1,472 @@
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 
+from django.conf import settings
 from django.db import models
+from django.db.models import Q, Sum
 from django.utils import timezone
+
+from .services.calculator import BorderoCalculatorService
 
 
 class Loan(models.Model):
-    """
-    Modelo para controlar empréstimos
-    """
+    """Borderô de Operação de Crédito (inclui fase inicial de Pedido Pendente)."""
+
+    STATUS_PENDING_APPROVAL = 'pending_approval'
+    STATUS_ACTIVE = 'active'
+    STATUS_OVERDUE = 'overdue'
+    STATUS_PAID = 'paid'
+    STATUS_REJECTED = 'rejected'
+    STATUS_CANCELLED = 'cancelled'
+
     STATUS_CHOICES = [
-        ('active', 'Ativo'),
-        ('paid', 'Pago'),
-        ('overdue', 'Atrasado'),
-        ('cancelled', 'Cancelado'),
+        (STATUS_PENDING_APPROVAL, 'Pedido Pendente'),
+        (STATUS_ACTIVE, 'Em Aberto'),
+        (STATUS_OVERDUE, 'Em Atraso'),
+        (STATUS_PAID, 'Quitado'),
+        (STATUS_REJECTED, 'Recusado'),
+        (STATUS_CANCELLED, 'Cancelado'),
+    ]
+
+    INTEREST_SIMPLE_MONTHLY = 'simple_monthly'
+    INTEREST_FIXED_PERCENT = 'fixed_percent'
+
+    INTEREST_TYPE_CHOICES = [
+        (INTEREST_SIMPLE_MONTHLY, 'Juros Simples Mensal (% a.m.)'),
+        (INTEREST_FIXED_PERCENT, 'Percentual Fixo sobre o Capital (%)'),
+    ]
+
+    FREQ_MONTHLY = 'monthly'
+    FREQ_BIWEEKLY = 'biweekly'
+    FREQ_WEEKLY = 'weekly'
+    FREQ_SINGLE = 'single'
+
+    FREQUENCY_CHOICES = [
+        (FREQ_MONTHLY, 'Mensal'),
+        (FREQ_BIWEEKLY, 'Quinzenal (15 dias)'),
+        (FREQ_WEEKLY, 'Semanal (7 dias)'),
+        (FREQ_SINGLE, 'Parcela Única'),
     ]
 
     debtor = models.ForeignKey(
         'customers.Debtor',
         on_delete=models.CASCADE,
-        related_name='loans'
+        related_name='loans',
+        verbose_name='Cliente (Sacado)',
     )
     company = models.ForeignKey(
         'users.Company',
         on_delete=models.CASCADE,
         related_name='loans',
+        verbose_name='Empresa / Carteira',
     )
 
-    # Informações básicas do empréstimo
+    code = models.CharField(
+        'Código do Borderô',
+        max_length=32,
+        blank=True,
+        default='',
+        help_text='Numeração sequencial formal gerada na emissão do borderô (ex.: BRD-2026-0001).',
+    )
+
+    # Informações básicas da operação
     amount_borrowed = models.DecimalField(
+        'Valor principal emprestado',
         max_digits=10,
         decimal_places=2,
-        help_text="Valor inicial emprestado"
+        help_text='Valor inicial emprestado',
     )
     loan_date = models.DateField(
-        default=timezone.now,
-        help_text="Data do empréstimo"
+        'Data da operação',
+        default=timezone.localdate,
+        help_text='Data de liberação / emissão do borderô',
     )
     due_date = models.DateField(
-        help_text="Data combinada para pagamento"
+        'Vencimento final',
+        help_text='Data prevista para quitação da última nota promissória',
     )
 
-    # Configuração de juros
+    # Configuração de juros e bonificação
+    interest_type = models.CharField(
+        'Modalidade de juros',
+        max_length=20,
+        choices=INTEREST_TYPE_CHOICES,
+        default=INTEREST_SIMPLE_MONTHLY,
+    )
     interest_rate = models.DecimalField(
+        'Taxa de juros base (%)',
         max_digits=5,
         decimal_places=2,
         default=Decimal('0.00'),
-        help_text="Taxa de juros em percentual (ex: 5.00 para 5%)"
+        help_text='Taxa base em percentual (ex.: 5.00 para 5%)',
+    )
+    bonus_discount_rate = models.DecimalField(
+        'Desconto bonificação (%)',
+        max_digits=5,
+        decimal_places=2,
+        default=Decimal('0.00'),
+        help_text='Desconto de juros aplicado por bom pagamento/rating',
+    )
+    effective_interest_rate = models.DecimalField(
+        'Taxa efetiva aplicada (%)',
+        max_digits=5,
+        decimal_places=2,
+        default=Decimal('0.00'),
+        help_text='Taxa líquida após eventual bonificação',
+    )
+    bonus_rule_label = models.CharField(
+        'Regra de bonificação aplicada',
+        max_length=120,
+        blank=True,
+        default='',
+    )
+    late_fee_percent = models.DecimalField(
+        'Multa por atraso (%)',
+        max_digits=5,
+        decimal_places=2,
+        default=Decimal('2.00'),
+        help_text='Percentual de multa sobre parcela em atraso',
+    )
+    daily_interest_percent = models.DecimalField(
+        'Juros de mora diário (%)',
+        max_digits=5,
+        decimal_places=3,
+        default=Decimal('0.033'),
+        help_text='Percentual de mora por dia de atraso (ex.: 0.033% = ~1% a.m.)',
     )
 
-    # Configuração de parcelamento
+    # Configuração de parcelamento / promissórias
+    installment_frequency = models.CharField(
+        'Periodicidade',
+        max_length=16,
+        choices=FREQUENCY_CHOICES,
+        default=FREQ_MONTHLY,
+    )
     num_installments = models.IntegerField(
+        'Qtd. de Notas Promissórias',
         default=1,
-        help_text="Número de parcelas"
+        help_text='Número de parcelas / notas promissórias',
     )
     first_payment_date = models.DateField(
-        help_text="Data do primeiro pagamento"
+        '1º Vencimento',
+        help_text='Data de vencimento da primeira nota promissória',
     )
 
     # Campos calculados
     final_amount = models.DecimalField(
+        'Valor total do Borderô',
         max_digits=10,
         decimal_places=2,
         editable=False,
-        help_text="Valor final com juros"
+        help_text='Valor final com juros',
     )
     installment_amount = models.DecimalField(
+        'Valor base da promissória',
         max_digits=10,
         decimal_places=2,
         editable=False,
-        help_text="Valor de cada parcela"
+        help_text='Valor base de cada nota promissória',
     )
     total_interest = models.DecimalField(
+        'Total de juros',
         max_digits=10,
         decimal_places=2,
         editable=False,
-        help_text="Total de juros a pagar"
+        help_text='Total de juros da operação',
     )
 
-    # Status e controle
+    # Status, análise de pedido e observações
     status = models.CharField(
+        'Status',
         max_length=20,
         choices=STATUS_CHOICES,
-        default='active'
+        default=STATUS_ACTIVE,
+    )
+    purpose = models.CharField(
+        'Finalidade do crédito',
+        max_length=200,
+        blank=True,
+        default='',
     )
     notes = models.TextField(
+        'Observações',
         blank=True,
-        help_text="Notas adicionais sobre o empréstimo"
+        help_text='Notas adicionais sobre a operação',
     )
+    requested_at = models.DateTimeField(default=timezone.now)
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    reviewed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name='reviewed_loans',
+        verbose_name='Analisado por',
+    )
+    rejection_reason = models.TextField('Motivo da recusa', blank=True, default='')
+
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
-        ordering = ['-loan_date']
-        verbose_name_plural = 'Loans'
+        ordering = ['-loan_date', '-created_at']
+        verbose_name = 'Borderô'
+        verbose_name_plural = 'Borderôs'
+        constraints = [
+            models.UniqueConstraint(
+                fields=['company', 'code'],
+                condition=~Q(code=''),
+                name='unique_bordero_code_per_company',
+            )
+        ]
+
+    @property
+    def display_code(self) -> str:
+        if self.code:
+            return self.code
+        if self.status == self.STATUS_PENDING_APPROVAL:
+            return f'PED-{self.pk}' if self.pk else 'Novo Pedido'
+        return f'BRD-#{self.pk}' if self.pk else 'Novo Borderô'
+
+    @property
+    def is_proposal(self) -> bool:
+        return self.status == self.STATUS_PENDING_APPROVAL
+
+    @property
+    def has_paid_installments(self) -> bool:
+        return self.payments.filter(status__in=['paid', 'partially_paid']).exists()
+
+    @property
+    def remaining_amount(self) -> Decimal:
+        return max(Decimal('0.00'), self.final_amount - self.get_paid_amount())
+
+    @property
+    def overdue_installments_count(self) -> int:
+        today = timezone.localdate()
+        return self.payments.filter(
+            Q(status='overdue')
+            | Q(status__in=['pending', 'partially_paid'], due_date__lt=today)
+        ).count()
 
     def __str__(self):
-        return f"Empréstimo de {self.debtor.name} - R$ {self.amount_borrowed}"
+        return f'{self.display_code} — {self.debtor.name} (R$ {self.amount_borrowed})'
 
     def save(self, *args, **kwargs):
-        """Calcula os juros e as parcelas antes de salvar"""
-        self.calculate_interest_and_installments()
+        """Mantém os campos financeiros sempre consistentes antes de persistir."""
+        if not kwargs.get('update_fields'):
+            self.calculate_interest_and_installments()
         super().save(*args, **kwargs)
 
     def calculate_interest_and_installments(self):
-        """
-        Calcula juros simples com ajustes por:
-        1. Número de parcelas (quanto mais parcelas, maior o juro)
-        2. Dias até o primeiro pagamento (quanto mais distante, maior o juro)
-        """
-        base_rate = Decimal(str(self.interest_rate))
+        result = BorderoCalculatorService.calculate(
+            amount_borrowed=self.amount_borrowed,
+            base_interest_rate=self.interest_rate,
+            bonus_discount_rate=self.bonus_discount_rate,
+            num_installments=self.num_installments,
+            loan_date=self.loan_date,
+            first_payment_date=self.first_payment_date,
+            interest_type=self.interest_type,
+            installment_frequency=self.installment_frequency,
+        )
+        self.num_installments = result.num_installments
+        self.effective_interest_rate = result.effective_interest_rate
+        self.total_interest = result.total_interest
+        self.final_amount = result.final_amount
+        self.installment_amount = result.installment_amount
+        self.due_date = result.due_date
+        return result
 
-        # Ajuste por número de parcelas
-        # A cada parcela adicional, aumenta 0.5% na taxa
-        installment_adjustment = Decimal(str(max(0, self.num_installments - 1) * 0.5))
+    def get_paid_amount(self) -> Decimal:
+        """Retorna o total efetivamente recebido em todas as promissórias deste borderô."""
+        total = self.payments.filter(paid_amount__isnull=False).aggregate(
+            total=Sum('paid_amount')
+        )['total']
+        return total or Decimal('0.00')
 
-        # Ajuste por dias até o primeiro pagamento
-        # A cada 30 dias, aumenta 1% na taxa
-        days_to_first_payment = (self.first_payment_date - self.loan_date).days
-        payment_delay_adjustment = Decimal(str(days_to_first_payment / 30))
+    def get_remaining_amount(self) -> Decimal:
+        return self.remaining_amount
 
-        # Taxa final = taxa base + ajustes
-        final_rate = base_rate + installment_adjustment + payment_delay_adjustment
-
-        # Cálculo de juros simples: J = C * i * t
-        # Onde C é capital, i é taxa (em decimal), t é tempo em períodos
-        # Usando anos como período base
-        time_in_years = Decimal(str((self.due_date - self.loan_date).days / 365))
-
-        interest = self.amount_borrowed * (final_rate / Decimal('100')) * time_in_years
-
-        # Arredonda para 2 casas decimais
-        self.total_interest = interest.quantize(Decimal('0.01'))
-        self.final_amount = (self.amount_borrowed + self.total_interest).quantize(Decimal('0.01'))
-        self.installment_amount = (
-            self.final_amount / Decimal(str(self.num_installments))
-        ).quantize(Decimal('0.01'))
-
-    def get_paid_amount(self):
-        """Retorna o valor total já pago"""
-        return sum(payment.amount for payment in self.payments.filter(status='paid'))
-
-    def get_remaining_amount(self):
-        """Retorna o valor restante a pagar"""
-        return self.final_amount - self.get_paid_amount()
-
-    def get_paid_installments(self):
-        """Retorna o número de parcelas já pagas"""
+    def get_paid_installments(self) -> int:
         return self.payments.filter(status='paid').count()
 
-    def get_pending_installments(self):
-        """Retorna o número de parcelas pendentes"""
-        return self.payments.filter(status='pending').count()
+    def get_pending_installments(self) -> int:
+        return self.payments.filter(status__in=['pending', 'overdue', 'partially_paid']).count()
 
 
 class LoanPayment(models.Model):
-    """
-    Modelo para controlar parcelas/pagamentos do empréstimo
-    """
+    """Nota Promissória vinculada a um Borderô de Operação."""
+
+    STATUS_PENDING = 'pending'
+    STATUS_OVERDUE = 'overdue'
+    STATUS_PARTIALLY_PAID = 'partially_paid'
+    STATUS_PAID = 'paid'
+    STATUS_CANCELLED = 'cancelled'
+
     STATUS_CHOICES = [
-        ('pending', 'Pendente'),
-        ('paid', 'Pago'),
-        ('overdue', 'Atrasado'),
+        (STATUS_PENDING, 'A Vencer'),
+        (STATUS_OVERDUE, 'Vencida'),
+        (STATUS_PARTIALLY_PAID, 'Paga Parcialmente'),
+        (STATUS_PAID, 'Quitada'),
+        (STATUS_CANCELLED, 'Cancelada'),
+    ]
+
+    METHOD_PIX = 'pix'
+    METHOD_CASH = 'cash'
+    METHOD_TRANSFER = 'transfer'
+    METHOD_BOLETO = 'boleto'
+    METHOD_OTHER = 'other'
+
+    PAYMENT_METHOD_CHOICES = [
+        (METHOD_PIX, 'PIX'),
+        (METHOD_CASH, 'Dinheiro'),
+        (METHOD_TRANSFER, 'Transferência'),
+        (METHOD_BOLETO, 'Boleto'),
+        (METHOD_OTHER, 'Outro'),
     ]
 
     loan = models.ForeignKey(
         Loan,
         on_delete=models.CASCADE,
-        related_name='payments'
+        related_name='payments',
+        verbose_name='Borderô',
     )
 
-    # Informações da parcela
+    promissory_code = models.CharField(
+        'Código da Nota Promissória',
+        max_length=40,
+        blank=True,
+        default='',
+        help_text='Identificador formal da promissória (ex.: NP-2026-0001-01/03).',
+    )
     installment_number = models.IntegerField(
-        help_text="Número da parcela (1, 2, 3...)"
+        'Nº da Parcela',
+        help_text='Número sequencial da nota promissória (1, 2, 3...)',
     )
     amount = models.DecimalField(
+        'Valor nominal',
         max_digits=10,
         decimal_places=2,
-        help_text="Valor da parcela"
+        help_text='Valor nominal da nota promissória',
     )
     due_date = models.DateField(
-        help_text="Data prevista para pagamento"
+        'Vencimento',
+        help_text='Data prevista para quitação',
     )
 
-    # Status do pagamento
+    # Status e quitação
     status = models.CharField(
+        'Status',
         max_length=20,
         choices=STATUS_CHOICES,
-        default='pending'
+        default=STATUS_PENDING,
     )
     paid_date = models.DateField(
+        'Data do pagamento',
         null=True,
         blank=True,
-        help_text="Data em que foi realmente pago"
+        help_text='Data em que foi efetivamente quitada',
     )
     paid_amount = models.DecimalField(
+        'Valor pago',
         max_digits=10,
         decimal_places=2,
         null=True,
         blank=True,
-        help_text="Valor que foi efetivamente pago (em caso de variação)"
+        help_text='Valor acumulado efetivamente pago',
+    )
+    late_fee_amount = models.DecimalField(
+        'Multa / Mora aplicada',
+        max_digits=10,
+        decimal_places=2,
+        default=Decimal('0.00'),
+    )
+    discount_amount = models.DecimalField(
+        'Desconto concedido',
+        max_digits=10,
+        decimal_places=2,
+        default=Decimal('0.00'),
+    )
+    payment_method = models.CharField(
+        'Forma de pagamento',
+        max_length=20,
+        choices=PAYMENT_METHOD_CHOICES,
+        blank=True,
+        default='',
     )
 
-    # Extras
     notes = models.TextField(
+        'Observações',
         blank=True,
-        help_text="Notas sobre o pagamento"
+        help_text='Notas sobre o recebimento',
     )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
-        ordering = ['loan', 'installment_number']
+        ordering = ['due_date', 'loan', 'installment_number']
         unique_together = ('loan', 'installment_number')
-        verbose_name_plural = 'Loan Payments'
+        verbose_name = 'Nota Promissória'
+        verbose_name_plural = 'Notas Promissórias'
+
+    @property
+    def display_code(self) -> str:
+        if self.promissory_code:
+            return self.promissory_code
+        return f'NP-#{self.loan_id}-{self.installment_number:02d}'
+
+    @property
+    def expected_total(self) -> Decimal:
+        return max(Decimal('0.00'), self.amount + self.late_fee_amount - self.discount_amount)
+
+    @property
+    def remaining_amount(self) -> Decimal:
+        if self.status == self.STATUS_PAID:
+            return Decimal('0.00')
+        paid = self.paid_amount or Decimal('0.00')
+        return max(Decimal('0.00'), self.expected_total - paid)
+
+    @property
+    def is_open(self) -> bool:
+        return self.status in {
+            self.STATUS_PENDING,
+            self.STATUS_OVERDUE,
+            self.STATUS_PARTIALLY_PAID,
+        }
+
+    def days_overdue(self, reference_date=None) -> int:
+        if self.status in {self.STATUS_PAID, self.STATUS_CANCELLED}:
+            return 0
+        ref = reference_date or timezone.localdate()
+        delta = (ref - self.due_date).days
+        return max(0, delta)
+
+    def suggested_late_fee(self, reference_date=None) -> Decimal:
+        days = self.days_overdue(reference_date)
+        if days <= 0:
+            return Decimal('0.00')
+        base = max(Decimal('0.00'), self.amount - (self.paid_amount or Decimal('0.00')))
+        fine = base * (self.loan.late_fee_percent / Decimal('100'))
+        daily_mora = base * (self.loan.daily_interest_percent / Decimal('100')) * Decimal(days)
+        return (fine + daily_mora).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+
+    def whatsapp_collection_url(self) -> str:
+        due_str = self.due_date.strftime('%d/%m/%Y')
+        amount_str = (
+            f'{self.remaining_amount:,.2f}'.replace(',', 'X').replace('.', ',').replace('X', '.')
+        )
+        if self.days_overdue() > 0:
+            msg = (
+                f'Olá {self.loan.debtor.name}, tudo bem? '
+                f'Consta em aberto a Nota Promissória {self.display_code} '
+                f'(vencida em {due_str}) no valor de R$ {amount_str}. '
+                f'Podemos combinar a regularização hoje?'
+            )
+        else:
+            msg = (
+                f'Olá {self.loan.debtor.name}, tudo bem? '
+                f'Lembrete amigável da Nota Promissória {self.display_code} '
+                f'com vencimento em {due_str}, no valor de R$ {amount_str}.'
+            )
+        return self.loan.debtor.get_whatsapp_link(msg)
 
     def __str__(self):
-        return f"Parcela {self.installment_number} - {self.loan.debtor.name}"
+        return f'{self.display_code} — {self.loan.debtor.name}'

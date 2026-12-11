@@ -1,26 +1,309 @@
-from datetime import timedelta
-from decimal import Decimal
+from datetime import date, timedelta
+from decimal import Decimal, InvalidOperation
 
 from django.contrib import messages
-from django.db.models import Q, Sum
+from django.core.exceptions import ValidationError
+from django.db.models import Count, Q, Sum
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse_lazy
 from django.utils import timezone
-from django.views.generic import CreateView, DeleteView, DetailView, ListView, UpdateView
+from django.views.decorators.http import require_POST
+from django.views.generic import DeleteView, DetailView, ListView, UpdateView
 
 from apps.users.mixins import (
-    CompanyRequiredMixin,
     CompanyScopedQuerysetMixin,
     company_required,
     resolve_current_company,
 )
 
-from .forms import LoanForm, LoanPaymentForm
+from .forms import BorderoForm, PromissorySettleForm, ProposalRejectForm
 from .models import Loan, LoanPayment
+from .services.calculator import BorderoCalculatorService
+from .services.operations import (
+    approve_proposal,
+    create_proposal,
+    emit_bordero_directly,
+    regenerate_unpaid_promissories,
+    reject_proposal,
+)
+from .services.payments import PromissoryPaymentService, sync_overdue_for_company
+from .utils.currency_words import currency_to_words_ptbr, date_to_words_ptbr
+
+# ---------------------------------------------------------------------------
+# Simulador em tempo real (HTMX)
+# ---------------------------------------------------------------------------
+
+
+@company_required
+@require_POST
+def loan_simulate(request):
+    """Calcula prévia de Borderô e cronograma de Notas Promissórias via HTMX."""
+    company = resolve_current_company(request)
+    error_message = None
+    simulation = None
+    selected_debtor = None
+
+    debtor_id = request.POST.get('debtor')
+    if debtor_id and debtor_id.isdigit():
+        selected_debtor = company.debtors.filter(pk=int(debtor_id)).first()
+
+    try:
+        raw_amount = (request.POST.get('amount_borrowed') or '').replace(',', '.').strip()
+        raw_rate = (request.POST.get('interest_rate') or '0').replace(',', '.').strip()
+        raw_installments = (request.POST.get('num_installments') or '1').strip()
+        raw_loan_date = (request.POST.get('loan_date') or '').strip()
+        raw_first_date = (request.POST.get('first_payment_date') or '').strip()
+        interest_type = request.POST.get('interest_type') or Loan.INTEREST_SIMPLE_MONTHLY
+        frequency = request.POST.get('installment_frequency') or Loan.FREQ_MONTHLY
+
+        if not raw_amount or not raw_loan_date or not raw_first_date:
+            error_message = 'Preencha valor principal e datas para visualizar a simulação.'
+        else:
+            simulation = BorderoCalculatorService.calculate(
+                amount_borrowed=Decimal(raw_amount),
+                base_interest_rate=Decimal(raw_rate or '0'),
+                num_installments=int(raw_installments or 1),
+                loan_date=date.fromisoformat(raw_loan_date),
+                first_payment_date=date.fromisoformat(raw_first_date),
+                interest_type=interest_type,
+                installment_frequency=frequency,
+            )
+    except (InvalidOperation, ValueError) as exc:
+        error_message = str(exc)
+
+    return render(
+        request,
+        'loans/partials/simulation_preview.html',
+        {
+            'simulation': simulation,
+            'error_message': error_message,
+            'selected_debtor': selected_debtor,
+        },
+    )
+
+
+# ---------------------------------------------------------------------------
+# Pedidos de Empréstimo (Propostas Pendentes)
+# ---------------------------------------------------------------------------
+
+
+@company_required
+def proposal_list(request):
+    """Fila de Pedidos de Empréstimo aguardando aprovação (e histórico de recusados)."""
+    company = resolve_current_company(request)
+    today = timezone.localdate()
+    tab = request.GET.get('tab', 'pending')
+
+    target_status = (
+        Loan.STATUS_REJECTED if tab == 'rejected' else Loan.STATUS_PENDING_APPROVAL
+    )
+    proposals = (
+        Loan.objects.filter(company=company, status=target_status)
+        .select_related('debtor', 'reviewed_by')
+        .annotate(
+            debtor_overdue_count=Count(
+                'debtor__loans__payments',
+                filter=Q(debtor__loans__payments__status=LoanPayment.STATUS_OVERDUE)
+                | Q(
+                    debtor__loans__payments__status__in=[
+                        LoanPayment.STATUS_PENDING,
+                        LoanPayment.STATUS_PARTIALLY_PAID,
+                    ],
+                    debtor__loans__payments__due_date__lt=today,
+                ),
+                distinct=True,
+            )
+        )
+        .order_by('requested_at' if tab == 'pending' else '-reviewed_at')
+    )
+
+    pending_qs = Loan.objects.filter(company=company, status=Loan.STATUS_PENDING_APPROVAL)
+    pending_count = pending_qs.count()
+    pending_volume = pending_qs.aggregate(total=Sum('amount_borrowed'))['total'] or Decimal('0.00')
+    rejected_count = Loan.objects.filter(company=company, status=Loan.STATUS_REJECTED).count()
+
+    return render(
+        request,
+        'loans/proposal_list.html',
+        {
+            'proposals': proposals,
+            'tab': tab,
+            'pending_count': pending_count,
+            'pending_volume': pending_volume,
+            'rejected_count': rejected_count,
+        },
+    )
+
+
+@company_required
+def proposal_create(request):
+    """Registra um novo Pedido de Empréstimo na fila pendente."""
+    company = resolve_current_company(request)
+    initial = {}
+    debtor_param = request.GET.get('debtor')
+    if debtor_param and debtor_param.isdigit():
+        if company.debtors.filter(pk=int(debtor_param)).exists():
+            initial['debtor'] = int(debtor_param)
+
+    form = BorderoForm(request.POST or None, company=company, initial=initial)
+    if request.method == 'POST' and form.is_valid():
+        cd = form.cleaned_data
+        try:
+            proposal = create_proposal(
+                company=company,
+                debtor=cd['debtor'],
+                amount_borrowed=cd['amount_borrowed'],
+                interest_rate=cd['interest_rate'],
+                num_installments=cd['num_installments'],
+                loan_date=cd['loan_date'],
+                first_payment_date=cd['first_payment_date'],
+                interest_type=cd['interest_type'],
+                installment_frequency=cd['installment_frequency'],
+                late_fee_percent=cd['late_fee_percent'],
+                daily_interest_percent=cd['daily_interest_percent'],
+                purpose=cd['purpose'],
+                notes=cd['notes'],
+            )
+        except ValidationError as exc:
+            form.add_error(None, exc.message if hasattr(exc, 'message') else str(exc))
+        else:
+            messages.success(
+                request,
+                f'Pedido {proposal.display_code} registrado na fila de aprovação!',
+            )
+            return redirect('proposal-list')
+
+    return render(
+        request,
+        'loans/loan_form.html',
+        {
+            'form': form,
+            'title': 'Novo Pedido de Empréstimo',
+            'subtitle': (
+                'O pedido ficará na fila pendente até sua aprovação para emissão do borderô.'
+            ),
+            'submit_label': 'Registrar pedido pendente',
+            'cancel_url': reverse_lazy('proposal-list'),
+            'is_proposal_mode': True,
+        },
+    )
+
+
+@company_required
+def proposal_review(request, pk):
+    """Analisa um Pedido Pendente: permite ajustar e aprovar (gerando Borderô) ou recusar."""
+    company = resolve_current_company(request)
+    proposal = get_object_or_404(
+        Loan.objects.select_related('debtor'),
+        pk=pk,
+        company=company,
+        status=Loan.STATUS_PENDING_APPROVAL,
+    )
+    today = timezone.localdate()
+    debtor_overdue_count = LoanPayment.objects.filter(
+        loan__company=company,
+        loan__debtor=proposal.debtor,
+    ).filter(
+        Q(status=LoanPayment.STATUS_OVERDUE)
+        | Q(
+            status__in=[LoanPayment.STATUS_PENDING, LoanPayment.STATUS_PARTIALLY_PAID],
+            due_date__lt=today,
+        )
+    ).count()
+
+    review_form = BorderoForm(
+        request.POST if request.POST.get('action') == 'approve' else None,
+        instance=proposal,
+        company=company,
+        allow_debtor_change=False,
+    )
+    reject_form = ProposalRejectForm(
+        request.POST if request.POST.get('action') == 'reject' else None
+    )
+
+    if request.method == 'POST':
+        action = request.POST.get('action')
+        if action == 'approve' and review_form.is_valid():
+            cd = review_form.cleaned_data
+            try:
+                approved = approve_proposal(
+                    proposal,
+                    user=request.user,
+                    overrides={
+                        'amount_borrowed': cd['amount_borrowed'],
+                        'interest_rate': cd['interest_rate'],
+                        'interest_type': cd['interest_type'],
+                        'installment_frequency': cd['installment_frequency'],
+                        'num_installments': cd['num_installments'],
+                        'loan_date': cd['loan_date'],
+                        'first_payment_date': cd['first_payment_date'],
+                        'late_fee_percent': cd['late_fee_percent'],
+                        'daily_interest_percent': cd['daily_interest_percent'],
+                        'purpose': cd['purpose'],
+                        'notes': cd['notes'],
+                    },
+                )
+            except ValidationError as exc:
+                review_form.add_error(
+                    None, exc.message if hasattr(exc, 'message') else str(exc)
+                )
+            else:
+                messages.success(
+                    request,
+                    f'Pedido aprovado! Borderô {approved.code} emitido com '
+                    f'{approved.num_installments} nota(s) promissória(s).',
+                )
+                return redirect('loan-detail', pk=approved.pk)
+
+        elif action == 'reject' and reject_form.is_valid():
+            try:
+                reject_proposal(
+                    proposal,
+                    user=request.user,
+                    reason=reject_form.cleaned_data['rejection_reason'],
+                )
+            except ValidationError as exc:
+                reject_form.add_error(
+                    None, exc.message if hasattr(exc, 'message') else str(exc)
+                )
+            else:
+                messages.info(
+                    request,
+                    f'Pedido de {proposal.debtor.name} recusado e movido para o histórico.',
+                )
+                return redirect('proposal-list')
+
+    simulation = BorderoCalculatorService.calculate(
+        amount_borrowed=proposal.amount_borrowed,
+        base_interest_rate=proposal.interest_rate,
+        bonus_discount_rate=proposal.bonus_discount_rate,
+        num_installments=proposal.num_installments,
+        loan_date=proposal.loan_date,
+        first_payment_date=proposal.first_payment_date,
+        interest_type=proposal.interest_type,
+        installment_frequency=proposal.installment_frequency,
+    )
+
+    return render(
+        request,
+        'loans/proposal_review.html',
+        {
+            'proposal': proposal,
+            'review_form': review_form,
+            'reject_form': reject_form,
+            'simulation': simulation,
+            'debtor_overdue_count': debtor_overdue_count,
+        },
+    )
+
+
+# ---------------------------------------------------------------------------
+# Borderôs (CRUD e Detalhes)
+# ---------------------------------------------------------------------------
 
 
 class LoanListView(CompanyScopedQuerysetMixin, ListView):
-    """Lista todos os empréstimos da empresa ativa"""
+    """Lista os Borderôs formalizados da empresa ativa."""
 
     model = Loan
     template_name = 'loans/loan_list.html'
@@ -28,11 +311,15 @@ class LoanListView(CompanyScopedQuerysetMixin, ListView):
     paginate_by = 20
 
     def get_queryset(self):
+        company = self.get_current_company()
+        sync_overdue_for_company(company)
         queryset = super().get_queryset().select_related('debtor')
 
         status = self.request.GET.get('status')
         if status:
             queryset = queryset.filter(status=status)
+        else:
+            queryset = queryset.exclude(status=Loan.STATUS_PENDING_APPROVAL)
 
         debtor = self.request.GET.get('debtor')
         if debtor:
@@ -41,7 +328,10 @@ class LoanListView(CompanyScopedQuerysetMixin, ListView):
         search = self.request.GET.get('search')
         if search:
             queryset = queryset.filter(
-                Q(debtor__name__icontains=search) | Q(notes__icontains=search)
+                Q(code__icontains=search)
+                | Q(debtor__name__icontains=search)
+                | Q(purpose__icontains=search)
+                | Q(notes__icontains=search)
             )
 
         return queryset
@@ -50,107 +340,114 @@ class LoanListView(CompanyScopedQuerysetMixin, ListView):
         context = super().get_context_data(**kwargs)
         company = self.get_current_company()
 
-        company_loans = Loan.objects.filter(company=company)
-        context['total_borrowed'] = company_loans.aggregate(total=Sum('amount_borrowed'))[
+        formal_loans = Loan.objects.filter(
+            company=company,
+            status__in=[Loan.STATUS_ACTIVE, Loan.STATUS_OVERDUE, Loan.STATUS_PAID],
+        )
+        context['total_borrowed'] = formal_loans.aggregate(total=Sum('amount_borrowed'))[
             'total'
         ] or Decimal('0.00')
-
-        context['total_with_interest'] = company_loans.aggregate(total=Sum('final_amount'))[
+        context['total_with_interest'] = formal_loans.aggregate(total=Sum('final_amount'))[
             'total'
         ] or Decimal('0.00')
-
         context['total_paid'] = LoanPayment.objects.filter(
             loan__company=company,
-            status='paid',
+            paid_amount__isnull=False,
         ).aggregate(total=Sum('paid_amount'))['total'] or Decimal('0.00')
-
-        context['active_loans'] = company_loans.filter(status='active').count()
-        context['status_choices'] = Loan.STATUS_CHOICES
-
+        context['active_loans'] = Loan.objects.filter(
+            company=company,
+            status__in=[Loan.STATUS_ACTIVE, Loan.STATUS_OVERDUE],
+        ).count()
+        context['status_choices'] = [
+            choice for choice in Loan.STATUS_CHOICES if choice[0] != Loan.STATUS_PENDING_APPROVAL
+        ]
         return context
 
 
 class LoanDetailView(CompanyScopedQuerysetMixin, DetailView):
-    """Detalhes de um empréstimo da empresa ativa"""
+    """Detalhes do Borderô e relação de Notas Promissórias."""
 
     model = Loan
     template_name = 'loans/loan_detail.html'
     context_object_name = 'loan'
 
     def get_queryset(self):
-        return super().get_queryset().select_related('debtor')
+        return super().get_queryset().select_related('debtor', 'reviewed_by')
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
+        sync_overdue_for_company(self.get_current_company())
+        self.object.refresh_from_db()
         loan = self.object
 
         context['payments'] = loan.payments.all().order_by('installment_number')
         context['paid_amount'] = loan.get_paid_amount()
-        context['remaining_amount'] = loan.get_remaining_amount()
+        context['remaining_amount'] = loan.remaining_amount
         context['paid_installments'] = loan.get_paid_installments()
         context['pending_installments'] = loan.get_pending_installments()
-
         return context
 
 
-class LoanCreateView(CompanyRequiredMixin, CreateView):
-    """Criar novo empréstimo vinculado à empresa ativa"""
+@company_required
+def loan_create(request):
+    """Emissão direta de Borderô formalizado com geração automática de Notas Promissórias."""
+    company = resolve_current_company(request)
+    initial = {}
+    debtor_param = request.GET.get('debtor')
+    if debtor_param and debtor_param.isdigit():
+        if company.debtors.filter(pk=int(debtor_param)).exists():
+            initial['debtor'] = int(debtor_param)
 
-    model = Loan
-    form_class = LoanForm
-    template_name = 'loans/loan_form.html'
-    success_url = reverse_lazy('loan-list')
-
-    def form_valid(self, form):
-        form.instance.company = self.get_current_company()
-        response = super().form_valid(form)
-        self.create_installments()
-        messages.success(
-            self.request,
-            f'Empréstimo para {self.object.debtor.name} criado com sucesso!',
-        )
-        return response
-
-    def create_installments(self):
-        """Cria as parcelas baseado nas configurações do empréstimo"""
-        loan = self.object
-        days_between = (loan.due_date - loan.first_payment_date).days
-
-        for i in range(1, loan.num_installments + 1):
-            if loan.num_installments == 1:
-                payment_date = loan.first_payment_date
-            else:
-                days_per_installment = days_between // (loan.num_installments - 1)
-                payment_date = loan.first_payment_date + timedelta(
-                    days=days_per_installment * (i - 1)
-                )
-
-            LoanPayment.objects.create(
-                loan=loan,
-                installment_number=i,
-                amount=loan.installment_amount,
-                due_date=payment_date,
-                status='pending',
+    form = BorderoForm(request.POST or None, company=company, initial=initial)
+    if request.method == 'POST' and form.is_valid():
+        cd = form.cleaned_data
+        try:
+            bordero = emit_bordero_directly(
+                company=company,
+                debtor=cd['debtor'],
+                user=request.user,
+                amount_borrowed=cd['amount_borrowed'],
+                interest_rate=cd['interest_rate'],
+                num_installments=cd['num_installments'],
+                loan_date=cd['loan_date'],
+                first_payment_date=cd['first_payment_date'],
+                interest_type=cd['interest_type'],
+                installment_frequency=cd['installment_frequency'],
+                late_fee_percent=cd['late_fee_percent'],
+                daily_interest_percent=cd['daily_interest_percent'],
+                purpose=cd['purpose'],
+                notes=cd['notes'],
             )
+        except ValidationError as exc:
+            form.add_error(None, exc.message if hasattr(exc, 'message') else str(exc))
+        else:
+            messages.success(
+                request,
+                f'Borderô {bordero.code} emitido com {bordero.num_installments} '
+                'nota(s) promissória(s)!',
+            )
+            return redirect('loan-detail', pk=bordero.pk)
 
-    def get_form_kwargs(self):
-        kwargs = super().get_form_kwargs()
-        kwargs['company'] = self.get_current_company()
-        return kwargs
-
-    def get_context_data(self, **kwargs):
-        context = super().get_context_data(**kwargs)
-        context['title'] = 'Novo Empréstimo'
-        return context
+    return render(
+        request,
+        'loans/loan_form.html',
+        {
+            'form': form,
+            'title': 'Emitir Novo Borderô',
+            'subtitle': 'Formaliza o crédito imediatamente e gera todas as notas promissórias.',
+            'submit_label': 'Emitir borderô e promissórias',
+            'cancel_url': reverse_lazy('loan-list'),
+            'is_proposal_mode': False,
+        },
+    )
 
 
 class LoanUpdateView(CompanyScopedQuerysetMixin, UpdateView):
-    """Editar empréstimo existente da empresa ativa"""
+    """Edita um Borderô (protege valores/parcelas caso já existam pagamentos)."""
 
     model = Loan
-    form_class = LoanForm
+    form_class = BorderoForm
     template_name = 'loans/loan_form.html'
-    success_url = reverse_lazy('loan-list')
 
     def get_form_kwargs(self):
         kwargs = super().get_form_kwargs()
@@ -158,108 +455,428 @@ class LoanUpdateView(CompanyScopedQuerysetMixin, UpdateView):
         return kwargs
 
     def form_valid(self, form):
-        messages.success(self.request, 'Empréstimo atualizado com sucesso!')
-        return super().form_valid(form)
+        loan = form.save(commit=False)
+        if form.is_structurally_locked:
+            loan.save(
+                update_fields=[
+                    'late_fee_percent',
+                    'daily_interest_percent',
+                    'purpose',
+                    'notes',
+                    'updated_at',
+                ]
+            )
+            messages.success(
+                self.request,
+                f'Observações e encargos do borderô {loan.display_code} atualizados.',
+            )
+        else:
+            loan.save()
+            if loan.status != Loan.STATUS_PENDING_APPROVAL:
+                regenerate_unpaid_promissories(loan)
+            messages.success(
+                self.request,
+                f'Borderô {loan.display_code} atualizado com sucesso!',
+            )
+        self.object = loan
+        return redirect('loan-detail', pk=loan.pk)
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
-        context['title'] = 'Editar Empréstimo'
+        context['title'] = f'Editar {self.object.display_code}'
+        context['subtitle'] = (
+            'Este borderô já possui baixas registradas; apenas encargos e observações '
+            'podem ser alterados.'
+            if self.object.has_paid_installments
+            else (
+                'Ajuste as condições do borderô. As notas promissórias em aberto '
+                'serão recalculadas.'
+            )
+        )
+        context['submit_label'] = 'Salvar alterações'
+        context['cancel_url'] = reverse_lazy('loan-detail', kwargs={'pk': self.object.pk})
         return context
 
 
 class LoanDeleteView(CompanyScopedQuerysetMixin, DeleteView):
-    """Deletar empréstimo da empresa ativa"""
+    """Exclui Borderô ou Pedido da empresa ativa."""
 
     model = Loan
     template_name = 'loans/loan_confirm_delete.html'
     success_url = reverse_lazy('loan-list')
 
     def form_valid(self, form):
-        messages.success(self.request, 'Empréstimo excluído com sucesso.')
+        code = self.object.display_code
+        messages.success(self.request, f'{code} excluído com sucesso.')
         return super().form_valid(form)
 
 
+# ---------------------------------------------------------------------------
+# Central e Baixa de Notas Promissórias
+# ---------------------------------------------------------------------------
+
+
 @company_required
-def loan_payment_create(request, loan_id):
-    """Registrar pagamento de uma parcela da empresa ativa"""
+def promissory_list(request):
+    """Central de Contas a Receber: todas as Notas Promissórias da carteira."""
     company = resolve_current_company(request)
-    loan = get_object_or_404(Loan, id=loan_id, company=company)
-    pending_payments = loan.payments.filter(status='pending').order_by('installment_number')
+    sync_overdue_for_company(company)
+    today = timezone.localdate()
+    in_7_days = today + timedelta(days=7)
 
-    if request.method == 'POST':
-        form = LoanPaymentForm(request.POST)
-        if form.is_valid():
-            target_payment = pending_payments.first()
-            if target_payment is None:
-                messages.warning(request, 'Não há parcelas pendentes para este empréstimo.')
-                return redirect('loan-detail', pk=loan.id)
+    base_qs = (
+        LoanPayment.objects.filter(loan__company=company)
+        .exclude(status=LoanPayment.STATUS_CANCELLED)
+        .select_related('loan', 'loan__debtor')
+    )
 
-            target_payment.status = form.cleaned_data['status']
-            target_payment.paid_date = form.cleaned_data['paid_date'] or timezone.localdate()
-            target_payment.paid_amount = form.cleaned_data['paid_amount'] or target_payment.amount
-            target_payment.notes = form.cleaned_data['notes']
-            target_payment.save()
-            messages.success(
-                request,
-                f'Pagamento da parcela #{target_payment.installment_number} registrado!',
-            )
-            return redirect('loan-detail', pk=loan.id)
+    tab = request.GET.get('tab', 'open')
+    search = request.GET.get('search', '').strip()
+
+    if search:
+        base_qs = base_qs.filter(
+            Q(promissory_code__icontains=search)
+            | Q(loan__code__icontains=search)
+            | Q(loan__debtor__name__icontains=search)
+        )
+
+    counts = {
+        'open': base_qs.filter(
+            status__in=[
+                LoanPayment.STATUS_PENDING,
+                LoanPayment.STATUS_OVERDUE,
+                LoanPayment.STATUS_PARTIALLY_PAID,
+            ]
+        ).count(),
+        'overdue': base_qs.filter(
+            Q(status=LoanPayment.STATUS_OVERDUE)
+            | Q(status=LoanPayment.STATUS_PARTIALLY_PAID, due_date__lt=today)
+        ).count(),
+        'due_today': base_qs.filter(
+            status__in=[LoanPayment.STATUS_PENDING, LoanPayment.STATUS_PARTIALLY_PAID],
+            due_date=today,
+        ).count(),
+        'next_7_days': base_qs.filter(
+            status__in=[LoanPayment.STATUS_PENDING, LoanPayment.STATUS_PARTIALLY_PAID],
+            due_date__gte=today,
+            due_date__lte=in_7_days,
+        ).count(),
+        'paid': base_qs.filter(status=LoanPayment.STATUS_PAID).count(),
+    }
+
+    if tab == 'overdue':
+        promissories = base_qs.filter(
+            Q(status=LoanPayment.STATUS_OVERDUE)
+            | Q(status=LoanPayment.STATUS_PARTIALLY_PAID, due_date__lt=today)
+        ).order_by('due_date')
+    elif tab == 'due_today':
+        promissories = base_qs.filter(
+            status__in=[LoanPayment.STATUS_PENDING, LoanPayment.STATUS_PARTIALLY_PAID],
+            due_date=today,
+        ).order_by('due_date')
+    elif tab == 'next_7_days':
+        promissories = base_qs.filter(
+            status__in=[LoanPayment.STATUS_PENDING, LoanPayment.STATUS_PARTIALLY_PAID],
+            due_date__gte=today,
+            due_date__lte=in_7_days,
+        ).order_by('due_date')
+    elif tab == 'paid':
+        promissories = base_qs.filter(status=LoanPayment.STATUS_PAID).order_by('-paid_date')
     else:
-        form = LoanPaymentForm()
+        promissories = base_qs.filter(
+            status__in=[
+                LoanPayment.STATUS_PENDING,
+                LoanPayment.STATUS_OVERDUE,
+                LoanPayment.STATUS_PARTIALLY_PAID,
+            ]
+        ).order_by('due_date')
 
     return render(
         request,
-        'loans/loan_payment_form.html',
+        'loans/promissory_list.html',
         {
-            'form': form,
-            'loan': loan,
-            'pending_payments': pending_payments,
+            'promissories': promissories,
+            'tab': tab,
+            'search': search,
+            'counts': counts,
+            'today': today,
         },
     )
 
 
 @company_required
-def loan_dashboard(request):
-    """Dashboard com resumo dos empréstimos da empresa ativa"""
+def promissory_settle(request, pk):
+    """Baixa individual (total ou parcial) de uma Nota Promissória."""
     company = resolve_current_company(request)
+    payment = get_object_or_404(
+        LoanPayment.objects.select_related('loan', 'loan__debtor'),
+        pk=pk,
+        loan__company=company,
+    )
+    if not payment.is_open:
+        messages.info(request, f'A Nota Promissória {payment.display_code} não está em aberto.')
+        return redirect('loan-detail', pk=payment.loan_id)
+
     today = timezone.localdate()
+    suggested_fee = payment.suggested_late_fee(reference_date=today)
+    initial_fee = payment.late_fee_amount if payment.late_fee_amount > 0 else suggested_fee
+    paid_so_far = payment.paid_amount or Decimal('0.00')
+    remaining_with_fee = max(
+        Decimal('0.00'),
+        payment.amount + initial_fee - payment.discount_amount - paid_so_far,
+    )
 
-    active_loans = Loan.objects.filter(company=company, status='active').select_related('debtor')
+    if request.method == 'POST':
+        form = PromissorySettleForm(request.POST)
+        if form.is_valid():
+            cd = form.cleaned_data
+            try:
+                result = PromissoryPaymentService.settle(
+                    payment=payment,
+                    received_amount=cd['received_amount'],
+                    paid_date=cd['paid_date'],
+                    late_fee_amount=cd['late_fee_amount'],
+                    discount_amount=cd['discount_amount'],
+                    payment_method=cd['payment_method'],
+                    notes=cd['notes'],
+                )
+            except ValidationError as exc:
+                form.add_error(None, exc.message if hasattr(exc, 'message') else str(exc))
+            else:
+                if result.loan_fully_paid:
+                    messages.success(
+                        request,
+                        f'Nota Promissória {payment.display_code} quitada! '
+                        f'Borderô {result.loan.display_code} 100% liquidado.',
+                    )
+                elif result.was_fully_paid:
+                    messages.success(
+                        request,
+                        f'Nota Promissória {payment.display_code} quitada com sucesso!',
+                    )
+                else:
+                    messages.success(
+                        request,
+                        f'Pagamento parcial de R$ {result.amount_received_now:.2f} registrado na '
+                        f'Nota Promissória {payment.display_code}.',
+                    )
+                return redirect('loan-detail', pk=payment.loan_id)
+    else:
+        form = PromissorySettleForm(
+            initial={
+                'received_amount': remaining_with_fee,
+                'paid_date': today.isoformat(),
+                'late_fee_amount': initial_fee,
+                'discount_amount': payment.discount_amount,
+                'payment_method': payment.payment_method or LoanPayment.METHOD_PIX,
+            }
+        )
 
-    stats = {
-        'total_active_loans': active_loans.count(),
-        'total_borrowed': active_loans.aggregate(Sum('amount_borrowed'))['amount_borrowed__sum']
-        or Decimal('0.00'),
-        'total_with_interest': active_loans.aggregate(Sum('final_amount'))['final_amount__sum']
-        or Decimal('0.00'),
-        'total_paid': LoanPayment.objects.filter(
-            loan__company=company,
-            status='paid',
-        ).aggregate(Sum('paid_amount'))['paid_amount__sum']
-        or Decimal('0.00'),
+    return render(
+        request,
+        'loans/promissory_settle_form.html',
+        {
+            'form': form,
+            'payment': payment,
+            'loan': payment.loan,
+            'days_overdue': payment.days_overdue(today),
+            'suggested_fee': suggested_fee,
+        },
+    )
+
+
+@company_required
+@require_POST
+def promissory_reverse(request, pk):
+    """Estorna a baixa de uma Nota Promissória registrada por engano."""
+    company = resolve_current_company(request)
+    payment = get_object_or_404(
+        LoanPayment.objects.select_related('loan'),
+        pk=pk,
+        loan__company=company,
+    )
+    try:
+        PromissoryPaymentService.reverse(payment=payment)
+    except ValidationError as exc:
+        messages.error(request, exc.message if hasattr(exc, 'message') else str(exc))
+    else:
+        messages.warning(
+            request,
+            f'Baixa da Nota Promissória {payment.display_code} estornada com sucesso.',
+        )
+    return redirect('loan-detail', pk=payment.loan_id)
+
+
+@company_required
+def loan_payment_create(request, loan_id):
+    """Rota legada de pagamento: encaminha para a primeira Nota Promissória em aberto."""
+    company = resolve_current_company(request)
+    loan = get_object_or_404(Loan, id=loan_id, company=company)
+    next_open = (
+        loan.payments.filter(
+            status__in=[
+                LoanPayment.STATUS_OVERDUE,
+                LoanPayment.STATUS_PARTIALLY_PAID,
+                LoanPayment.STATUS_PENDING,
+            ]
+        )
+        .order_by('installment_number')
+        .first()
+    )
+    if next_open is None:
+        messages.info(request, 'Não há notas promissórias em aberto para este borderô.')
+        return redirect('loan-detail', pk=loan.pk)
+    return redirect('promissory-settle', pk=next_open.pk)
+
+
+# ---------------------------------------------------------------------------
+# Impressão Formal (Borderô e Notas Promissórias)
+# ---------------------------------------------------------------------------
+
+
+@company_required
+def bordero_print(request, pk):
+    """Layout formal print-ready A4 do Borderô de Operação."""
+    company = resolve_current_company(request)
+    loan = get_object_or_404(
+        Loan.objects.select_related('debtor', 'company'),
+        pk=pk,
+        company=company,
+    )
+    payments = list(loan.payments.all().order_by('installment_number'))
+    return render(
+        request,
+        'loans/print_bordero.html',
+        {
+            'loan': loan,
+            'company': company,
+            'payments': payments,
+            'principal_words': currency_to_words_ptbr(loan.amount_borrowed),
+            'final_amount_words': currency_to_words_ptbr(loan.final_amount),
+            'loan_date_words': date_to_words_ptbr(loan.loan_date),
+        },
+    )
+
+
+def _promissory_print_item(payment: LoanPayment) -> dict:
+    return {
+        'payment': payment,
+        'amount_words': currency_to_words_ptbr(payment.amount),
+        'due_date_words': date_to_words_ptbr(payment.due_date),
+        'emission_date_words': date_to_words_ptbr(payment.loan.loan_date),
     }
 
-    overdue_loans = Loan.objects.filter(
+
+@company_required
+def promissory_print(request, pk):
+    """Layout formal print-ready de uma Nota Promissória individual."""
+    company = resolve_current_company(request)
+    payment = get_object_or_404(
+        LoanPayment.objects.select_related('loan', 'loan__debtor', 'loan__company'),
+        pk=pk,
+        loan__company=company,
+    )
+    return render(
+        request,
+        'loans/print_promissories.html',
+        {
+            'loan': payment.loan,
+            'company': company,
+            'items': [_promissory_print_item(payment)],
+            'document_title': f'Nota Promissória {payment.display_code}',
+        },
+    )
+
+
+@company_required
+def bordero_promissories_print(request, pk):
+    """Carnê print-ready com todas as Notas Promissórias de um Borderô."""
+    company = resolve_current_company(request)
+    loan = get_object_or_404(
+        Loan.objects.select_related('debtor', 'company'),
+        pk=pk,
         company=company,
-        status='active',
-        due_date__lt=today,
+    )
+    payments = loan.payments.exclude(status=LoanPayment.STATUS_CANCELLED).order_by(
+        'installment_number'
+    )
+    return render(
+        request,
+        'loans/print_promissories.html',
+        {
+            'loan': loan,
+            'company': company,
+            'items': [_promissory_print_item(p) for p in payments],
+            'document_title': f'Notas Promissórias — {loan.display_code}',
+        },
+    )
+
+
+# ---------------------------------------------------------------------------
+# Dashboard
+# ---------------------------------------------------------------------------
+
+
+@company_required
+def loan_dashboard(request):
+    """Dashboard financeiro consolidado da carteira ativa."""
+    company = resolve_current_company(request)
+    sync_overdue_for_company(company)
+    today = timezone.localdate()
+
+    open_loans = Loan.objects.filter(
+        company=company,
+        status__in=[Loan.STATUS_ACTIVE, Loan.STATUS_OVERDUE],
     ).select_related('debtor')
+
+    pending_proposals = Loan.objects.filter(
+        company=company,
+        status=Loan.STATUS_PENDING_APPROVAL,
+    ).select_related('debtor')
+
+    overdue_payments = (
+        LoanPayment.objects.filter(
+            loan__company=company,
+            status__in=[LoanPayment.STATUS_OVERDUE, LoanPayment.STATUS_PARTIALLY_PAID],
+            due_date__lt=today,
+        )
+        .select_related('loan', 'loan__debtor')
+        .order_by('due_date')
+    )
 
     upcoming_payments = (
         LoanPayment.objects.filter(
             loan__company=company,
-            status='pending',
+            status__in=[LoanPayment.STATUS_PENDING, LoanPayment.STATUS_PARTIALLY_PAID],
             due_date__gte=today,
         )
         .select_related('loan', 'loan__debtor')
-        .order_by('due_date')[:10]
+        .order_by('due_date')[:8]
     )
 
-    context = {
-        'stats': stats,
-        'active_loans': active_loans[:5],
-        'overdue_loans': overdue_loans,
-        'upcoming_payments': upcoming_payments,
+    stats = {
+        'total_active_loans': open_loans.count(),
+        'pending_proposals_count': pending_proposals.count(),
+        'total_borrowed': open_loans.aggregate(Sum('amount_borrowed'))['amount_borrowed__sum']
+        or Decimal('0.00'),
+        'total_with_interest': open_loans.aggregate(Sum('final_amount'))['final_amount__sum']
+        or Decimal('0.00'),
+        'total_paid': LoanPayment.objects.filter(
+            loan__company=company,
+            paid_amount__isnull=False,
+        ).aggregate(Sum('paid_amount'))['paid_amount__sum']
+        or Decimal('0.00'),
+        'overdue_count': overdue_payments.count(),
     }
 
-    return render(request, 'loans/loan_dashboard.html', context)
+    return render(
+        request,
+        'loans/loan_dashboard.html',
+        {
+            'stats': stats,
+            'active_loans': open_loans[:5],
+            'pending_proposals': pending_proposals[:5],
+            'overdue_payments': overdue_payments[:8],
+            'upcoming_payments': upcoming_payments,
+        },
+    )

@@ -1,0 +1,80 @@
+{% extends "base_print.html" %}
+
+{% block title %}{{ document_title }} — {{ company.name }}{% endblock %}
+{% block toolbar_title %}{{ document_title }}{% endblock %}
+
+{% block content %}
+<div class="space-y-6">
+    {% for entry in items %}
+    {% with payment=entry.payment %}
+    <article class="page-break-avoid rounded-xl border-2 border-slate-900 bg-white p-6 shadow-sm print:shadow-none">
+        <!-- Cabeçalho da Nota Promissória -->
+        <div class="flex flex-wrap items-center justify-between gap-4 border-b-2 border-slate-900 pb-3">
+            <div>
+                <p class="text-[11px] font-bold uppercase tracking-[0.22em] text-slate-500">Título de Crédito</p>
+                <h1 class="text-xl font-black tracking-tight text-slate-900">NOTA PROMISSÓRIA</h1>
+            </div>
+            <div class="flex flex-wrap items-center gap-3 text-xs">
+                <div class="rounded border border-slate-400 px-3 py-1.5">
+                    <span class="block text-[10px] uppercase text-slate-500">Número</span>
+                    <strong class="text-sm">{{ payment.display_code }}</strong>
+                </div>
+                <div class="rounded border border-slate-400 px-3 py-1.5">
+                    <span class="block text-[10px] uppercase text-slate-500">Vencimento</span>
+                    <strong class="text-sm">{{ payment.due_date|date:"d/m/Y" }}</strong>
+                </div>
+                <div class="rounded border-2 border-slate-900 bg-slate-50 px-3 py-1.5">
+                    <span class="block text-[10px] uppercase text-slate-600 font-semibold">Valor</span>
+                    <strong class="text-base">R$ {{ payment.amount|floatformat:2 }}</strong>
+                </div>
+            </div>
+        </div>
+
+        <!-- Texto Formal -->
+        <div class="mt-4 space-y-3 text-sm leading-relaxed text-slate-800">
+            <p>
+                Aos <strong>{{ entry.due_date_words }}</strong>, pagarei por esta única via de
+                <strong>NOTA PROMISSÓRIA</strong> a <strong>{{ company.name }}</strong>, ou à sua ordem,
+                a quantia de <strong class="uppercase">{{ entry.amount_words }}</strong>
+                (<strong>R$ {{ payment.amount|floatformat:2 }}</strong>), em moeda corrente deste país,
+                referente à parcela <strong>{{ payment.installment_number }}/{{ loan.num_installments }}</strong>
+                do Borderô <strong>{{ loan.display_code }}</strong>.
+            </p>
+            <p class="text-xs text-slate-600">
+                Pagável na praça da credora. Em caso de atraso, aplicam-se multa de {{ loan.late_fee_percent }}%
+                e juros de mora de {{ loan.daily_interest_percent }}% ao dia.
+            </p>
+        </div>
+
+        <!-- Dados do Emitente -->
+        <div class="mt-4 grid grid-cols-2 gap-4 rounded-lg border border-slate-300 bg-slate-50/70 p-3 text-xs">
+            <div>
+                <p><span class="font-bold uppercase text-slate-500">Emitente:</span> <strong class="text-slate-900">{{ loan.debtor.name }}</strong></p>
+                <p class="mt-0.5"><span class="font-bold uppercase text-slate-500">CPF / CNPJ:</span> {{ loan.debtor.formatted_document|default:"________________________________" }}</p>
+            </div>
+            <div>
+                <p><span class="font-bold uppercase text-slate-500">Endereço:</span> {{ loan.debtor.address|default:"________________________________" }}</p>
+                <p class="mt-0.5"><span class="font-bold uppercase text-slate-500">Data de emissão:</span> {{ entry.emission_date_words }}</p>
+            </div>
+        </div>
+
+        <!-- Assinaturas -->
+        <div class="mt-8 grid grid-cols-2 gap-8 text-center text-xs">
+            <div>
+                <div class="border-t border-slate-900 pt-1.5 font-bold text-slate-900">{{ loan.debtor.name }}</div>
+                <div class="text-slate-500">Assinatura do Emitente</div>
+            </div>
+            <div>
+                <div class="border-t border-slate-900 pt-1.5 font-bold text-slate-900">Avalista (opcional)</div>
+                <div class="text-slate-500">Nome / CPF e Assinatura</div>
+            </div>
+        </div>
+    </article>
+
+    {% if not forloop.last %}
+    <div class="border-t border-dashed border-slate-400 my-4"></div>
+    {% endif %}
+    {% endwith %}
+    {% endfor %}
+</div>
+{% endblock %}

@@ -1,0 +1,89 @@
+{% extends "base.html" %}
+
+{% block title %}Analisar {{ proposal.display_code }} — Djangiota{% endblock %}
+{% block page_eyebrow %}Análise de Crédito{% endblock %}
+{% block page_title %}Analisar Pedido {{ proposal.display_code }} — {{ proposal.debtor.name }}{% endblock %}
+
+{% block page_actions %}
+<a href="{% url 'proposal-list' %}" class="rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50">
+    Voltar para fila
+</a>
+{% endblock %}
+
+{% block content %}
+{% if proposal.debtor.is_blocked or debtor_overdue_count %}
+<div class="rounded-2xl border border-rose-200 bg-rose-50 px-5 py-4 text-sm text-rose-900 space-y-1">
+    <p class="font-bold">Alerta de risco antes da aprovação</p>
+    {% if proposal.debtor.is_blocked %}
+        <p>• Este cliente está marcado como <strong>bloqueado</strong> no cadastro.</p>
+    {% endif %}
+    {% if debtor_overdue_count %}
+        <p>• Este cliente possui <strong>{{ debtor_overdue_count }} nota(s) promissória(s) em atraso</strong> no momento.</p>
+    {% endif %}
+</div>
+{% endif %}
+
+<div class="grid gap-6 lg:grid-cols-12 items-start">
+    <!-- Aprovar com revisão de condições -->
+    <div class="lg:col-span-7 rounded-2xl border border-slate-200/80 bg-white p-6 sm:p-7 shadow-xs">
+        <div class="border-b border-slate-100 pb-4 mb-5">
+            <h2 class="text-base font-bold text-slate-900">Revisar condições e aprovar Borderô</h2>
+            <p class="mt-1 text-xs text-slate-500">
+                Você pode ajustar valor, taxa, parcelas ou vencimento antes de aprovar. Ao aprovar, o Borderô e todas as Notas Promissórias serão emitidos automaticamente.
+            </p>
+        </div>
+
+        <form method="post" class="space-y-5" novalidate>
+            {% csrf_token %}
+            <input type="hidden" name="action" value="approve" />
+
+            {% if review_form.non_field_errors %}
+            <div class="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-medium text-rose-800">
+                {% for error in review_form.non_field_errors %}<p>{{ error }}</p>{% endfor %}
+            </div>
+            {% endif %}
+
+            <div class="grid gap-4 sm:grid-cols-2">
+                {% include 'components/form_field.html' with field=review_form.amount_borrowed %}
+                {% include 'components/form_field.html' with field=review_form.interest_rate %}
+                {% include 'components/form_field.html' with field=review_form.interest_type %}
+                {% include 'components/form_field.html' with field=review_form.installment_frequency %}
+                {% include 'components/form_field.html' with field=review_form.num_installments %}
+                {% include 'components/form_field.html' with field=review_form.loan_date %}
+                {% include 'components/form_field.html' with field=review_form.first_payment_date %}
+                {% include 'components/form_field.html' with field=review_form.late_fee_percent %}
+                {% include 'components/form_field.html' with field=review_form.daily_interest_percent %}
+            </div>
+
+            {% include 'components/form_field.html' with field=review_form.purpose %}
+            {% include 'components/form_field.html' with field=review_form.notes %}
+
+            <div class="pt-3 border-t border-slate-100">
+                <button type="submit" class="w-full sm:w-auto rounded-xl bg-emerald-600 px-6 py-2.5 text-sm font-semibold text-white shadow-xs transition hover:bg-emerald-500">
+                    ✓ Aprovar pedido e emitir Borderô
+                </button>
+            </div>
+        </form>
+    </div>
+
+    <!-- Lateral: Prévia + Recusa -->
+    <div class="lg:col-span-5 space-y-6">
+        {% include 'loans/partials/simulation_preview.html' with simulation=simulation selected_debtor=proposal.debtor %}
+
+        <div class="rounded-2xl border border-rose-200 bg-white p-6 shadow-xs">
+            <h3 class="text-sm font-bold text-rose-800">Recusar pedido</h3>
+            <p class="mt-1 text-xs text-slate-500">
+                Informe o motivo da recusa. O pedido sairá da fila pendente e ficará salvo no histórico.
+            </p>
+            <form method="post" class="mt-4 space-y-4">
+                {% csrf_token %}
+                <input type="hidden" name="action" value="reject" />
+                {% include 'components/form_field.html' with field=reject_form.rejection_reason %}
+                <button type="submit" class="w-full rounded-xl bg-rose-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-rose-500">
+                    Recusar pedido
+                </button>
+            </form>
+        </div>
+    </div>
+</div>
+{% endblock %}

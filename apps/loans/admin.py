@@ -5,26 +5,27 @@ from .models import Loan, LoanPayment
 
 
 class LoanPaymentInline(admin.TabularInline):
-    """Inline para mostrar pagamentos dentro do empréstimo"""
+    """Inline de Notas Promissórias dentro do Borderô."""
+
     model = LoanPayment
-    extra = 1
+    extra = 0
     fields = (
+        'promissory_code',
         'installment_number',
         'amount',
         'due_date',
         'status',
         'paid_date',
         'paid_amount',
-        'notes',
+        'payment_method',
     )
-    readonly_fields = ('installment_number', 'amount')
+    readonly_fields = ('promissory_code', 'installment_number', 'amount')
 
 
 @admin.register(Loan)
 class LoanAdmin(admin.ModelAdmin):
-    """Admin para gerenciar empréstimos"""
     list_display = (
-        'id',
+        'display_code',
         'debtor',
         'amount_display',
         'interest_rate_display',
@@ -33,131 +34,104 @@ class LoanAdmin(admin.ModelAdmin):
         'loan_date',
         'due_date',
     )
-    list_filter = ('status', 'loan_date', 'company', 'interest_rate')
-    search_fields = ('debtor__name', 'notes')
+    list_filter = ('status', 'interest_type', 'installment_frequency', 'loan_date', 'company')
+    search_fields = ('code', 'debtor__name', 'purpose', 'notes')
     readonly_fields = (
+        'code',
+        'effective_interest_rate',
         'final_amount',
         'total_interest',
         'installment_amount',
+        'due_date',
         'created_at',
         'updated_at',
-    )
-    fieldsets = (
-        ('Informações Básicas', {
-            'fields': ('debtor', 'company', 'status')
-        }),
-        ('Detalhes do Empréstimo', {
-            'fields': (
-                'amount_borrowed',
-                'loan_date',
-                'due_date',
-                'notes',
-            )
-        }),
-        ('Configuração de Juros e Parcelamento', {
-            'fields': (
-                'interest_rate',
-                'num_installments',
-                'first_payment_date',
-            )
-        }),
-        ('Cálculos', {
-            'fields': (
-                'total_interest',
-                'final_amount',
-                'installment_amount',
-            ),
-            'classes': ('collapse',)
-        }),
-        ('Metadados', {
-            'fields': ('created_at', 'updated_at'),
-            'classes': ('collapse',)
-        }),
     )
     inlines = [LoanPaymentInline]
     date_hierarchy = 'loan_date'
 
     def amount_display(self, obj):
-        return f"R$ {obj.amount_borrowed:,.2f}"
-    amount_display.short_description = "Valor Emprestado"
+        return f'R$ {obj.amount_borrowed:,.2f}'
+
+    amount_display.short_description = 'Principal'
 
     def interest_rate_display(self, obj):
-        return f"{obj.interest_rate}%"
-    interest_rate_display.short_description = "Taxa de Juros"
+        return f'{obj.effective_interest_rate}%'
+
+    interest_rate_display.short_description = 'Taxa Efetiva'
 
     def final_amount_display(self, obj):
-        return format_html(
-            '<span style="color: {}; font-weight: bold;">R$ {}</span>',
-            'green' if obj.final_amount == obj.amount_borrowed else 'red',
-            f"{obj.final_amount:,.2f}"
-        )
-    final_amount_display.short_description = "Valor Final"
+        return f'R$ {obj.final_amount:,.2f}'
+
+    final_amount_display.short_description = 'Total Borderô'
 
     def status_display(self, obj):
         colors = {
-            'active': '#007bff',
-            'paid': '#28a745',
-            'overdue': '#dc3545',
-            'cancelled': '#6c757d',
+            'pending_approval': '#d97706',
+            'active': '#0284c7',
+            'paid': '#16a34a',
+            'overdue': '#dc2626',
+            'rejected': '#64748b',
+            'cancelled': '#64748b',
         }
-        color = colors.get(obj.status, '#007bff')
+        color = colors.get(obj.status, '#0284c7')
         return format_html(
             '<span style="background-color: {}; color: white; '
-            'padding: 3px 8px; border-radius: 3px;">{}</span>',
+            'padding: 3px 8px; border-radius: 999px; font-size: 11px;">{}</span>',
             color,
-            obj.get_status_display()
+            obj.get_status_display(),
         )
-    status_display.short_description = "Status"
+
+    status_display.short_description = 'Status'
 
 
 @admin.register(LoanPayment)
 class LoanPaymentAdmin(admin.ModelAdmin):
-    """Admin para gerenciar pagamentos/parcelas"""
     list_display = (
-        'id',
+        'display_code',
         'loan_display',
         'installment_number',
         'amount_display',
         'due_date',
         'status_display',
         'paid_date',
+        'paid_amount',
     )
-    list_filter = ('status', 'due_date', 'loan__company')
-    search_fields = ('loan__debtor__name', 'notes')
-    readonly_fields = ('loan', 'installment_number', 'amount', 'created_at', 'updated_at')
-    fieldsets = (
-        ('Informações da Parcela', {
-            'fields': ('loan', 'installment_number', 'amount', 'due_date')
-        }),
-        ('Pagamento', {
-            'fields': ('status', 'paid_date', 'paid_amount', 'notes')
-        }),
-        ('Metadados', {
-            'fields': ('created_at', 'updated_at'),
-            'classes': ('collapse',)
-        }),
+    list_filter = ('status', 'payment_method', 'due_date', 'loan__company')
+    search_fields = ('promissory_code', 'loan__code', 'loan__debtor__name', 'notes')
+    readonly_fields = (
+        'promissory_code',
+        'loan',
+        'installment_number',
+        'amount',
+        'created_at',
+        'updated_at',
     )
     date_hierarchy = 'due_date'
 
     def loan_display(self, obj):
-        return f"{obj.loan.debtor.name}"
-    loan_display.short_description = "Empréstimo"
+        return f'{obj.loan.display_code} — {obj.loan.debtor.name}'
+
+    loan_display.short_description = 'Borderô'
 
     def amount_display(self, obj):
-        return f"R$ {obj.amount:,.2f}"
-    amount_display.short_description = "Valor"
+        return f'R$ {obj.amount:,.2f}'
+
+    amount_display.short_description = 'Valor'
 
     def status_display(self, obj):
         colors = {
-            'pending': '#ffc107',
-            'paid': '#28a745',
-            'overdue': '#dc3545',
+            'pending': '#d97706',
+            'partially_paid': '#0284c7',
+            'paid': '#16a34a',
+            'overdue': '#dc2626',
+            'cancelled': '#64748b',
         }
-        color = colors.get(obj.status, '#007bff')
+        color = colors.get(obj.status, '#0284c7')
         return format_html(
             '<span style="background-color: {}; color: white; '
-            'padding: 3px 8px; border-radius: 3px;">{}</span>',
+            'padding: 3px 8px; border-radius: 999px; font-size: 11px;">{}</span>',
             color,
-            obj.get_status_display()
+            obj.get_status_display(),
         )
-    status_display.short_description = "Status"
+
+    status_display.short_description = 'Status'
