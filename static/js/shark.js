@@ -97,11 +97,16 @@
     function getBounds() {
         const isDesktop = window.innerWidth >= 1024;
         const isMobile = window.innerWidth < 640;
+        if (isMobile) {
+            const x = Math.max(12, window.innerWidth - 80);
+            const y = Math.max(100, window.innerHeight - 80);
+            return { minX: x, maxX: x, minY: y, maxY: y, isMobile: true };
+        }
         const minX = isDesktop ? 304 : 16;
         const maxX = Math.max(minX, window.innerWidth - 104);
         const maxY = Math.max(100, window.innerHeight - 100);
-        const minY = isMobile ? maxY : Math.max(100, window.innerHeight - 160);
-        return { minX, maxX, minY, maxY, isMobile };
+        const minY = Math.max(100, window.innerHeight - 160);
+        return { minX, maxX, minY, maxY, isMobile: false };
     }
 
     function pickNextWaypoint() {
@@ -127,6 +132,10 @@
     function updateBubbleAlignment() {
         const vw = window.innerWidth;
         bubble.classList.remove('align-left', 'align-right', 'align-center');
+        if (vw < 640) {
+            bubble.classList.add('align-right');
+            return;
+        }
         if (state.x < 360) {
             bubble.classList.add('align-left');
         } else if (vw - state.x < 360) {
@@ -215,6 +224,7 @@
         statProposals.textContent = summary.pending_proposals_count;
         statToday.textContent = summary.due_today_count;
 
+        toggleSwimBtn.classList.toggle('hidden', window.innerWidth < 640);
         toggleSwimBtn.textContent = state.prefs.swimPaused ? 'Voltar a mover' : 'Pausar movimento';
         resetDismissedBtn.classList.toggle('hidden', !dismissedCount);
 
@@ -267,6 +277,7 @@
             actor.style.display = 'block';
             applyActorPosition();
         }
+        toggleSwimBtn.classList.toggle('hidden', window.innerWidth < 640);
         toggleSwimBtn.textContent = state.prefs.swimPaused ? 'Voltar a mover' : 'Pausar movimento';
     }
 
@@ -495,6 +506,7 @@
 
     window.addEventListener('resize', () => {
         applyActorPosition();
+        toggleSwimBtn.classList.toggle('hidden', window.innerWidth < 640);
     });
 
     window.addEventListener('shark:react', (event) => {

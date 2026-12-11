@@ -191,6 +191,44 @@
     50% { transform: translateY(-8px) scale(1.05); }
 }
 
+@media (max-width: 639px) {
+    .shark-face-btn {
+        width: 66px;
+        height: 66px;
+    }
+
+    .shark-face-wrap {
+        width: 64px;
+        height: 64px;
+    }
+
+    #shark-bubble {
+        bottom: 76px;
+        width: min(320px, calc(100vw - 28px));
+        right: 0;
+        left: auto;
+    }
+
+    #shark-panel {
+        left: 12px;
+        right: 12px;
+        bottom: 88px;
+        width: auto;
+        max-width: none;
+        max-height: 72vh;
+    }
+
+    #shark-fin-minimized {
+        right: 14px;
+        bottom: 14px;
+    }
+
+    .shark-mini-ring {
+        width: 54px;
+        height: 54px;
+    }
+}
+
 @media (prefers-reduced-motion: reduce) {
     .shark-face-wrap {
         animation: none !important;
