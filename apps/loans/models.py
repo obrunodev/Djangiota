@@ -445,6 +445,12 @@ class LoanPayment(models.Model):
             self.STATUS_PARTIALLY_PAID,
         }
 
+    @property
+    def is_overdue(self) -> bool:
+        if self.status in {self.STATUS_PAID, self.STATUS_CANCELLED}:
+            return False
+        return self.status == self.STATUS_OVERDUE or self.due_date < timezone.localdate()
+
     def days_overdue(self, reference_date=None) -> int:
         if self.status in {self.STATUS_PAID, self.STATUS_CANCELLED}:
             return 0

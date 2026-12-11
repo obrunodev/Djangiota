@@ -231,6 +231,18 @@ class TrustScoreService:
 
         return events
 
+    @staticmethod
+    def _fetch_existing_idempotency_keys(keys: list[str], chunk_size: int = 500) -> set[str]:
+        existing: set[str] = set()
+        for idx in range(0, len(keys), chunk_size):
+            batch = keys[idx : idx + chunk_size]
+            existing.update(
+                TrustScoreEvent.objects.filter(idempotency_key__in=batch).values_list(
+                    'idempotency_key', flat=True
+                )
+            )
+        return existing
+
     @classmethod
     def apply_overdue_penalties_for_company(
         cls, company=None, reference_date: date | None = None
@@ -243,31 +255,88 @@ class TrustScoreService:
             status__in=[LoanPayment.STATUS_OVERDUE, LoanPayment.STATUS_PARTIALLY_PAID],
             due_date__lt=ref,
             loan__status__in=[Loan.STATUS_ACTIVE, Loan.STATUS_OVERDUE],
-        ).select_related('loan', 'loan__debtor')
+        ).select_related('loan')
         if company is not None:
             qs = qs.filter(loan__company=company)
 
-        applied_count = 0
-        for payment in qs:
+        payments = list(qs)
+        if not payments:
+            return 0
+
+        candidates: list[tuple] = []
+        for payment in payments:
             days_late = (ref - payment.due_date).days
             for threshold_days, penalty in cls.OVERDUE_OPEN_MILESTONES:
                 if days_late >= threshold_days:
                     key = f'overdue-{payment.pk}-d{threshold_days}'
-                    event = cls.apply_delta(
-                        payment.loan.debtor,
-                        event_type=TrustScoreEvent.EVENT_OVERDUE_PENALTY,
-                        points_delta=penalty,
-                        reason=(
-                            f'Inadimplência em aberto: {payment.display_code} '
-                            f'com {days_late} dia(s) de atraso (marco {threshold_days}d).'
-                        ),
-                        loan=payment.loan,
-                        payment=payment,
-                        idempotency_key=key,
+                    candidates.append((payment, days_late, threshold_days, penalty, key))
+
+        if not candidates:
+            return 0
+
+        existing_keys = cls._fetch_existing_idempotency_keys([item[4] for item in candidates])
+        pending = [item for item in candidates if item[4] not in existing_keys]
+        if not pending:
+            return 0
+
+        grouped: dict[int, list[tuple]] = {}
+        for item in pending:
+            grouped.setdefault(item[0].loan.debtor_id, []).append(item)
+
+        pending_keys = [item[4] for item in pending]
+        with transaction.atomic():
+            debtor_ids = sorted(grouped.keys())
+            locked_debtors = {
+                debtor.pk: debtor
+                for debtor in Debtor.objects.select_for_update()
+                .filter(pk__in=debtor_ids)
+                .order_by('pk')
+            }
+            already_in_tx = cls._fetch_existing_idempotency_keys(pending_keys)
+
+            new_events: list[TrustScoreEvent] = []
+            for debtor_id in debtor_ids:
+                debtor = locked_debtors.get(debtor_id)
+                if debtor is None:
+                    continue
+                current_score = debtor.trust_score
+                changed = False
+                for payment, days_late, threshold_days, penalty, key in grouped[debtor_id]:
+                    if key in already_in_tx:
+                        continue
+                    already_in_tx.add(key)
+                    score_before = current_score
+                    score_after = max(0, min(1000, score_before + int(penalty)))
+                    effective_delta = score_after - score_before
+                    current_score = score_after
+                    changed = True
+                    new_events.append(
+                        TrustScoreEvent(
+                            debtor=debtor,
+                            company_id=debtor.company_id,
+                            event_type=TrustScoreEvent.EVENT_OVERDUE_PENALTY,
+                            points_delta=effective_delta,
+                            score_before=score_before,
+                            score_after=score_after,
+                            reason=(
+                                f'Inadimplência em aberto: {payment.display_code} '
+                                f'com {days_late} dia(s) de atraso (marco {threshold_days}d).'
+                            ),
+                            loan=payment.loan,
+                            payment=payment,
+                            idempotency_key=key,
+                        )
                     )
-                    if event is not None:
-                        applied_count += 1
-        return applied_count
+                if changed:
+                    debtor.trust_score = current_score
+                    debtor.save(
+                        update_fields=['trust_score', 'trust_tier', 'trust_level', 'updated_at']
+                    )
+
+            if new_events:
+                TrustScoreEvent.objects.bulk_create(new_events)
+
+        return len(new_events)
 
     @classmethod
     @transaction.atomic

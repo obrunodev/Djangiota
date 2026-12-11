@@ -7,7 +7,6 @@ from django.utils import timezone
 
 from apps.customers.models import Debtor, TrustScoreEvent
 from apps.loans.models import Loan, LoanPayment
-from apps.loans.services.payments import sync_overdue_for_company
 
 
 def _fmt_brl(value: Decimal | None) -> str:
@@ -29,7 +28,6 @@ class SharkAdvisorService:
     ) -> dict:
         today = reference_date or timezone.localdate()
         dismissed = dismissed_ids or set()
-        sync_overdue_for_company(company, reference_date=today)
 
         messages_list: list[dict] = []
 

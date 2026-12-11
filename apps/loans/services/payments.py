@@ -3,6 +3,8 @@ from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Callable
 
+from django.conf import settings
+from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.utils import timezone
@@ -11,6 +13,11 @@ from apps.customers.services.trust_score import TrustScoreService
 from apps.loans.models import Loan, LoanPayment
 
 TWO_PLACES = Decimal('0.01')
+DEFAULT_OVERDUE_SYNC_TTL_SECONDS = 300
+
+
+def _overdue_sync_cache_key(company_id: int, ref: date) -> str:
+    return f'djangiota:overdue_sync:{company_id}:{ref.isoformat()}'
 
 
 @dataclass(frozen=True)
@@ -68,12 +75,16 @@ def sync_overdue_for_company(company=None, reference_date: date | None = None) -
         status=LoanPayment.STATUS_PENDING,
         due_date__lt=ref,
         loan__status__in=[Loan.STATUS_ACTIVE, Loan.STATUS_OVERDUE],
-    ).select_related('loan')
+    )
     if company is not None:
         qs = qs.filter(loan__company=company)
 
     affected_loan_ids = set(qs.values_list('loan_id', flat=True))
-    updated_payments = qs.update(status=LoanPayment.STATUS_OVERDUE, updated_at=timezone.now())
+    updated_payments = (
+        qs.update(status=LoanPayment.STATUS_OVERDUE, updated_at=timezone.now())
+        if affected_loan_ids
+        else 0
+    )
 
     partial_overdue_loans = Loan.objects.filter(
         status=Loan.STATUS_ACTIVE,
@@ -85,11 +96,12 @@ def sync_overdue_for_company(company=None, reference_date: date | None = None) -
     affected_loan_ids.update(partial_overdue_loans.values_list('id', flat=True))
 
     updated_loans = 0
-    for loan in Loan.objects.filter(id__in=affected_loan_ids):
-        old_status = loan.status
-        sync_bordero_status(loan, reference_date=ref)
-        if loan.status != old_status:
-            updated_loans += 1
+    if affected_loan_ids:
+        for loan in Loan.objects.filter(id__in=affected_loan_ids):
+            old_status = loan.status
+            sync_bordero_status(loan, reference_date=ref)
+            if loan.status != old_status:
+                updated_loans += 1
 
     applied_penalties = TrustScoreService.apply_overdue_penalties_for_company(
         company=company,
@@ -101,6 +113,35 @@ def sync_overdue_for_company(company=None, reference_date: date | None = None) -
         'updated_loans': updated_loans,
         'applied_penalties': applied_penalties,
     }
+
+
+def ensure_overdue_synced(
+    company,
+    reference_date: date | None = None,
+    *,
+    ttl_seconds: int | None = None,
+) -> dict[str, int] | None:
+    """Executa sincronização de atrasos no máximo uma vez por janela de cache para a empresa."""
+    if company is None:
+        return None
+    ref = reference_date or timezone.localdate()
+    ttl = (
+        ttl_seconds
+        if ttl_seconds is not None
+        else getattr(settings, 'OVERDUE_SYNC_THROTTLE_SECONDS', DEFAULT_OVERDUE_SYNC_TTL_SECONDS)
+    )
+    if ttl <= 0:
+        return sync_overdue_for_company(company=company, reference_date=ref)
+
+    key = _overdue_sync_cache_key(company.pk, ref)
+    if not cache.add(key, 1, timeout=ttl):
+        return None
+
+    try:
+        return sync_overdue_for_company(company=company, reference_date=ref)
+    except Exception:
+        cache.delete(key)
+        raise
 
 
 class PromissoryPaymentService:

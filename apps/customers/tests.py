@@ -3,8 +3,11 @@ from decimal import Decimal
 
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
+from django.db import connection
 from django.test import Client, TestCase
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
+from django.utils import timezone
 
 from apps.loans.models import Loan
 from apps.loans.services.operations import emit_bordero_directly
@@ -252,6 +255,53 @@ class TrustRatingEngineTest(TestCase):
             self.debtor, delta=45, reason='Bom histórico externo', user=self.user
         )
         self.assertEqual(ev.score_after, 545)
+
+    def test_apply_overdue_penalties_batches_milestones_and_uses_o1_queries_on_repeat(self):
+        today = timezone.localdate()
+        debtor_2 = Debtor.objects.create(
+            company=self.company,
+            name='Segundo Devedor',
+            trust_score=600,
+        )
+        # 2 borderôs x 2 parcelas vencidas há >35d = 4 promissórias x 3 marcos = 12 penalidades
+        for target_debtor in (self.debtor, debtor_2):
+            emit_bordero_directly(
+                company=self.company,
+                debtor=target_debtor,
+                user=self.user,
+                amount_borrowed=Decimal('600.00'),
+                interest_rate=Decimal('10.00'),
+                interest_type=Loan.INTEREST_FIXED_PERCENT,
+                installment_frequency=Loan.FREQ_WEEKLY,
+                num_installments=2,
+                loan_date=today - timedelta(days=60),
+                first_payment_date=today - timedelta(days=45),
+            )
+
+        applied = TrustScoreService.apply_overdue_penalties_for_company(
+            self.company, reference_date=today
+        )
+        self.assertEqual(applied, 12)
+        self.debtor.refresh_from_db()
+        debtor_2.refresh_from_db()
+        # Cada parcela >30d perde -20 -25 -35 = -80; 2 parcelas = -160
+        self.assertEqual(self.debtor.trust_score, 340)
+        self.assertEqual(self.debtor.trust_tier, Debtor.TIER_ATTENTION)
+        self.assertEqual(debtor_2.trust_score, 440)
+
+        # Segunda execução deve ser O(1): apenas 2 SELECTs e 0 writes para 12 marcos!
+        with CaptureQueriesContext(connection) as ctx:
+            applied_again = TrustScoreService.apply_overdue_penalties_for_company(
+                self.company, reference_date=today
+            )
+        self.assertEqual(applied_again, 0)
+        self.assertLessEqual(len(ctx), 2)
+        writes = [
+            q['sql']
+            for q in ctx.captured_queries
+            if q['sql'].lstrip().upper().startswith(('INSERT', 'UPDATE', 'DELETE'))
+        ]
+        self.assertEqual(writes, [])
 
 
 class BonusPolicyAndIntegrationTest(TestCase):

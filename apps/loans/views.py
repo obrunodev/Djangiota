@@ -34,7 +34,7 @@ from .services.operations import (
     regenerate_unpaid_promissories,
     reject_proposal,
 )
-from .services.payments import PromissoryPaymentService, sync_overdue_for_company
+from .services.payments import PromissoryPaymentService, ensure_overdue_synced
 from .utils.currency_words import currency_to_words_ptbr, date_to_words_ptbr
 
 # ---------------------------------------------------------------------------
@@ -355,7 +355,7 @@ class LoanListView(CompanyScopedQuerysetMixin, ListView):
 
     def get_queryset(self):
         company = self.get_current_company()
-        sync_overdue_for_company(company)
+        ensure_overdue_synced(company)
         queryset = super().get_queryset().select_related('debtor')
 
         status = self.request.GET.get('status')
@@ -419,8 +419,6 @@ class LoanDetailView(CompanyScopedQuerysetMixin, DetailView):
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
-        sync_overdue_for_company(self.get_current_company())
-        self.object.refresh_from_db()
         loan = self.object
 
         context['payments'] = loan.payments.all().order_by('installment_number')
@@ -579,7 +577,7 @@ class LoanDeleteView(CompanyScopedQuerysetMixin, DeleteView):
 def promissory_list(request):
     """Central de Contas a Receber: todas as Notas Promissórias da carteira."""
     company = resolve_current_company(request)
-    sync_overdue_for_company(company)
+    ensure_overdue_synced(company)
     today = timezone.localdate()
     in_7_days = today + timedelta(days=7)
 
@@ -609,7 +607,10 @@ def promissory_list(request):
         ).count(),
         'overdue': base_qs.filter(
             Q(status=LoanPayment.STATUS_OVERDUE)
-            | Q(status=LoanPayment.STATUS_PARTIALLY_PAID, due_date__lt=today)
+            | Q(
+                status__in=[LoanPayment.STATUS_PENDING, LoanPayment.STATUS_PARTIALLY_PAID],
+                due_date__lt=today,
+            )
         ).count(),
         'due_today': base_qs.filter(
             status__in=[LoanPayment.STATUS_PENDING, LoanPayment.STATUS_PARTIALLY_PAID],
@@ -626,7 +627,10 @@ def promissory_list(request):
     if tab == 'overdue':
         promissories = base_qs.filter(
             Q(status=LoanPayment.STATUS_OVERDUE)
-            | Q(status=LoanPayment.STATUS_PARTIALLY_PAID, due_date__lt=today)
+            | Q(
+                status__in=[LoanPayment.STATUS_PENDING, LoanPayment.STATUS_PARTIALLY_PAID],
+                due_date__lt=today,
+            )
         ).order_by('due_date')
     elif tab == 'due_today':
         promissories = base_qs.filter(
@@ -971,7 +975,7 @@ def promissory_rotate_token(request, pk):
 def loan_dashboard(request):
     """Dashboard executivo consolidado da carteira ativa."""
     company = resolve_current_company(request)
-    sync_overdue_for_company(company)
+    ensure_overdue_synced(company)
     today = timezone.localdate()
     in_7_days = today + timedelta(days=7)
 

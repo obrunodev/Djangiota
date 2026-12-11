@@ -118,7 +118,7 @@
                     </thead>
                     <tbody class="divide-y divide-slate-100">
                         {% for payment in payments %}
-                        <tr class="{% if payment.status == 'overdue' %}bg-rose-50/30{% endif %} hover:bg-slate-50/70">
+                        <tr class="{% if payment.is_overdue %}bg-rose-50/30{% endif %} hover:bg-slate-50/70">
                             <td class="px-5 py-3.5">
                                 <p class="font-bold text-slate-900">{{ payment.display_code }}</p>
                                 <div class="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] font-semibold">
@@ -150,10 +150,10 @@
                             <td class="px-5 py-3.5">
                                 {% if payment.status == 'paid' %}
                                     {% include 'components/badge.html' with text='Quitada' variant='emerald' %}
-                                {% elif payment.status == 'overdue' %}
-                                    {% include 'components/badge.html' with text='Vencida' variant='rose' %}
                                 {% elif payment.status == 'partially_paid' %}
                                     {% include 'components/badge.html' with text='Parcial' variant='sky' %}
+                                {% elif payment.is_overdue %}
+                                    {% include 'components/badge.html' with text='Vencida' variant='rose' %}
                                 {% else %}
                                     {% include 'components/badge.html' with text='A Vencer' variant='amber' %}
                                 {% endif %}

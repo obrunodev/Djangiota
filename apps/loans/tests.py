@@ -2,8 +2,12 @@ from datetime import date, timedelta
 from decimal import Decimal
 
 from django.contrib.auth import get_user_model
+from django.core.cache import cache
 from django.core.exceptions import ValidationError
+from django.core.management import call_command
+from django.db import connection
 from django.test import Client, TestCase
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 
@@ -97,6 +101,8 @@ class CalculatorAndCurrencyWordsTest(TestCase):
 
 class BorderoProposalAndPromissoryFlowTest(TestCase):
     def setUp(self):
+        cache.clear()
+        self.addCleanup(cache.clear)
         self.user_a = User.objects.create_user(username='credor_a', password='password123')
         self.user_b = User.objects.create_user(username='credor_b', password='password123')
         self.company_a = Company.objects.create(name='Fomento A')
@@ -430,3 +436,103 @@ class BorderoProposalAndPromissoryFlowTest(TestCase):
         )
         self.assertEqual(settle_err.status_code, 200)
         self.assertIn(f'name="paid_date" value="{custom_date}"', settle_err.content.decode())
+
+    def test_get_views_and_shark_briefing_execute_zero_writes_with_throttled_sync(self):
+        cache.clear()
+        self.client.login(username='credor_a', password='password123')
+        session = self.client.session
+        session['current_company_id'] = self.company_a.id
+        session.save()
+        today = timezone.localdate()
+
+        overdue_loan = emit_bordero_directly(
+            company=self.company_a,
+            debtor=self.debtor_a,
+            user=self.user_a,
+            amount_borrowed=Decimal('500.00'),
+            interest_rate=Decimal('10.00'),
+            interest_type=Loan.INTEREST_FIXED_PERCENT,
+            num_installments=1,
+            loan_date=today - timedelta(days=40),
+            first_payment_date=today - timedelta(days=10),
+        )
+
+        # /api/shark/briefing/ e LoanDetailView devem ser 100% somente leitura mesmo com cache frio
+        with CaptureQueriesContext(connection) as shark_ctx:
+            shark_resp = self.client.get(reverse('shark:briefing'))
+        self.assertEqual(shark_resp.status_code, 200)
+        shark_writes = [
+            q['sql']
+            for q in shark_ctx.captured_queries
+            if q['sql'].lstrip().upper().startswith(('INSERT', 'UPDATE', 'DELETE'))
+        ]
+        self.assertEqual(shark_writes, [])
+        self.assertLessEqual(len(shark_ctx), 12)
+
+        with CaptureQueriesContext(connection) as detail_ctx:
+            detail_resp = self.client.get(reverse('loan-detail', args=(overdue_loan.pk,)))
+        self.assertEqual(detail_resp.status_code, 200)
+        detail_writes = [
+            q['sql']
+            for q in detail_ctx.captured_queries
+            if q['sql'].lstrip().upper().startswith(('INSERT', 'UPDATE', 'DELETE'))
+        ]
+        self.assertEqual(detail_writes, [])
+
+        # Primeira visita ao dashboard aquece a janela de throttle da company_a
+        self.assertEqual(self.client.get(reverse('loan-dashboard')).status_code, 200)
+
+        # Visitas consecutivas em todas as rotas GET não devem executar nenhum WRITE
+        for url in (
+            reverse('loan-dashboard'),
+            reverse('loan-list'),
+            reverse('loan-detail', args=(overdue_loan.pk,)),
+            reverse('promissory-list'),
+            reverse('shark:briefing'),
+        ):
+            with CaptureQueriesContext(connection) as ctx:
+                resp = self.client.get(url)
+            self.assertEqual(resp.status_code, 200, msg=f'Falhou em {url}')
+            writes = [
+                q['sql']
+                for q in ctx.captured_queries
+                if q['sql'].lstrip().upper().startswith(('INSERT', 'UPDATE', 'DELETE'))
+            ]
+            self.assertEqual(writes, [], msg=f'Writes inesperados em GET {url}: {writes}')
+
+        # Mesmo com throttle quente, promissória PENDING vencida aparece em tab=overdue (Vencida)
+        unsynced_np = self.loan_a.payments.order_by('installment_number').first()
+        LoanPayment.objects.filter(pk=unsynced_np.pk).update(
+            status=LoanPayment.STATUS_PENDING,
+            due_date=today - timedelta(days=3),
+        )
+        overdue_tab_resp = self.client.get(f"{reverse('promissory-list')}?tab=overdue")
+        self.assertEqual(overdue_tab_resp.status_code, 200)
+        self.assertEqual(overdue_tab_resp.context['counts']['overdue'], 2)
+        self.assertContains(overdue_tab_resp, unsynced_np.display_code)
+        self.assertContains(overdue_tab_resp, 'Vencida')
+
+        # Throttle quente de company_a não bloqueia sincronização de company_b
+        np_b = self.loan_b.payments.order_by('installment_number').first()
+        LoanPayment.objects.filter(pk=np_b.pk).update(
+            status=LoanPayment.STATUS_PENDING,
+            due_date=today - timedelta(days=4),
+        )
+        from .services.payments import ensure_overdue_synced
+
+        sync_b = ensure_overdue_synced(self.company_b, reference_date=today)
+        self.assertIsNotNone(sync_b)
+        self.assertEqual(sync_b['updated_payments'], 1)
+        np_b.refresh_from_db()
+        self.assertEqual(np_b.status, LoanPayment.STATUS_OVERDUE)
+
+        # Management command sincroniza pendentes restantes e, ao repetir, executa 0 WRITES
+        call_command('sync_overdue_promissories')
+        with CaptureQueriesContext(connection) as repeat_sync_ctx:
+            call_command('sync_overdue_promissories')
+        repeat_writes = [
+            q['sql']
+            for q in repeat_sync_ctx.captured_queries
+            if q['sql'].lstrip().upper().startswith(('INSERT', 'UPDATE', 'DELETE'))
+        ]
+        self.assertEqual(repeat_writes, [])
