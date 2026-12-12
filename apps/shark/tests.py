@@ -156,6 +156,82 @@ class SharkAdvisorApiTest(TestCase):
         self.assertContains(resp, 'djangiota-shark-stage')
         self.assertContains(resp, 'Radar de Confiança')
         self.assertContains(resp, 'Fluxo de Caixa: Previsto')
+        self.assertContains(resp, 'css/tailwind.min.css')
+        self.assertContains(resp, 'js/vendor/htmx.min.js')
+        self.assertContains(resp, 'js/vendor/alpine.min.js')
+        self.assertNotContains(resp, 'cdn.tailwindcss.com')
+        self.assertNotContains(resp, 'unpkg.com')
+        self.assertNotContains(resp, 'cdn.jsdelivr.net')
+        self.assertNotContains(resp, 'fonts.googleapis.com')
+
+    def test_all_templates_use_local_static_assets_without_external_cdns(self):
+        from pathlib import Path
+
+        from django.conf import settings
+        from django.contrib.staticfiles import finders
+
+        base_dir = Path(settings.BASE_DIR)
+        template_files = list((base_dir / 'templates').rglob('*.html')) + list(
+            (base_dir / 'apps').rglob('templates/**/*.html')
+        )
+        self.assertGreater(len(template_files), 10)
+        forbidden = (
+            'cdn.tailwindcss.com',
+            'unpkg.com',
+            'cdn.jsdelivr.net',
+            'fonts.googleapis.com',
+            'fonts.gstatic.com',
+        )
+        for tpl in template_files:
+            content = tpl.read_text(encoding='utf-8')
+            for marker in forbidden:
+                self.assertNotIn(
+                    marker,
+                    content,
+                    msg=f'CDN externo "{marker}" encontrado em {tpl.relative_to(base_dir)}',
+                )
+
+        for asset in (
+            'css/tailwind.min.css',
+            'js/vendor/htmx.min.js',
+            'js/vendor/alpine.min.js',
+            'fonts/inter-latin-wght-normal.woff2',
+            'js/shark.js',
+        ):
+            self.assertIsNotNone(finders.find(asset), msg=f'Asset estático ausente: {asset}')
+
+        # Verifica renderização sem CDN nas bases auth, print e via pública
+        login_resp = self.client.get(reverse('auth:login'))
+        self.assertEqual(login_resp.status_code, 200)
+        self.assertContains(login_resp, 'css/tailwind.min.css')
+        self.assertNotContains(login_resp, 'cdn.tailwindcss.com')
+
+        today = date.today()
+        loan = emit_bordero_directly(
+            company=self.company_a,
+            debtor=self.debtor_a,
+            user=self.user,
+            amount_borrowed=Decimal('500.00'),
+            interest_rate=Decimal('10.00'),
+            num_installments=1,
+            loan_date=today,
+            first_payment_date=today + timedelta(days=30),
+        )
+        np = loan.payments.first()
+
+        pub_resp = self.client.get(reverse('public-promissory-view', args=(np.public_token,)))
+        self.assertEqual(pub_resp.status_code, 200)
+        self.assertContains(pub_resp, 'css/tailwind.min.css')
+        self.assertNotContains(pub_resp, 'cdn.tailwindcss.com')
+
+        self.client.login(username='boss', password='password123')
+        session = self.client.session
+        session['current_company_id'] = self.company_a.id
+        session.save()
+        print_resp = self.client.get(reverse('bordero-print', args=(loan.pk,)))
+        self.assertEqual(print_resp.status_code, 200)
+        self.assertContains(print_resp, 'css/tailwind.min.css')
+        self.assertNotContains(print_resp, 'cdn.tailwindcss.com')
 
     def test_shark_briefing_is_cached_per_company_and_invalidated_on_mutations(self):
         today = date.today()

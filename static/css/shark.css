@@ -15,8 +15,11 @@
     left: 0;
     top: 0;
     pointer-events: none;
-    will-change: transform;
     z-index: 42;
+}
+
+#shark-actor[data-phase="swim"] {
+    will-change: transform;
 }
 
 .shark-face-btn {
@@ -88,6 +91,11 @@
     animation: shark-celebrate 0.85s ease-in-out infinite;
 }
 
+#shark-actor[data-paused="true"] .shark-face-wrap,
+#shark-fin-minimized[data-paused="true"] .shark-mini-ring {
+    animation: none !important;
+}
+
 /* Controle das 4 expressões faciais em qualquer instância do SVG */
 .shark-expr { display: none; }
 
@@ -103,14 +111,17 @@
     width: 310px;
     max-width: calc(100vw - 24px);
     pointer-events: auto;
-    transition: opacity 220ms ease, transform 220ms ease;
+    visibility: visible;
+    transition: opacity 220ms ease, transform 220ms ease, visibility 0s linear 0s;
     transform-origin: bottom center;
 }
 
 #shark-bubble.is-hidden {
     opacity: 0;
     pointer-events: none;
+    visibility: hidden;
     transform: translateY(8px) scale(0.96);
+    transition: opacity 220ms ease, transform 220ms ease, visibility 0s linear 220ms;
 }
 
 #shark-bubble.align-left {
@@ -140,13 +151,16 @@
     max-height: 70vh;
     pointer-events: auto;
     z-index: 45;
-    transition: opacity 180ms ease, transform 180ms ease;
+    visibility: visible;
+    transition: opacity 180ms ease, transform 180ms ease, visibility 0s linear 0s;
 }
 
 #shark-panel.is-hidden {
     opacity: 0;
     pointer-events: none;
+    visibility: hidden;
     transform: translateY(10px) scale(0.97);
+    transition: opacity 180ms ease, transform 180ms ease, visibility 0s linear 180ms;
 }
 
 /* Modo Ícone Compacto (Minimizado no canto — também com o rosto!) */
@@ -230,7 +244,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-    .shark-face-wrap {
+    .shark-face-wrap,
+    .shark-mini-ring {
         animation: none !important;
     }
 }

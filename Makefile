@@ -4,7 +4,7 @@ EXEC_WEB = $(COMPOSE) exec web
 PYTHON = uv run python
 MANAGE = $(PYTHON) manage.py
 
-.PHONY: help up down restart logs migrate migrations seed shell superuser test lint clean
+.PHONY: help up down restart logs migrate migrations seed shell superuser test lint css css-watch clean
 
 help: ## Mostra os comandos disponíveis
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "\033[36m%-15s\033[0m %s\n", $$1, $$2}'
@@ -40,6 +40,12 @@ test: ## Executa os testes automatizados localmente
 
 lint: ## Executa o linter Ruff
 	uv run ruff check .
+
+css: ## Compila o Tailwind CSS minificado em static/css/tailwind.min.css
+	npm run build:css
+
+css-watch: ## Compila o Tailwind CSS em modo watch durante desenvolvimento
+	npm run watch:css
 
 clean: ## Limpa arquivos temporários do Python e cache
 	find . -type d -name "__pycache__" -exec rm -rf {} +

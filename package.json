@@ -1,0 +1,13 @@
+{
+  "name": "djangiota-assets",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Static CSS build pipeline (Tailwind CSS v3) for Djangiota",
+  "scripts": {
+    "build:css": "tailwindcss -i ./static/css/tailwind.input.css -o ./static/css/tailwind.min.css --minify",
+    "watch:css": "tailwindcss -i ./static/css/tailwind.input.css -o ./static/css/tailwind.min.css --watch"
+  },
+  "devDependencies": {
+    "tailwindcss": "^3.4.17"
+  }
+}
