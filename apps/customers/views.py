@@ -202,12 +202,26 @@ def debtor_detail(request, pk):
         pk=pk,
     )
 
-    all_loans = list(debtor.loans.all().order_by('-created_at'))
+    all_loans = list(debtor.loans.select_related('parent_loan').order_by('-created_at'))
     formal_statuses = {Loan.STATUS_ACTIVE, Loan.STATUS_OVERDUE, Loan.STATUS_PAID}
+    formalized_statuses = formal_statuses | {Loan.STATUS_RENEGOTIATED}
     formal_loans = [loan for loan in all_loans if loan.status in formal_statuses]
+    new_originated_loans = [
+        loan
+        for loan in all_loans
+        if loan.status in formalized_statuses and loan.origin_type == Loan.ORIGIN_NEW
+    ]
+    renegotiation_loans = [
+        loan
+        for loan in all_loans
+        if loan.status in formalized_statuses and loan.origin_type == Loan.ORIGIN_RENEGOTIATION
+    ]
 
     total_borrowed = sum(
-        (loan.amount_borrowed for loan in formal_loans), Decimal('0.00')
+        (loan.amount_borrowed for loan in new_originated_loans), Decimal('0.00')
+    ).quantize(two_places, rounding=ROUND_HALF_UP)
+    renegotiated_volume = sum(
+        (loan.amount_borrowed for loan in renegotiation_loans), Decimal('0.00')
     ).quantize(two_places, rounding=ROUND_HALF_UP)
     total_contracted = sum(
         (loan.final_amount for loan in formal_loans), Decimal('0.00')
@@ -242,6 +256,8 @@ def debtor_detail(request, pk):
             'bonus_sample': bonus_sample,
             'summary': {
                 'total_borrowed': total_borrowed,
+                'renegotiated_volume': renegotiated_volume,
+                'renegotiations_count': len(renegotiation_loans),
                 'total_contracted': total_contracted,
                 'total_paid': total_paid,
                 'open_balance': open_balance,

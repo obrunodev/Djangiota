@@ -246,6 +246,40 @@ class TrustScoreService:
 
         return events
 
+    @classmethod
+    @transaction.atomic
+    def on_bordero_renegotiated(
+        cls,
+        original_loan,
+        new_loan,
+        *,
+        entry_amount=None,
+        user=None,
+    ) -> TrustScoreEvent | None:
+        """Registra evento neutro e auditável de acordo/renegociação no histórico do cliente."""
+        from decimal import Decimal
+
+        entry = entry_amount if entry_amount is not None else Decimal('0.00')
+        entry_suffix = ''
+        if entry > Decimal('0.00'):
+            formatted_entry = f'{entry:,.2f}'.replace(',', 'X').replace('.', ',').replace('X', '.')
+            entry_suffix = f' com entrada de R$ {formatted_entry}'
+
+        reason = (
+            f'Acordo formalizado: Borderô {original_loan.display_code} renegociado '
+            f'no novo contrato {new_loan.display_code}{entry_suffix}.'
+        )[:255]
+
+        return cls.apply_delta(
+            original_loan.debtor,
+            event_type=TrustScoreEvent.EVENT_RENEGOTIATION,
+            points_delta=0,
+            reason=reason,
+            loan=new_loan,
+            created_by=user,
+            idempotency_key=f'renegotiate-loan-{original_loan.pk}',
+        )
+
     @staticmethod
     def _fetch_existing_idempotency_keys(keys: list[str], chunk_size: int = 500) -> set[str]:
         existing: set[str] = set()

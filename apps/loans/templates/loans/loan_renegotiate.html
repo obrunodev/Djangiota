@@ -1,0 +1,179 @@
+{% extends "base.html" %}
+{% load currency_tags %}
+
+{% block title %}Renegociar {{ original_loan.display_code }} — Djangiota{% endblock %}
+{% block page_eyebrow %}Acordo / Refinanciamento{% endblock %}
+{% block page_title %}Renegociar {{ original_loan.display_code }}{% endblock %}
+
+{% block page_actions %}
+<a
+    href="{% url 'loan-detail' original_loan.pk %}"
+    class="inline-flex min-h-[40px] sm:min-h-[36px] items-center rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-xs transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400"
+>
+    ← Voltar ao borderô
+</a>
+{% endblock %}
+
+{% block content %}
+<!-- Resumo do Contrato Original -->
+<section aria-label="Resumo do contrato original" class="rounded-2xl border border-indigo-200 bg-indigo-50/60 p-4 sm:p-5 shadow-xs space-y-3">
+    <div class="flex flex-wrap items-center justify-between gap-3">
+        <div class="min-w-0">
+            <p class="text-[11px] font-bold uppercase tracking-wider text-indigo-800">Contrato Original</p>
+            <h2 class="mt-0.5 text-base font-extrabold text-slate-900">
+                {{ original_loan.display_code }} — {{ original_loan.debtor.name }}
+            </h2>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+            {% include 'components/trust_badge.html' with debtor=original_loan.debtor %}
+            {% if original_loan.status == 'overdue' %}
+                {% include 'components/badge.html' with text='Em Atraso' variant='rose' %}
+            {% else %}
+                {% include 'components/badge.html' with text='Em Aberto' variant='sky' %}
+            {% endif %}
+        </div>
+    </div>
+
+    <dl class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 text-xs">
+        <div class="min-w-0 rounded-xl border border-indigo-200/80 bg-white/90 p-3">
+            <dt class="font-semibold uppercase tracking-wider text-slate-600">Parcelas em aberto</dt>
+            <dd class="mt-1 text-base font-extrabold text-slate-900">
+                {{ summary.open_installments_count }} de {{ original_loan.num_installments }}
+            </dd>
+            {% if summary.overdue_installments_count > 0 %}
+            <dd class="mt-0.5 text-[11px] font-semibold text-rose-700">
+                {{ summary.overdue_installments_count }} vencida{{ summary.overdue_installments_count|pluralize }}
+            </dd>
+            {% endif %}
+        </div>
+        <div class="min-w-0 rounded-xl border border-indigo-200/80 bg-white/90 p-3">
+            <dt class="font-semibold uppercase tracking-wider text-slate-600">Saldo em aberto</dt>
+            <dd class="mt-1 text-base font-extrabold text-slate-900">{{ summary.open_balance|brl }}</dd>
+            <dd class="mt-0.5 text-[11px] text-slate-600">Sem novos encargos</dd>
+        </div>
+        <div class="min-w-0 rounded-xl border border-indigo-200/80 bg-white/90 p-3">
+            <dt class="font-semibold uppercase tracking-wider text-slate-600">Encargos sugeridos</dt>
+            <dd class="mt-1 text-base font-extrabold text-amber-800">{{ summary.suggested_charges|brl }}</dd>
+            <dd class="mt-0.5 text-[11px] text-slate-600">Multa {{ original_loan.late_fee_percent }}% + mora</dd>
+        </div>
+        <div class="min-w-0 rounded-xl border border-indigo-200/80 bg-white/90 p-3">
+            <dt class="font-semibold uppercase tracking-wider text-slate-600">Dívida atualizada</dt>
+            <dd class="mt-1 text-base font-extrabold text-indigo-800">{{ summary.total_updated_debt|brl }}</dd>
+            <dd class="mt-0.5 text-[11px] text-slate-600">Base de referência</dd>
+        </div>
+    </dl>
+
+    {% if original_loan.debtor.is_blocked %}
+    <div class="rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs font-medium text-amber-900">
+        Cliente bloqueado para novos créditos — a renegociação de dívida existente permanece liberada para recuperação de carteira.
+    </div>
+    {% endif %}
+</section>
+
+<div class="grid gap-6 lg:grid-cols-12 items-start">
+    <!-- Formulário de Renegociação -->
+    <div class="min-w-0 lg:col-span-7 rounded-2xl border border-slate-200/80 bg-white p-5 sm:p-7 shadow-xs">
+        <form
+            id="renegotiation-form"
+            method="post"
+            class="space-y-6"
+            x-data="{ submitting: false }"
+            @pageshow.window="submitting = false"
+            @submit="if (submitting) { $event.preventDefault(); return; } submitting = true"
+            novalidate
+        >
+            {% csrf_token %}
+
+            {% if form.non_field_errors %}
+            <div role="alert" class="rounded-xl border border-rose-300 bg-rose-50 px-4 py-3 text-sm font-medium text-rose-900">
+                {% for error in form.non_field_errors %}
+                    <p>{{ error }}</p>
+                {% endfor %}
+            </div>
+            {% endif %}
+
+            <!-- Seção 1: Composição do Acordo -->
+            <div class="space-y-4">
+                <div class="border-b border-slate-100 pb-3">
+                    <h2 class="text-sm font-bold text-slate-900">1. Composição do saldo e entrada</h2>
+                    <p class="mt-0.5 text-xs text-slate-600">
+                        Ajuste encargos, conceda desconto de acordo e informe se houve entrada/sinal pago hoje.
+                    </p>
+                </div>
+
+                <div class="grid gap-4 sm:grid-cols-2">
+                    <div class="min-w-0">{% include 'components/form_field.html' with field=form.loan_date %}</div>
+                    <div class="min-w-0">{% include 'components/form_field.html' with field=form.charges_amount help_text="Pré-preenchido com multa/mora sugerida. Zere para isentar encargos." %}</div>
+                    <div class="min-w-0">{% include 'components/form_field.html' with field=form.discount_amount help_text="Abatimento negociado sobre o saldo atualizado." %}</div>
+                    <div class="min-w-0">{% include 'components/form_field.html' with field=form.entry_amount help_text="Se houver valor informado, registra o recebimento no histórico com recibo digital." %}</div>
+                </div>
+
+                <div class="max-w-sm">
+                    {% include 'components/form_field.html' with field=form.entry_payment_method help_text="Aplicada quando houver entrada paga no ato do acordo." %}
+                </div>
+            </div>
+
+            <!-- Seção 2: Condições do Novo Borderô -->
+            <div class="border-t border-slate-100 pt-5 space-y-4">
+                <div>
+                    <h2 class="text-sm font-bold text-slate-900">2. Condições do novo borderô</h2>
+                    <p class="mt-0.5 text-xs text-slate-600">
+                        Defina taxa, prazo e vencimento das novas notas promissórias emitidas pelo acordo.
+                    </p>
+                </div>
+
+                <div class="grid gap-4 sm:grid-cols-2">
+                    <div class="min-w-0">{% include 'components/form_field.html' with field=form.interest_type %}</div>
+                    <div class="min-w-0">{% include 'components/form_field.html' with field=form.interest_rate help_text="Informe 0 para parcelar sem juros adicionais." %}</div>
+                    <div class="min-w-0">{% include 'components/form_field.html' with field=form.installment_frequency %}</div>
+                    <div class="min-w-0">{% include 'components/form_field.html' with field=form.num_installments %}</div>
+                    <div class="min-w-0">{% include 'components/form_field.html' with field=form.first_payment_date %}</div>
+                </div>
+            </div>
+
+            <!-- Seção 3: Encargos futuros e Observações -->
+            <div class="border-t border-slate-100 pt-5 space-y-4">
+                <h2 class="text-sm font-bold text-slate-900">3. Encargos futuros e registro do acordo</h2>
+                <div class="grid gap-4 sm:grid-cols-2">
+                    <div class="min-w-0">{% include 'components/form_field.html' with field=form.late_fee_percent %}</div>
+                    <div class="min-w-0">{% include 'components/form_field.html' with field=form.daily_interest_percent %}</div>
+                </div>
+                {% include 'components/form_field.html' with field=form.notes %}
+            </div>
+
+            <!-- Ações -->
+            <div class="flex flex-wrap items-center gap-3 border-t border-slate-100 pt-5">
+                <button
+                    type="submit"
+                    :disabled="submitting"
+                    :aria-busy="submitting.toString()"
+                    class="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-emerald-700 px-5 py-2.5 text-sm font-bold text-white shadow-xs transition hover:bg-emerald-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-75"
+                >
+                    <span x-show="!submitting">Formalizar renegociação</span>
+                    <span x-show="submitting" x-cloak>Formalizando acordo...</span>
+                </button>
+                <a
+                    href="{% url 'loan-detail' original_loan.pk %}"
+                    class="inline-flex min-h-[44px] items-center justify-center rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400"
+                >
+                    Cancelar e voltar
+                </a>
+            </div>
+        </form>
+    </div>
+
+    <!-- Prévia Lateral Reativa (HTMX) -->
+    <div
+        id="renegotiation-preview"
+        aria-live="polite"
+        class="min-w-0 lg:col-span-5 lg:sticky lg:top-24"
+        hx-post="{% url 'bordero-renegotiate-simulate' original_loan.pk %}"
+        hx-include="#renegotiation-form"
+        hx-trigger="change from:#renegotiation-form, input delay:350ms from:#renegotiation-form"
+        hx-swap="innerHTML"
+        hx-sync="this:replace"
+    >
+        {% include 'loans/partials/renegotiation_preview.html' %}
+    </div>
+</div>
+{% endblock %}

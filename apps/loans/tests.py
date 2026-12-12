@@ -2804,3 +2804,487 @@ class PaymentTransactionLedgerTests(TestCase):
                 served_bytes = b''.join(resp.streaming_content)
                 resp.close()
                 self.assertEqual(served_bytes, pdf_bytes)
+
+
+class BorderoRenegotiationTests(TestCase):
+    """Testes completos do fluxo formal de renegociação / refinanciamento (Issue #34 / FEAT-03)."""
+
+    def setUp(self):
+        self.company_a = Company.objects.create(name='Carteira Reneg A')
+        self.company_b = Company.objects.create(name='Carteira Reneg B')
+        self.user_a = User.objects.create_user(username='reneg_a', password='password123')
+        self.user_b = User.objects.create_user(username='reneg_b', password='password123')
+        CompanyMembership.objects.create(user=self.user_a, company=self.company_a, role='owner')
+        CompanyMembership.objects.create(user=self.user_b, company=self.company_b, role='owner')
+        self.debtor_a = Debtor.objects.create(
+            company=self.company_a,
+            name='Carlos Renegociado',
+            whatsapp='11988887777',
+            trust_score=600,
+        )
+        self.debtor_b = Debtor.objects.create(
+            company=self.company_b,
+            name='Outro Cliente B',
+        )
+        today = date.today()
+        self.loan_a = emit_bordero_directly(
+            company=self.company_a,
+            debtor=self.debtor_a,
+            user=self.user_a,
+            amount_borrowed=Decimal('1000.00'),
+            interest_rate=Decimal('10.00'),
+            interest_type=Loan.INTEREST_FIXED_PERCENT,
+            num_installments=3,
+            loan_date=today - timedelta(days=45),
+            first_payment_date=today - timedelta(days=15),
+        )
+
+    def test_renegotiate_without_entry_updates_statuses_links_and_trust_score(self):
+        from apps.customers.models import TrustScoreEvent
+
+        payments = list(self.loan_a.payments.order_by('installment_number'))
+        # Quita a 1ª parcela antes da renegociação
+        PromissoryPaymentService.settle(
+            payment=payments[0],
+            received_amount=payments[0].amount,
+            paid_date=payments[0].due_date,
+            payment_method=LoanPayment.METHOD_PIX,
+            user=self.user_a,
+        )
+        self.debtor_a.refresh_from_db()
+        score_before = self.debtor_a.trust_score
+        expected_open = payments[1].remaining_amount + payments[2].remaining_amount
+
+        self.client.login(username='reneg_a', password='password123')
+        today = date.today()
+        resp = self.client.post(
+            reverse('bordero-renegotiate', args=(self.loan_a.pk,)),
+            data={
+                'loan_date': today.isoformat(),
+                'charges_amount': '0,00',
+                'discount_amount': '0,00',
+                'entry_amount': '0,00',
+                'entry_payment_method': LoanPayment.METHOD_PIX,
+                'interest_type': Loan.INTEREST_FIXED_PERCENT,
+                'interest_rate': '5.00',
+                'installment_frequency': Loan.FREQ_MONTHLY,
+                'num_installments': 4,
+                'first_payment_date': (today + timedelta(days=30)).isoformat(),
+                'late_fee_percent': '2.00',
+                'daily_interest_percent': '0.033',
+                'notes': 'Acordo em 4x sem entrada.',
+            },
+        )
+        self.assertEqual(resp.status_code, 302)
+
+        self.loan_a.refresh_from_db()
+        self.assertEqual(self.loan_a.status, Loan.STATUS_RENEGOTIATED)
+        self.assertIsNotNone(self.loan_a.renegotiated_at)
+        self.assertEqual(self.loan_a.renegotiated_by, self.user_a)
+        self.assertEqual(self.loan_a.remaining_amount, Decimal('0.00'))
+
+        # Parcela 1 permanece paga; parcelas 2 e 3 viram canceladas
+        refreshed = list(self.loan_a.payments.order_by('installment_number'))
+        self.assertEqual(refreshed[0].status, LoanPayment.STATUS_PAID)
+        self.assertEqual(refreshed[1].status, LoanPayment.STATUS_CANCELLED)
+        self.assertEqual(refreshed[2].status, LoanPayment.STATUS_CANCELLED)
+
+        # Novo borderô vinculado criado
+        new_loan = self.loan_a.renegotiations.get()
+        self.assertEqual(new_loan.origin_type, Loan.ORIGIN_RENEGOTIATION)
+        self.assertEqual(new_loan.parent_loan_id, self.loan_a.pk)
+        self.assertEqual(new_loan.amount_borrowed, expected_open)
+        self.assertEqual(new_loan.entry_amount, Decimal('0.00'))
+        self.assertEqual(new_loan.payments.count(), 4)
+        self.assertTrue(new_loan.code.startswith('BRD-'))
+        self.assertNotEqual(new_loan.code, self.loan_a.code)
+
+        # Evento neutro e auditável no TrustScore (sem punir injustamente)
+        self.debtor_a.refresh_from_db()
+        self.assertEqual(self.debtor_a.trust_score, score_before)
+        event = TrustScoreEvent.objects.get(
+            debtor=self.debtor_a,
+            event_type=TrustScoreEvent.EVENT_RENEGOTIATION,
+        )
+        self.assertEqual(event.points_delta, 0)
+        self.assertEqual(event.loan_id, new_loan.pk)
+
+        # Links bidirecionais nos detalhes dos dois borderôs
+        detail_new = self.client.get(reverse('loan-detail', args=(new_loan.pk,)))
+        self.assertEqual(detail_new.status_code, 200)
+        self.assertContains(detail_new, self.loan_a.display_code)
+        detail_old = self.client.get(reverse('loan-detail', args=(self.loan_a.pk,)))
+        self.assertEqual(detail_old.status_code, 200)
+        self.assertContains(detail_old, new_loan.display_code)
+        self.assertContains(detail_old, 'Renegociado')
+
+    def test_renegotiate_with_charges_discount_and_entry_records_ledger_receipt_and_cashflow(self):
+        self.client.login(username='reneg_a', password='password123')
+        today = date.today()
+        open_balance = sum(p.remaining_amount for p in self.loan_a.payments.all())
+
+        resp = self.client.post(
+            reverse('bordero-renegotiate', args=(self.loan_a.pk,)),
+            data={
+                'loan_date': today.isoformat(),
+                'charges_amount': '50,00',
+                'discount_amount': '20,00',
+                'entry_amount': '200,00',
+                'entry_payment_method': LoanPayment.METHOD_PIX,
+                'interest_type': Loan.INTEREST_FIXED_PERCENT,
+                'interest_rate': '0.00',
+                'installment_frequency': Loan.FREQ_MONTHLY,
+                'num_installments': 5,
+                'first_payment_date': (today + timedelta(days=30)).isoformat(),
+                'late_fee_percent': '2.00',
+                'daily_interest_percent': '0.033',
+                'notes': 'Entrada PIX de 200 + desconto de 20.',
+            },
+        )
+        self.assertEqual(resp.status_code, 302)
+
+        new_loan = self.loan_a.renegotiations.get()
+        expected_principal = open_balance + Decimal('50.00') - Decimal('20.00') - Decimal('200.00')
+        self.assertEqual(new_loan.amount_borrowed, expected_principal)
+        self.assertEqual(new_loan.final_amount, expected_principal)
+        self.assertEqual(new_loan.entry_amount, Decimal('200.00'))
+
+        # Entrada registrada no PaymentTransaction com recibo oficial e no paid_amount
+        from apps.loans.models import PaymentTransaction
+
+        entry_tx = PaymentTransaction.objects.get(
+            company=self.company_a,
+            payment__loan=self.loan_a,
+        )
+        self.assertEqual(entry_tx.amount, Decimal('200.00'))
+        self.assertTrue(entry_tx.receipt_code.startswith('REC-'))
+        self.assertEqual(entry_tx.payment.paid_amount, Decimal('200.00'))
+        self.assertEqual(entry_tx.payment.status, LoanPayment.STATUS_CANCELLED)
+
+        # Banner pós-renegociação no novo borderô exibe o recibo da entrada
+        new_detail = self.client.get(reverse('loan-detail', args=(new_loan.pk,)))
+        self.assertEqual(new_detail.status_code, 200)
+        self.assertEqual(new_detail.context['recent_receipt_tx'], entry_tx)
+        self.assertContains(new_detail, entry_tx.display_code)
+
+        # Recibo público e A4 identificam a parcela como renegociada em acordo
+        pub_resp = self.client.get(reverse('public-receipt-view', args=(entry_tx.public_token,)))
+        self.assertEqual(pub_resp.status_code, 200)
+        self.assertContains(pub_resp, 'Parcela renegociada em acordo')
+
+        # Dashboard contabiliza a entrada no caixa real do mês
+        dash_resp = self.client.get(reverse('loan-dashboard'))
+        self.assertEqual(dash_resp.status_code, 200)
+        self.assertEqual(dash_resp.context['stats']['received_this_month'], Decimal('200.00'))
+        self.assertEqual(dash_resp.context['stats']['total_paid'], Decimal('200.00'))
+
+    def test_dashboard_loan_list_and_debtor_detail_separate_origination_volumes(self):
+        from apps.loans.services.operations import renegotiate_bordero
+
+        today = date.today()
+        # Segundo contrato original (originação nova de R$ 500,00)
+        emit_bordero_directly(
+            company=self.company_a,
+            debtor=self.debtor_a,
+            user=self.user_a,
+            amount_borrowed=Decimal('500.00'),
+            interest_rate=Decimal('10.00'),
+            interest_type=Loan.INTEREST_FIXED_PERCENT,
+            num_installments=2,
+            loan_date=today,
+            first_payment_date=today + timedelta(days=30),
+        )
+        # Renegocia o primeiro contrato (R$ 1.100,00 de saldo aberto -> acordo de R$ 1.100,00)
+        reneg_res = renegotiate_bordero(
+            self.loan_a,
+            user=self.user_a,
+            loan_date=today,
+            first_payment_date=today + timedelta(days=30),
+            interest_rate=Decimal('5.00'),
+            interest_type=Loan.INTEREST_FIXED_PERCENT,
+            num_installments=4,
+        )
+        self.assertEqual(reneg_res.new_loan.amount_borrowed, Decimal('1100.00'))
+
+        self.client.login(username='reneg_a', password='password123')
+
+        # Dashboard: originação nova = 1000 + 500 = 1500 (sem duplicar!), renegociado = 1100
+        dash = self.client.get(reverse('loan-dashboard'))
+        self.assertEqual(dash.status_code, 200)
+        stats = dash.context['stats']
+        self.assertEqual(stats['new_origination_volume'], Decimal('1500.00'))
+        self.assertEqual(stats['new_origination_count'], 2)
+        self.assertEqual(stats['renegotiated_volume'], Decimal('1100.00'))
+        self.assertEqual(stats['renegotiated_count'], 1)
+        self.assertEqual(stats['active_renegotiated_loans'], 1)
+
+        # Lista de borderôs + filtros ?origin= e ?status=renegotiated
+        list_all = self.client.get(reverse('loan-list'))
+        self.assertEqual(list_all.context['total_borrowed'], Decimal('1500.00'))
+        self.assertEqual(list_all.context['total_renegotiated'], Decimal('1100.00'))
+
+        list_reneg = self.client.get(reverse('loan-list') + '?origin=renegotiation')
+        self.assertEqual(list(list_reneg.context['loans']), [reneg_res.new_loan])
+
+        list_status_reneg = self.client.get(reverse('loan-list') + '?status=renegotiated')
+        self.assertEqual(list(list_status_reneg.context['loans']), [self.loan_a])
+
+        # Ficha do cliente também não duplica total emprestado
+        client_resp = self.client.get(
+            reverse('customers:client_detail', args=(self.debtor_a.pk,))
+        )
+        self.assertEqual(client_resp.status_code, 200)
+        self.assertEqual(client_resp.context['summary']['total_borrowed'], Decimal('1500.00'))
+        self.assertEqual(client_resp.context['summary']['renegotiated_volume'], Decimal('1100.00'))
+        self.assertEqual(client_resp.context['summary']['renegotiations_count'], 1)
+
+    def test_renegotiation_guards_immutability_chain_blocked_debtor_and_isolation(self):
+        from apps.loans.services.operations import cancel_bordero, renegotiate_bordero
+
+        today = date.today()
+        # 1) Validações de valores inválidos
+        with self.assertRaises(ValidationError):
+            renegotiate_bordero(
+                self.loan_a,
+                user=self.user_a,
+                loan_date=today,
+                first_payment_date=today + timedelta(days=30),
+                interest_rate=Decimal('5.00'),
+                num_installments=3,
+                discount_amount=Decimal('2000.00'),
+            )
+        with self.assertRaises(ValidationError):
+            renegotiate_bordero(
+                self.loan_a,
+                user=self.user_a,
+                loan_date=today,
+                first_payment_date=today + timedelta(days=30),
+                interest_rate=Decimal('5.00'),
+                num_installments=3,
+                entry_amount=Decimal('1100.00'),
+            )
+        with self.assertRaises(ValidationError):
+            renegotiate_bordero(
+                self.loan_a,
+                user=self.user_a,
+                loan_date=today,
+                first_payment_date=today + timedelta(days=30),
+                interest_rate=Decimal('5.00'),
+                num_installments=3,
+                charges_amount=Decimal('-10.00'),
+            )
+
+        # 2) Cliente bloqueado para novos créditos AINDA pode renegociar dívida existente
+        self.debtor_a.is_blocked = True
+        self.debtor_a.save(update_fields=['is_blocked'])
+        first_res = renegotiate_bordero(
+            self.loan_a,
+            user=self.user_a,
+            loan_date=today,
+            first_payment_date=today + timedelta(days=30),
+            interest_rate=Decimal('0.00'),
+            interest_type=Loan.INTEREST_FIXED_PERCENT,
+            num_installments=3,
+            entry_amount=Decimal('100.00'),
+        )
+        loan_b = first_res.new_loan
+        self.loan_a.refresh_from_db()
+
+        # 3) Imutabilidade do contrato original renegociado e proteção do acordo filho
+        with self.assertRaises(ValidationError):
+            renegotiate_bordero(
+                self.loan_a,
+                user=self.user_a,
+                loan_date=today,
+                first_payment_date=today + timedelta(days=30),
+                interest_rate=Decimal('0.00'),
+                num_installments=2,
+            )
+        with self.assertRaises(ValidationError):
+            cancel_bordero(self.loan_a, user=self.user_a, reason='Tentativa')
+        with self.assertRaises(ValidationError):
+            PromissoryPaymentService.reverse_transaction(
+                tx=first_res.entry_transaction,
+                user=self.user_a,
+            )
+        old_np = self.loan_a.payments.order_by('installment_number').first()
+        with self.assertRaises(ValidationError):
+            PromissoryPaymentService.settle(
+                payment=old_np,
+                received_amount=Decimal('50.00'),
+                paid_date=today,
+                user=self.user_a,
+            )
+        with self.assertRaises(ValidationError):
+            PromissoryPaymentService.reverse(payment=old_np, user=self.user_a)
+
+        self.assertFalse(self.loan_a.can_be_deleted)
+        self.assertFalse(self.loan_a.can_be_cancelled)
+        self.assertFalse(self.loan_a.can_be_renegotiated)
+        self.assertFalse(loan_b.can_be_deleted)
+
+        # Exclusão física bloqueada via HTTP em loan_a (renegociado) e loan_b (filho de acordo)
+        self.client.login(username='reneg_a', password='password123')
+        del_old_get = self.client.get(reverse('loan-delete', args=(self.loan_a.pk,)))
+        self.assertEqual(del_old_get.status_code, 200)
+        self.assertFalse(del_old_get.context['can_delete'])
+        self.assertIn('encerrado por renegociação', del_old_get.context['delete_block_reason'])
+        del_old_post = self.client.post(reverse('loan-delete', args=(self.loan_a.pk,)))
+        self.assertRedirects(del_old_post, reverse('loan-detail', args=(self.loan_a.pk,)))
+        self.assertTrue(Loan.objects.filter(pk=self.loan_a.pk).exists())
+
+        del_child_get = self.client.get(reverse('loan-delete', args=(loan_b.pk,)))
+        self.assertEqual(del_child_get.status_code, 200)
+        self.assertFalse(del_child_get.context['can_delete'])
+        self.assertIn('originado de uma renegociação', del_child_get.context['delete_block_reason'])
+        del_child_post = self.client.post(reverse('loan-delete', args=(loan_b.pk,)))
+        self.assertRedirects(del_child_post, reverse('loan-detail', args=(loan_b.pk,)))
+        self.assertTrue(Loan.objects.filter(pk=loan_b.pk).exists())
+
+        # Edição bloqueada em loan_a (GET e POST) e lock estrutural no acordo filho loan_b
+        edit_old_get = self.client.get(reverse('loan-update', args=(self.loan_a.pk,)))
+        self.assertRedirects(edit_old_get, reverse('loan-detail', args=(self.loan_a.pk,)))
+        edit_old_post = self.client.post(
+            reverse('loan-update', args=(self.loan_a.pk,)),
+            data={'notes': 'Tentativa indevida'},
+        )
+        self.assertRedirects(edit_old_post, reverse('loan-detail', args=(self.loan_a.pk,)))
+
+        other_debtor = Debtor.objects.create(company=self.company_a, name='Outro Sacado')
+        orig_b_amount = loan_b.amount_borrowed
+        edit_child_post = self.client.post(
+            reverse('loan-update', args=(loan_b.pk,)),
+            data={
+                'debtor': other_debtor.pk,
+                'amount_borrowed': '9999,00',
+                'loan_date': today.isoformat(),
+                'first_payment_date': (today + timedelta(days=30)).isoformat(),
+                'interest_type': loan_b.interest_type,
+                'interest_rate': '50.00',
+                'installment_frequency': loan_b.installment_frequency,
+                'num_installments': 12,
+                'late_fee_percent': '3.00',
+                'daily_interest_percent': '0.050',
+                'purpose': 'Renegociação ajustada',
+                'notes': 'Observação atualizada',
+            },
+        )
+        self.assertRedirects(edit_child_post, reverse('loan-detail', args=(loan_b.pk,)))
+        loan_b.refresh_from_db()
+        # Campos estruturais preservados; apenas encargos/finalidade/observações atualizados
+        self.assertEqual(loan_b.debtor_id, self.debtor_a.pk)
+        self.assertEqual(loan_b.amount_borrowed, orig_b_amount)
+        self.assertEqual(loan_b.num_installments, 3)
+        self.assertEqual(loan_b.late_fee_percent, Decimal('3.00'))
+        self.assertEqual(loan_b.notes, 'Observação atualizada')
+
+        # 4) Re-renegociação em cadeia (A -> B -> C) funciona sem duplicar originação nova
+        second_res = renegotiate_bordero(
+            loan_b,
+            user=self.user_a,
+            loan_date=today,
+            first_payment_date=today + timedelta(days=30),
+            interest_rate=Decimal('0.00'),
+            interest_type=Loan.INTEREST_FIXED_PERCENT,
+            num_installments=4,
+        )
+        self.assertEqual(second_res.new_loan.parent_loan_id, loan_b.pk)
+        loan_b.refresh_from_db()
+        self.assertEqual(loan_b.status, Loan.STATUS_RENEGOTIATED)
+
+        # Dashboard, Lista e Ficha mantêm originação nova intacta (R$ 1.000,00) após cadeia A->B->C
+        dash = self.client.get(reverse('loan-dashboard'))
+        self.assertEqual(dash.context['stats']['new_origination_volume'], Decimal('1000.00'))
+        self.assertEqual(dash.context['stats']['new_origination_count'], 1)
+        self.assertEqual(dash.context['stats']['renegotiated_count'], 2)
+        self.assertEqual(dash.context['stats']['active_renegotiated_loans'], 1)
+
+        list_resp = self.client.get(reverse('loan-list'))
+        self.assertEqual(list_resp.context['total_borrowed'], Decimal('1000.00'))
+        client_resp = self.client.get(
+            reverse('customers:client_detail', args=(self.debtor_a.pk,))
+        )
+        self.assertEqual(client_resp.context['summary']['total_borrowed'], Decimal('1000.00'))
+        self.assertEqual(client_resp.context['summary']['renegotiations_count'], 2)
+
+        # 5) Isolamento multi-tenant (404)
+        self.client.login(username='reneg_b', password='password123')
+        reneg_url = reverse('bordero-renegotiate', args=(second_res.new_loan.pk,))
+        self.assertEqual(self.client.get(reneg_url).status_code, 404)
+        self.assertEqual(
+            self.client.post(
+                reverse('bordero-renegotiate-simulate', args=(second_res.new_loan.pk,))
+            ).status_code,
+            404,
+        )
+
+    def test_renegotiation_htmx_simulator_endpoint(self):
+        self.client.login(username='reneg_a', password='password123')
+        today = date.today()
+        url = reverse('bordero-renegotiate-simulate', args=(self.loan_a.pk,))
+
+        # GET não permitido
+        self.assertEqual(self.client.get(url).status_code, 405)
+
+        # Simulação válida
+        ok_resp = self.client.post(
+            url,
+            data={
+                'loan_date': today.isoformat(),
+                'charges_amount': '100,00',
+                'discount_amount': '50,00',
+                'entry_amount': '150,00',
+                'interest_type': Loan.INTEREST_FIXED_PERCENT,
+                'interest_rate': '10.00',
+                'installment_frequency': Loan.FREQ_MONTHLY,
+                'num_installments': '4',
+                'first_payment_date': (today + timedelta(days=30)).isoformat(),
+            },
+        )
+        self.assertEqual(ok_resp.status_code, 200)
+        # 1100 + 100 - 50 - 150 = 1000 principal; +10% = 1100 final (4x 275)
+        self.assertEqual(ok_resp.context['quote'].financed_principal, Decimal('1000.00'))
+        self.assertEqual(ok_resp.context['simulation'].final_amount, Decimal('1100.00'))
+        self.assertContains(ok_resp, 'R$ 1.100,00')
+
+        # Simulação com entrada >= dívida retorna alerta sem 500
+        err_resp = self.client.post(
+            url,
+            data={
+                'loan_date': today.isoformat(),
+                'charges_amount': '0,00',
+                'discount_amount': '0,00',
+                'entry_amount': '5000,00',
+                'interest_type': Loan.INTEREST_FIXED_PERCENT,
+                'interest_rate': '5.00',
+                'installment_frequency': Loan.FREQ_MONTHLY,
+                'num_installments': '3',
+                'first_payment_date': (today + timedelta(days=30)).isoformat(),
+            },
+        )
+        self.assertEqual(err_resp.status_code, 200)
+        self.assertContains(err_resp, 'role="alert"')
+        self.assertIsNotNone(err_resp.context['error_message'])
+
+        # POST com erro de domínio na tela principal mantém a prévia sincronizada com o erro
+        post_err = self.client.post(
+            reverse('bordero-renegotiate', args=(self.loan_a.pk,)),
+            data={
+                'loan_date': today.isoformat(),
+                'charges_amount': '0,00',
+                'discount_amount': '0,00',
+                'entry_amount': '5000,00',
+                'entry_payment_method': LoanPayment.METHOD_PIX,
+                'interest_type': Loan.INTEREST_FIXED_PERCENT,
+                'interest_rate': '5.00',
+                'installment_frequency': Loan.FREQ_MONTHLY,
+                'num_installments': '3',
+                'first_payment_date': (today + timedelta(days=30)).isoformat(),
+                'late_fee_percent': '2.00',
+                'daily_interest_percent': '0.033',
+                'notes': '',
+            },
+        )
+        self.assertEqual(post_err.status_code, 200)
+        self.assertIsNotNone(post_err.context['error_message'])
+        self.assertIsNone(post_err.context['simulation'])

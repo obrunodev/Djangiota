@@ -16,6 +16,11 @@
             <p class="text-lg font-extrabold text-slate-900">{{ loan.display_code }}</p>
             <p class="text-xs text-slate-600">Emissão: {{ loan.loan_date|date:"d/m/Y" }}</p>
             <p class="text-xs text-slate-600">Vencimento final: {{ loan.due_date|date:"d/m/Y" }}</p>
+            {% if loan.status == 'renegotiated' %}
+            <p class="mt-1 inline-block rounded border border-indigo-700 bg-indigo-50 px-2 py-0.5 text-[11px] font-bold uppercase text-indigo-900">
+                Encerrado por renegociação
+            </p>
+            {% endif %}
         </div>
     </header>
 
@@ -33,6 +38,9 @@
             <p class="mt-1 text-sm font-bold text-slate-900">{{ company.name }}</p>
             <p class="mt-0.5 text-slate-700">Modalidade: {{ loan.get_interest_type_display }}</p>
             <p class="text-slate-700">Periodicidade: {{ loan.get_installment_frequency_display }}</p>
+            {% if loan.parent_loan %}
+            <p class="text-slate-800 font-semibold">Origem: Renegociação do borderô {{ loan.parent_loan.display_code }}{% if loan.entry_amount > 0 %} (entrada: {{ loan.entry_amount|brl }}){% endif %}</p>
+            {% endif %}
             {% if loan.purpose %}<p class="text-slate-700">Finalidade: {{ loan.purpose }}</p>{% endif %}
         </div>
     </section>

@@ -32,6 +32,7 @@ from apps.users.models import Company
 from .forms import (
     BorderoCancelForm,
     BorderoForm,
+    BorderoRenegotiationForm,
     PromissoryBatchSettleForm,
     PromissorySettleForm,
     ProposalRejectForm,
@@ -41,11 +42,14 @@ from .models import Loan, LoanPayment, LoanPaymentQuerySet, PaymentTransaction
 from .services.calculator import BorderoCalculatorService, add_months
 from .services.operations import (
     approve_proposal,
+    calculate_renegotiation_summary,
     cancel_bordero,
+    compute_renegotiation_quote,
     create_proposal,
     emit_bordero_directly,
     regenerate_unpaid_promissories,
     reject_proposal,
+    renegotiate_bordero,
 )
 from .services.payments import (
     DuplicateSettlementError,
@@ -464,13 +468,17 @@ class LoanListView(CompanyScopedQuerysetMixin, ListView):
     def get_queryset(self):
         company = self.get_current_company()
         ensure_overdue_synced(company)
-        queryset = super().get_queryset().select_related('debtor')
+        queryset = super().get_queryset().select_related('debtor', 'parent_loan')
 
         status = self.request.GET.get('status')
         if status:
             queryset = queryset.filter(status=status)
         else:
             queryset = queryset.exclude(status=Loan.STATUS_PENDING_APPROVAL)
+
+        origin = self.request.GET.get('origin')
+        if origin in {Loan.ORIGIN_NEW, Loan.ORIGIN_RENEGOTIATION}:
+            queryset = queryset.filter(origin_type=origin)
 
         debtor = self.request.GET.get('debtor')
         if debtor:
@@ -492,12 +500,28 @@ class LoanListView(CompanyScopedQuerysetMixin, ListView):
         company = self.get_current_company()
         two_places = Decimal('0.01')
 
+        formalized_statuses = [
+            Loan.STATUS_ACTIVE,
+            Loan.STATUS_OVERDUE,
+            Loan.STATUS_PAID,
+            Loan.STATUS_RENEGOTIATED,
+        ]
         loan_summary = Loan.objects.filter(
             company=company,
-            status__in=[Loan.STATUS_ACTIVE, Loan.STATUS_OVERDUE, Loan.STATUS_PAID],
+            status__in=formalized_statuses,
         ).aggregate(
-            total_borrowed=Sum('amount_borrowed'),
-            total_with_interest=Sum('final_amount'),
+            total_borrowed=Sum(
+                'amount_borrowed',
+                filter=Q(origin_type=Loan.ORIGIN_NEW),
+            ),
+            total_renegotiated=Sum(
+                'amount_borrowed',
+                filter=Q(origin_type=Loan.ORIGIN_RENEGOTIATION),
+            ),
+            total_with_interest=Sum(
+                'final_amount',
+                filter=Q(status__in=[Loan.STATUS_ACTIVE, Loan.STATUS_OVERDUE, Loan.STATUS_PAID]),
+            ),
             active_loans=Count(
                 'id', filter=Q(status__in=[Loan.STATUS_ACTIVE, Loan.STATUS_OVERDUE])
             ),
@@ -505,6 +529,9 @@ class LoanListView(CompanyScopedQuerysetMixin, ListView):
         context['total_borrowed'] = (loan_summary['total_borrowed'] or Decimal('0.00')).quantize(
             two_places, rounding=ROUND_HALF_UP
         )
+        context['total_renegotiated'] = (
+            loan_summary['total_renegotiated'] or Decimal('0.00')
+        ).quantize(two_places, rounding=ROUND_HALF_UP)
         context['total_with_interest'] = (
             loan_summary['total_with_interest'] or Decimal('0.00')
         ).quantize(two_places, rounding=ROUND_HALF_UP)
@@ -519,6 +546,7 @@ class LoanListView(CompanyScopedQuerysetMixin, ListView):
         context['status_choices'] = [
             choice for choice in Loan.STATUS_CHOICES if choice[0] != Loan.STATUS_PENDING_APPROVAL
         ]
+        context['origin_choices'] = Loan.ORIGIN_TYPE_CHOICES
         return context
 
 
@@ -530,12 +558,23 @@ class LoanDetailView(CompanyScopedQuerysetMixin, DetailView):
     context_object_name = 'loan'
 
     def get_queryset(self):
-        return super().get_queryset().select_related('debtor', 'reviewed_by', 'cancelled_by')
+        return super().get_queryset().select_related(
+            'debtor',
+            'reviewed_by',
+            'cancelled_by',
+            'parent_loan',
+            'renegotiated_by',
+        )
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         loan = self.object
         payments = list(loan.payments.all().order_by('installment_number'))
+        renegotiations = (
+            list(loan.renegotiations.all().order_by('-created_at', '-id'))
+            if loan.status == Loan.STATUS_RENEGOTIATED
+            else []
+        )
 
         paid_amount = sum(
             (p.paid_amount for p in payments if p.paid_amount is not None), Decimal('0.00')
@@ -550,19 +589,31 @@ class LoanDetailView(CompanyScopedQuerysetMixin, DetailView):
             or (p.paid_amount is not None and p.paid_amount > Decimal('0.00'))
             for p in payments
         )
-        can_be_deleted = loan.status != Loan.STATUS_PAID and not has_paid_installments
-        if loan.status in {Loan.STATUS_CANCELLED, Loan.STATUS_REJECTED}:
+        can_be_deleted = (
+            loan.status not in {Loan.STATUS_PAID, Loan.STATUS_RENEGOTIATED}
+            and not loan.is_renegotiation
+            and not has_paid_installments
+            and not renegotiations
+        )
+        can_be_renegotiated = loan.can_be_renegotiated and pending_installments > 0
+        if loan.status in {
+            Loan.STATUS_CANCELLED,
+            Loan.STATUS_REJECTED,
+            Loan.STATUS_RENEGOTIATED,
+        }:
             remaining_amount = Decimal('0.00')
         else:
             remaining_amount = max(Decimal('0.00'), loan.final_amount - paid_amount)
 
         context['payments'] = payments
+        context['renegotiations'] = renegotiations
         context['paid_amount'] = paid_amount
         context['remaining_amount'] = remaining_amount
         context['paid_installments'] = paid_installments
         context['pending_installments'] = pending_installments
         context['cancelled_installments'] = cancelled_installments
         context['can_be_deleted'] = can_be_deleted
+        context['can_be_renegotiated'] = can_be_renegotiated
         context['has_printable_promissories'] = any(
             p.status != LoanPayment.STATUS_CANCELLED for p in payments
         )
@@ -579,13 +630,24 @@ class LoanDetailView(CompanyScopedQuerysetMixin, DetailView):
         context['active_transactions_count'] = sum(1 for t in transactions if t.is_active)
 
         last_tx_id = self.request.session.pop('last_receipt_tx_id', None)
+        recent_tx = None
         if last_tx_id:
-            context['recent_receipt_tx'] = next(
+            recent_tx = next(
                 (t for t in transactions if t.pk == last_tx_id and t.is_active),
                 None,
             )
-        else:
-            context['recent_receipt_tx'] = None
+            if recent_tx is None and loan.parent_loan_id:
+                recent_tx = (
+                    PaymentTransaction.objects.filter(
+                        pk=last_tx_id,
+                        company_id=loan.company_id,
+                        payment__loan_id=loan.parent_loan_id,
+                        reversed_at__isnull=True,
+                    )
+                    .select_related('payment', 'payment__loan', 'payment__loan__debtor')
+                    .first()
+                )
+        context['recent_receipt_tx'] = recent_tx
         return context
 
 
@@ -660,7 +722,11 @@ class LoanUpdateView(CompanyScopedQuerysetMixin, UpdateView):
     template_name = 'loans/loan_form.html'
 
     def _reject_inactive_bordero(self, loan):
-        if loan.status in {Loan.STATUS_CANCELLED, Loan.STATUS_REJECTED}:
+        if loan.status in {
+            Loan.STATUS_CANCELLED,
+            Loan.STATUS_REJECTED,
+            Loan.STATUS_RENEGOTIATED,
+        }:
             messages.error(
                 self.request,
                 f'O borderô {loan.display_code} está {loan.get_status_display().lower()} '
@@ -714,7 +780,14 @@ class LoanUpdateView(CompanyScopedQuerysetMixin, UpdateView):
             loan.bonus_discount_rate = bonus_eval.discount_rate
             loan.bonus_rule_label = bonus_eval.rule_label if bonus_eval.eligible else ''
             if loan.status != Loan.STATUS_PENDING_APPROVAL:
-                regenerate_unpaid_promissories(loan)
+                try:
+                    regenerate_unpaid_promissories(loan)
+                except ValidationError as exc:
+                    messages.error(
+                        self.request,
+                        exc.message if hasattr(exc, 'message') else str(exc),
+                    )
+                    return redirect('loan-detail', pk=loan.pk)
             else:
                 loan.save()
                 invalidate_company_caches(loan.company_id)
@@ -728,15 +801,21 @@ class LoanUpdateView(CompanyScopedQuerysetMixin, UpdateView):
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         context['title'] = f'Editar {self.object.display_code}'
-        context['subtitle'] = (
-            'Este borderô já possui baixas registradas; apenas encargos e observações '
-            'podem ser alterados.'
-            if self.object.has_paid_installments
-            else (
+        if self.object.is_renegotiation:
+            context['subtitle'] = (
+                'Este borderô foi originado de renegociação; apenas encargos de atraso, '
+                'finalidade e observações podem ser alterados.'
+            )
+        elif self.object.has_paid_installments:
+            context['subtitle'] = (
+                'Este borderô já possui baixas registradas; apenas encargos e observações '
+                'podem ser alterados.'
+            )
+        else:
+            context['subtitle'] = (
                 'Ajuste as condições do borderô. As notas promissórias em aberto '
                 'serão recalculadas.'
             )
-        )
         context['submit_label'] = 'Salvar alterações'
         context['cancel_url'] = reverse_lazy('loan-detail', kwargs={'pk': self.object.pk})
         company = self.get_current_company()
@@ -752,24 +831,54 @@ class LoanDeleteView(CompanyScopedQuerysetMixin, DeleteView):
     template_name = 'loans/loan_confirm_delete.html'
     success_url = reverse_lazy('loan-list')
 
+    @staticmethod
+    def _delete_block_reason(loan: Loan, paid_count: int) -> str:
+        if loan.status == Loan.STATUS_RENEGOTIATED:
+            return (
+                f'O borderô {loan.display_code} foi encerrado por renegociação e é mantido '
+                'para preservação da trilha de auditoria do acordo.'
+            )
+        if loan.is_renegotiation:
+            return (
+                f'O borderô {loan.display_code} foi originado de uma renegociação e não pode '
+                'ser excluído fisicamente. Utilize o Cancelamento Formal na página do borderô.'
+            )
+        if loan.renegotiations.exists():
+            return (
+                f'O borderô {loan.display_code} possui acordos vinculados e não pode ser '
+                'excluído.'
+            )
+        return (
+            f'O borderô {loan.display_code} possui {paid_count} nota(s) promissória(s) '
+            'paga(s) ou parcial(is) e não pode ser excluído. Estorne as baixas ou utilize '
+            'o cancelamento formal.'
+        )
+
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         loan = self.object
-        context['can_delete'] = loan.can_be_deleted
-        context['promissories_count'] = loan.payments.count()
-        context['paid_promissories_count'] = loan.payments.filter(
+        paid_count = loan.payments.filter(
             Q(status__in=[LoanPayment.STATUS_PAID, LoanPayment.STATUS_PARTIALLY_PAID])
             | Q(paid_amount__gt=Decimal('0.00'))
         ).count()
+        can_delete = loan.can_be_deleted
+        context['can_delete'] = can_delete
+        context['promissories_count'] = loan.payments.count()
+        context['paid_promissories_count'] = paid_count
+        context['delete_block_reason'] = (
+            '' if can_delete else self._delete_block_reason(loan, paid_count)
+        )
         return context
 
     def form_valid(self, form):
         if not self.object.can_be_deleted:
+            paid_count = self.object.payments.filter(
+                Q(status__in=[LoanPayment.STATUS_PAID, LoanPayment.STATUS_PARTIALLY_PAID])
+                | Q(paid_amount__gt=Decimal('0.00'))
+            ).count()
             messages.error(
                 self.request,
-                f'O borderô {self.object.display_code} possui notas promissórias pagas ou '
-                'parciais e não pode ser excluído. Estorne as baixas ou utilize o cancelamento '
-                'formal.',
+                self._delete_block_reason(self.object, paid_count),
             )
             return redirect('loan-detail', pk=self.object.pk)
         code = self.object.display_code
@@ -809,6 +918,254 @@ def bordero_cancel(request, pk):
             'foram marcadas como canceladas.',
         )
     return redirect('loan-detail', pk=loan.pk)
+
+
+def _build_renegotiation_preview_context(
+    loan: Loan,
+    *,
+    loan_date: date | None,
+    charges_amount: Decimal,
+    discount_amount: Decimal,
+    entry_amount: Decimal,
+    interest_rate: Decimal,
+    num_installments: int,
+    first_payment_date: date | None,
+    interest_type: str,
+    installment_frequency: str,
+    summary=None,
+) -> dict:
+    ref_date = loan_date or timezone.localdate()
+    if summary is None or summary.reference_date != ref_date:
+        summary = calculate_renegotiation_summary(loan, reference_date=ref_date)
+    quote = None
+    simulation = None
+    error_message = None
+
+    try:
+        quote = compute_renegotiation_quote(
+            summary,
+            charges_amount=charges_amount,
+            discount_amount=discount_amount,
+            entry_amount=entry_amount,
+        )
+        if not loan_date or not first_payment_date:
+            error_message = 'Informe a data do acordo e o 1º vencimento para simular.'
+        else:
+            simulation = BorderoCalculatorService.calculate(
+                amount_borrowed=quote.financed_principal,
+                base_interest_rate=interest_rate,
+                bonus_discount_rate=Decimal('0.00'),
+                num_installments=num_installments,
+                loan_date=loan_date,
+                first_payment_date=first_payment_date,
+                interest_type=interest_type,
+                installment_frequency=installment_frequency,
+            )
+    except (ValidationError, InvalidOperation, ValueError) as exc:
+        error_message = exc.message if hasattr(exc, 'message') else str(exc)
+
+    return {
+        'original_loan': loan,
+        'summary': summary,
+        'quote': quote,
+        'simulation': simulation,
+        'error_message': error_message,
+    }
+
+
+def _parse_renegotiation_preview_from_post(loan: Loan, post_data, *, today: date) -> dict:
+    try:
+        raw_loan_date = (post_data.get('loan_date') or '').strip()
+        raw_first_date = (post_data.get('first_payment_date') or '').strip()
+        loan_date = date.fromisoformat(raw_loan_date) if raw_loan_date else today
+        first_date = date.fromisoformat(raw_first_date) if raw_first_date else None
+        charges = Decimal(parse_brl_decimal_str(post_data.get('charges_amount') or '0') or '0')
+        discount = Decimal(parse_brl_decimal_str(post_data.get('discount_amount') or '0') or '0')
+        entry = Decimal(parse_brl_decimal_str(post_data.get('entry_amount') or '0') or '0')
+        rate = Decimal(parse_brl_decimal_str(post_data.get('interest_rate') or '0') or '0')
+        installments = int((post_data.get('num_installments') or '1').strip())
+        interest_type = post_data.get('interest_type') or loan.interest_type
+        frequency = post_data.get('installment_frequency') or loan.installment_frequency
+    except (InvalidOperation, ValueError):
+        return {
+            'original_loan': loan,
+            'summary': calculate_renegotiation_summary(loan, reference_date=today),
+            'quote': None,
+            'simulation': None,
+            'error_message': 'Verifique os valores informados para atualizar a simulação.',
+        }
+
+    return _build_renegotiation_preview_context(
+        loan,
+        loan_date=loan_date,
+        charges_amount=charges,
+        discount_amount=discount,
+        entry_amount=entry,
+        interest_rate=rate,
+        num_installments=installments,
+        first_payment_date=first_date,
+        interest_type=interest_type,
+        installment_frequency=frequency,
+    )
+
+
+@company_required
+@require_POST
+def bordero_renegotiate_simulate(request, pk):
+    """Simulador ao vivo (HTMX) das condições de renegociação de um Borderô."""
+    company = resolve_current_company(request)
+    loan = get_object_or_404(
+        Loan.objects.select_related('debtor'),
+        pk=pk,
+        company=company,
+    )
+    if not loan.can_be_renegotiated:
+        return render(
+            request,
+            'loans/partials/renegotiation_preview.html',
+            {
+                'original_loan': loan,
+                'summary': calculate_renegotiation_summary(loan),
+                'quote': None,
+                'simulation': None,
+                'error_message': 'Este borderô não está mais elegível para renegociação.',
+            },
+        )
+
+    preview_ctx = _parse_renegotiation_preview_from_post(
+        loan,
+        request.POST,
+        today=timezone.localdate(),
+    )
+    return render(request, 'loans/partials/renegotiation_preview.html', preview_ctx)
+
+
+@company_required
+def bordero_renegotiate(request, pk):
+    """Fluxo formal e atômico de renegociação / refinanciamento de um Borderô."""
+    company = resolve_current_company(request)
+    loan = get_object_or_404(
+        Loan.objects.select_related('debtor'),
+        pk=pk,
+        company=company,
+    )
+    today = timezone.localdate()
+    summary = calculate_renegotiation_summary(loan, reference_date=today)
+
+    if (
+        not loan.can_be_renegotiated
+        or summary.open_installments_count <= 0
+        or summary.open_balance <= Decimal('0.00')
+    ):
+        messages.warning(
+            request,
+            f'O borderô {loan.display_code} não possui saldo em aberto elegível para '
+            'renegociação.',
+        )
+        return redirect('loan-detail', pk=loan.pk)
+
+    default_installments = max(summary.open_installments_count, 3)
+    default_frequency = (
+        Loan.FREQ_MONTHLY
+        if loan.installment_frequency == Loan.FREQ_SINGLE
+        else loan.installment_frequency
+    )
+    initial = {
+        'loan_date': today.isoformat(),
+        'charges_amount': summary.suggested_charges,
+        'discount_amount': Decimal('0.00'),
+        'entry_amount': Decimal('0.00'),
+        'entry_payment_method': LoanPayment.METHOD_PIX,
+        'interest_type': loan.interest_type,
+        'interest_rate': loan.interest_rate,
+        'installment_frequency': default_frequency,
+        'num_installments': default_installments,
+        'first_payment_date': (today + timedelta(days=30)).isoformat(),
+        'late_fee_percent': loan.late_fee_percent,
+        'daily_interest_percent': loan.daily_interest_percent,
+    }
+
+    submitted_cd = None
+    form = BorderoRenegotiationForm(request.POST or None, initial=initial)
+    if request.method == 'POST' and form.is_valid():
+        submitted_cd = dict(form.cleaned_data)
+        try:
+            result = renegotiate_bordero(
+                loan,
+                user=request.user,
+                loan_date=submitted_cd['loan_date'],
+                first_payment_date=submitted_cd['first_payment_date'],
+                interest_rate=submitted_cd['interest_rate'],
+                num_installments=submitted_cd['num_installments'],
+                interest_type=submitted_cd['interest_type'],
+                installment_frequency=submitted_cd['installment_frequency'],
+                charges_amount=submitted_cd['charges_amount'],
+                discount_amount=submitted_cd['discount_amount'],
+                entry_amount=submitted_cd['entry_amount'],
+                entry_payment_method=submitted_cd['entry_payment_method'],
+                late_fee_percent=submitted_cd['late_fee_percent'],
+                daily_interest_percent=submitted_cd['daily_interest_percent'],
+                notes=submitted_cd['notes'],
+            )
+        except ValidationError as exc:
+            form.add_error(None, exc.message if hasattr(exc, 'message') else str(exc))
+        else:
+            if result.entry_transaction is not None:
+                request.session['last_receipt_tx_id'] = result.entry_transaction.pk
+            entry_msg = (
+                f' Entrada de {format_brl(result.entry_amount)} registrada '
+                f'(Recibo {result.entry_transaction.display_code}).'
+                if result.entry_transaction is not None
+                else ''
+            )
+            messages.success(
+                request,
+                f'Renegociação concluída! Borderô {loan.display_code} marcado como Renegociado '
+                f'e novo contrato {result.new_loan.code} emitido '
+                f'({result.new_loan.num_installments}x).{entry_msg}',
+            )
+            return redirect('loan-detail', pk=result.new_loan.pk)
+
+    if submitted_cd is not None:
+        preview_ctx = _build_renegotiation_preview_context(
+            loan,
+            loan_date=submitted_cd['loan_date'],
+            charges_amount=submitted_cd['charges_amount'],
+            discount_amount=submitted_cd['discount_amount'],
+            entry_amount=submitted_cd['entry_amount'],
+            interest_rate=submitted_cd['interest_rate'],
+            num_installments=submitted_cd['num_installments'],
+            first_payment_date=submitted_cd['first_payment_date'],
+            interest_type=submitted_cd['interest_type'],
+            installment_frequency=submitted_cd['installment_frequency'],
+            summary=summary if submitted_cd['loan_date'] == today else None,
+        )
+    elif form.is_bound:
+        preview_ctx = _parse_renegotiation_preview_from_post(loan, request.POST, today=today)
+    else:
+        preview_ctx = _build_renegotiation_preview_context(
+            loan,
+            loan_date=today,
+            charges_amount=summary.suggested_charges,
+            discount_amount=Decimal('0.00'),
+            entry_amount=Decimal('0.00'),
+            interest_rate=loan.interest_rate,
+            num_installments=default_installments,
+            first_payment_date=today + timedelta(days=30),
+            interest_type=loan.interest_type,
+            installment_frequency=default_frequency,
+            summary=summary,
+        )
+
+    return render(
+        request,
+        'loans/loan_renegotiate.html',
+        {
+            'original_loan': loan,
+            'form': form,
+            **preview_ctx,
+        },
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1493,7 +1850,7 @@ def bordero_print(request, pk):
     """Layout formal print-ready A4 do Borderô de Operação."""
     company = resolve_current_company(request)
     loan = get_object_or_404(
-        Loan.objects.select_related('debtor', 'company'),
+        Loan.objects.select_related('debtor', 'company', 'parent_loan'),
         pk=pk,
         company=company,
     )
@@ -1547,7 +1904,7 @@ def bordero_promissories_print(request, pk):
     """Carnê print-ready com todas as Notas Promissórias de um Borderô."""
     company = resolve_current_company(request)
     loan = get_object_or_404(
-        Loan.objects.select_related('debtor', 'company'),
+        Loan.objects.select_related('debtor', 'company', 'parent_loan'),
         pk=pk,
         company=company,
     )
@@ -1719,26 +2076,82 @@ def loan_dashboard(request):
         else Decimal('0.0')
     )
 
-    # 2) KPIs de borderôs e pedidos agregados em 1 query
+    # 2) KPIs de borderôs, pedidos e separação Originação Nova × Renegociada em 1 query
+    formalized_q = Q(
+        status__in=[
+            Loan.STATUS_ACTIVE,
+            Loan.STATUS_OVERDUE,
+            Loan.STATUS_PAID,
+            Loan.STATUS_RENEGOTIATED,
+        ]
+    )
+    active_status_q = Q(status__in=[Loan.STATUS_ACTIVE, Loan.STATUS_OVERDUE])
     loan_stats = Loan.objects.filter(
         company=company,
-        status__in=[Loan.STATUS_ACTIVE, Loan.STATUS_OVERDUE, Loan.STATUS_PENDING_APPROVAL],
+        status__in=[
+            Loan.STATUS_ACTIVE,
+            Loan.STATUS_OVERDUE,
+            Loan.STATUS_PAID,
+            Loan.STATUS_RENEGOTIATED,
+            Loan.STATUS_PENDING_APPROVAL,
+        ],
     ).aggregate(
-        total_active_loans=Count(
-            'id', filter=Q(status__in=[Loan.STATUS_ACTIVE, Loan.STATUS_OVERDUE])
+        total_active_loans=Count('id', filter=active_status_q),
+        active_new_loans=Count('id', filter=active_status_q & Q(origin_type=Loan.ORIGIN_NEW)),
+        active_renegotiated_loans=Count(
+            'id', filter=active_status_q & Q(origin_type=Loan.ORIGIN_RENEGOTIATION)
         ),
-        projected_interest=Sum(
-            'total_interest', filter=Q(status__in=[Loan.STATUS_ACTIVE, Loan.STATUS_OVERDUE])
-        ),
+        projected_interest=Sum('total_interest', filter=active_status_q),
         pending_proposals_count=Count('id', filter=Q(status=Loan.STATUS_PENDING_APPROVAL)),
         pending_volume=Sum('amount_borrowed', filter=Q(status=Loan.STATUS_PENDING_APPROVAL)),
+        new_origination_volume=Sum(
+            'amount_borrowed',
+            filter=formalized_q & Q(origin_type=Loan.ORIGIN_NEW),
+        ),
+        new_origination_count=Count(
+            'id',
+            filter=formalized_q & Q(origin_type=Loan.ORIGIN_NEW),
+        ),
+        new_origination_month=Sum(
+            'amount_borrowed',
+            filter=formalized_q & Q(origin_type=Loan.ORIGIN_NEW, loan_date__gte=month_start),
+        ),
+        renegotiated_volume=Sum(
+            'amount_borrowed',
+            filter=formalized_q & Q(origin_type=Loan.ORIGIN_RENEGOTIATION),
+        ),
+        renegotiated_count=Count(
+            'id',
+            filter=formalized_q & Q(origin_type=Loan.ORIGIN_RENEGOTIATION),
+        ),
+        renegotiated_month=Sum(
+            'amount_borrowed',
+            filter=formalized_q
+            & Q(origin_type=Loan.ORIGIN_RENEGOTIATION, loan_date__gte=month_start),
+        ),
     )
     total_active_loans = loan_stats['total_active_loans'] or 0
+    active_new_loans = loan_stats['active_new_loans'] or 0
+    active_renegotiated_loans = loan_stats['active_renegotiated_loans'] or 0
     projected_interest = (loan_stats['projected_interest'] or Decimal('0.00')).quantize(
         two_places, rounding=ROUND_HALF_UP
     )
     pending_proposals_count = loan_stats['pending_proposals_count'] or 0
     pending_volume = (loan_stats['pending_volume'] or Decimal('0.00')).quantize(
+        two_places, rounding=ROUND_HALF_UP
+    )
+    new_origination_volume = (loan_stats['new_origination_volume'] or Decimal('0.00')).quantize(
+        two_places, rounding=ROUND_HALF_UP
+    )
+    new_origination_count = loan_stats['new_origination_count'] or 0
+    new_origination_month = (loan_stats['new_origination_month'] or Decimal('0.00')).quantize(
+        two_places, rounding=ROUND_HALF_UP
+    )
+    renegotiated_volume = (loan_stats['renegotiated_volume'] or Decimal('0.00')).quantize(
+        two_places, rounding=ROUND_HALF_UP
+    )
+    renegotiated_count = loan_stats['renegotiated_count'] or 0
+    renegotiated_month = (loan_stats['renegotiated_month'] or Decimal('0.00')).quantize(
         two_places, rounding=ROUND_HALF_UP
     )
 
@@ -1945,6 +2358,8 @@ def loan_dashboard(request):
 
     stats = {
         'total_active_loans': total_active_loans,
+        'active_new_loans': active_new_loans,
+        'active_renegotiated_loans': active_renegotiated_loans,
         'pending_proposals_count': pending_proposals_count,
         'pending_volume': pending_volume,
         'capital_on_street': capital_on_street,
@@ -1954,6 +2369,12 @@ def loan_dashboard(request):
         'overdue_count': overdue_count,
         'overdue_total': overdue_total,
         'default_rate': default_rate,
+        'new_origination_volume': new_origination_volume,
+        'new_origination_count': new_origination_count,
+        'new_origination_month': new_origination_month,
+        'renegotiated_volume': renegotiated_volume,
+        'renegotiated_count': renegotiated_count,
+        'renegotiated_month': renegotiated_month,
     }
 
     return render(

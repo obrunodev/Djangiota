@@ -198,6 +198,7 @@ class TrustScoreEvent(models.Model):
     EVENT_LATE_PAYMENT = 'late_payment'
     EVENT_OVERDUE_PENALTY = 'overdue_penalty'
     EVENT_BORDERO_CLEAN = 'bordero_completed_clean'
+    EVENT_RENEGOTIATION = 'renegotiation'
     EVENT_MANUAL = 'manual_adjustment'
     EVENT_REVERSAL = 'payment_reversal'
     EVENT_INITIAL = 'initial_score'
@@ -208,6 +209,7 @@ class TrustScoreEvent(models.Model):
         (EVENT_LATE_PAYMENT, 'Pagamento em atraso'),
         (EVENT_OVERDUE_PENALTY, 'Penalidade por título vencido'),
         (EVENT_BORDERO_CLEAN, 'Quitação de borderô sem atrasos'),
+        (EVENT_RENEGOTIATION, 'Renegociação / Acordo formalizado'),
         (EVENT_MANUAL, 'Ajuste manual pelo credor'),
         (EVENT_REVERSAL, 'Estorno de pagamento'),
         (EVENT_INITIAL, 'Pontuação inicial'),

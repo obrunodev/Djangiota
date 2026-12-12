@@ -81,7 +81,9 @@
         </div>
         <div class="rounded-lg border border-slate-200 p-3">
             <p class="text-[10px] font-semibold uppercase text-slate-600">Situação da NP</p>
-            {% if payment.status == 'cancelled' %}
+            {% if payment.status == 'cancelled' and loan.status == 'renegotiated' %}
+            <p class="mt-1 text-sm font-bold text-indigo-800">Renegociada</p>
+            {% elif payment.status == 'cancelled' %}
             <p class="mt-1 text-sm font-bold text-slate-600">Cancelada</p>
             {% elif payment.status == 'paid' %}
             <p class="mt-1 text-sm font-bold text-emerald-700">Quitada</p>

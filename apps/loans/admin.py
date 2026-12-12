@@ -35,10 +35,20 @@ class LoanAdmin(admin.ModelAdmin):
         'loan_date',
         'due_date',
     )
-    list_filter = ('status', 'interest_type', 'installment_frequency', 'loan_date', 'company')
+    list_filter = (
+        'status',
+        'origin_type',
+        'interest_type',
+        'installment_frequency',
+        'loan_date',
+        'company',
+    )
     search_fields = ('code', 'debtor__name', 'purpose', 'notes')
     readonly_fields = (
         'code',
+        'parent_loan',
+        'renegotiated_at',
+        'renegotiated_by',
         'effective_interest_rate',
         'final_amount',
         'total_interest',
@@ -71,6 +81,7 @@ class LoanAdmin(admin.ModelAdmin):
             'active': '#0284c7',
             'paid': '#16a34a',
             'overdue': '#dc2626',
+            'renegotiated': '#4f46e5',
             'rejected': '#64748b',
             'cancelled': '#64748b',
         }

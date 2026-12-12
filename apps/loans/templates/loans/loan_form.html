@@ -19,7 +19,11 @@
 
         {% if form.is_structurally_locked %}
         <div class="mb-6 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-medium text-amber-900">
-            Este borderô já possui notas promissórias pagas ou parciais. Os campos de valor, taxa e parcelamento estão bloqueados para preservar a auditoria financeira.
+            {% if form.instance.is_renegotiation %}
+                Este borderô foi originado de uma renegociação. Os campos de cliente, valor, taxa e parcelamento estão bloqueados para preservar a conciliação do acordo.
+            {% else %}
+                Este borderô já possui notas promissórias pagas ou parciais. Os campos de valor, taxa e parcelamento estão bloqueados para preservar a auditoria financeira.
+            {% endif %}
         </div>
         {% endif %}
 

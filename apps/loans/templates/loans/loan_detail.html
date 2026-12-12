@@ -7,17 +7,25 @@
 
 {% block page_actions %}
 <div class="flex flex-wrap items-center gap-2">
-    <a href="{% url 'bordero-print' loan.id %}" target="_blank" class="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-xs transition hover:bg-slate-50">
+    <a href="{% url 'bordero-print' loan.id %}" target="_blank" rel="noopener noreferrer" class="inline-flex min-h-[40px] sm:min-h-[36px] items-center rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-xs transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400">
         Imprimir Borderô
     </a>
     {% if has_printable_promissories %}
-    <a href="{% url 'bordero-promissories-print' loan.id %}" target="_blank" class="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-xs transition hover:bg-slate-50">
+    <a href="{% url 'bordero-promissories-print' loan.id %}" target="_blank" rel="noopener noreferrer" class="inline-flex min-h-[40px] sm:min-h-[36px] items-center rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-xs transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400">
         Imprimir Promissórias
     </a>
     {% endif %}
-    {% if loan.status != 'cancelled' and loan.status != 'rejected' %}
-    <a href="{% url 'loan-update' loan.id %}" class="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-xs transition hover:bg-slate-50">
+    {% if loan.status != 'cancelled' and loan.status != 'rejected' and loan.status != 'renegotiated' %}
+    <a href="{% url 'loan-update' loan.id %}" class="inline-flex min-h-[40px] sm:min-h-[36px] items-center rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-xs transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400">
         Editar
+    </a>
+    {% endif %}
+    {% if can_be_renegotiated %}
+    <a
+        href="{% url 'bordero-renegotiate' loan.id %}"
+        class="inline-flex min-h-[40px] sm:min-h-[36px] items-center rounded-xl border border-indigo-300 bg-indigo-50 px-3.5 py-2 text-xs font-bold text-indigo-900 shadow-xs transition hover:bg-indigo-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+    >
+        Renegociar / Acordo
     </a>
     {% endif %}
     {% if loan.can_be_cancelled %}
@@ -25,13 +33,13 @@
         type="button"
         x-data
         @click="$dispatch('open-cancel-bordero-modal')"
-        class="rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs font-semibold text-amber-900 shadow-xs transition hover:bg-amber-100"
+        class="inline-flex min-h-[40px] sm:min-h-[36px] items-center rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs font-semibold text-amber-900 shadow-xs transition hover:bg-amber-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
     >
         Cancelar Borderô
     </button>
     {% endif %}
     {% if can_be_deleted %}
-    <a href="{% url 'loan-delete' loan.id %}" class="rounded-xl border border-rose-200 bg-white px-3.5 py-2 text-xs font-semibold text-rose-700 shadow-xs transition hover:bg-rose-50">
+    <a href="{% url 'loan-delete' loan.id %}" class="inline-flex min-h-[40px] sm:min-h-[36px] items-center rounded-xl border border-rose-200 bg-white px-3.5 py-2 text-xs font-semibold text-rose-700 shadow-xs transition hover:bg-rose-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500">
         Excluir
     </a>
     {% endif %}
@@ -40,6 +48,51 @@
 
 {% block content %}
 {% include 'loans/partials/recent_receipt_banner.html' %}
+
+{% if loan.status == 'renegotiated' %}
+<section aria-label="Borderô renegociado" class="rounded-2xl border border-indigo-300 bg-indigo-50/80 px-5 py-4 text-sm text-indigo-950 space-y-2.5">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+        <p class="font-bold text-indigo-950">Borderô encerrado por renegociação</p>
+        {% if loan.renegotiated_at %}
+        <span class="text-xs font-medium text-indigo-800">
+            Em {{ loan.renegotiated_at|date:"d/m/Y H:i" }}{% if loan.renegotiated_by %} por {{ loan.renegotiated_by.username }}{% endif %}
+        </span>
+        {% endif %}
+    </div>
+    {% if renegotiations %}
+    <div class="flex flex-wrap items-center gap-2">
+        {% for child in renegotiations %}
+        <a
+            href="{% url 'loan-detail' child.pk %}"
+            class="inline-flex min-h-[40px] sm:min-h-[36px] items-center gap-1.5 rounded-xl bg-indigo-700 px-3.5 py-1.5 text-xs font-bold text-white shadow-xs transition hover:bg-indigo-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 focus-visible:ring-offset-2"
+        >
+            Abrir novo acordo {{ child.display_code }} ({{ child.final_amount|brl }}) →
+        </a>
+        {% endfor %}
+    </div>
+    {% endif %}
+    {% if loan.renegotiation_notes %}
+    <p class="text-xs text-indigo-900 whitespace-pre-line break-words"><strong>Termos:</strong> {{ loan.renegotiation_notes }}</p>
+    {% endif %}
+</section>
+{% endif %}
+
+{% if loan.parent_loan %}
+<section aria-label="Origem da renegociação" class="rounded-2xl border border-indigo-200 bg-indigo-50/70 px-5 py-3.5 text-sm text-indigo-950 flex flex-wrap items-center justify-between gap-3">
+    <div class="min-w-0 space-y-0.5">
+        <p class="text-xs font-bold uppercase tracking-wider text-indigo-800">Contrato originado de renegociação</p>
+        <p class="text-xs sm:text-sm text-indigo-950">
+            Substitui o saldo em aberto do borderô <strong>{{ loan.parent_loan.display_code }}</strong>{% if loan.entry_amount > 0 %} • Entrada paga no acordo: <strong>{{ loan.entry_amount|brl }}</strong>{% endif %}.
+        </p>
+    </div>
+    <a
+        href="{% url 'loan-detail' loan.parent_loan.pk %}"
+        class="inline-flex min-h-[40px] sm:min-h-[36px] shrink-0 items-center rounded-xl border border-indigo-300 bg-white px-3.5 py-1.5 text-xs font-bold text-indigo-900 transition hover:bg-indigo-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+    >
+        Ver contrato original {{ loan.parent_loan.display_code }} →
+    </a>
+</section>
+{% endif %}
 
 {% if loan.status == 'cancelled' %}
 <div class="rounded-2xl border border-slate-300 bg-slate-100 px-5 py-4 text-sm text-slate-800 space-y-1">
@@ -66,7 +119,12 @@
                     <h2 class="text-base font-bold text-slate-900">Demonstrativo do Borderô</h2>
                     <p class="text-xs text-slate-500">{{ loan.get_interest_type_display }} • {{ loan.get_installment_frequency_display }}</p>
                 </div>
-                <div class="flex items-center gap-2">
+                <div class="flex flex-wrap items-center gap-2">
+                    {% if loan.is_renegotiation %}
+                        <span class="inline-flex items-center rounded-full bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-indigo-800 ring-1 ring-inset ring-indigo-600/20">
+                            Acordo / Renegociação
+                        </span>
+                    {% endif %}
                     {% if loan.bonus_discount_rate > 0 %}
                         <span class="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-800 ring-1 ring-inset ring-emerald-600/25">
                             ★ {% if loan.bonus_rule_label %}{{ loan.bonus_rule_label }}{% else %}Bonificação{% endif %} (-{{ loan.bonus_discount_rate }}%)
@@ -78,6 +136,8 @@
                         {% include 'components/badge.html' with text='Quitado' variant='emerald' %}
                     {% elif loan.status == 'overdue' %}
                         {% include 'components/badge.html' with text='Em Atraso' variant='rose' %}
+                    {% elif loan.status == 'renegotiated' %}
+                        {% include 'components/badge.html' with text='Renegociado' variant='indigo' %}
                     {% elif loan.status == 'pending_approval' %}
                         {% include 'components/badge.html' with text='Pedido Pendente' variant='amber' %}
                     {% else %}
@@ -116,6 +176,12 @@
                     <dt class="text-xs font-semibold uppercase tracking-wider text-slate-500">Vencimento final</dt>
                     <dd class="mt-1 text-sm font-semibold text-slate-800">{{ loan.due_date|date:"d/m/Y" }}</dd>
                 </div>
+                {% if loan.entry_amount > 0 %}
+                <div>
+                    <dt class="text-xs font-semibold uppercase tracking-wider text-slate-500">Entrada no acordo</dt>
+                    <dd class="mt-1 text-sm font-bold text-emerald-700">{{ loan.entry_amount|brl }}</dd>
+                </div>
+                {% endif %}
             </dl>
 
             {% if loan.purpose or loan.notes %}
@@ -233,7 +299,7 @@
                                         ↻ Link
                                     </button>
                                     {% endif %}
-                                    {% if loan.status != 'cancelled' and payment.status == 'paid' or loan.status != 'cancelled' and payment.status == 'partially_paid' %}
+                                    {% if loan.status != 'cancelled' and loan.status != 'renegotiated' and payment.status == 'paid' or loan.status != 'cancelled' and loan.status != 'renegotiated' and payment.status == 'partially_paid' %}
                                     <button
                                         type="button"
                                         x-data
@@ -370,7 +436,7 @@
                             WhatsApp
                         </a>
                         {% endif %}
-                        {% if tx.is_active and loan.status != 'cancelled' %}
+                        {% if tx.is_active and loan.status != 'cancelled' and loan.status != 'renegotiated' %}
                         <button
                             type="button"
                             x-data

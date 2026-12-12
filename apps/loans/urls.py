@@ -19,6 +19,12 @@ urlpatterns = [
     path('borderos/<int:pk>/', views.LoanDetailView.as_view(), name='loan-detail'),
     path('borderos/<int:pk>/editar/', views.LoanUpdateView.as_view(), name='loan-update'),
     path('borderos/<int:pk>/cancelar/', views.bordero_cancel, name='bordero-cancel'),
+    path('borderos/<int:pk>/renegociar/', views.bordero_renegotiate, name='bordero-renegotiate'),
+    path(
+        'borderos/<int:pk>/renegociar/simular/',
+        views.bordero_renegotiate_simulate,
+        name='bordero-renegotiate-simulate',
+    ),
     path('borderos/<int:pk>/excluir/', views.LoanDeleteView.as_view(), name='loan-delete'),
     path('borderos/<int:pk>/imprimir/', views.bordero_print, name='bordero-print'),
     path(

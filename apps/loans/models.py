@@ -22,6 +22,7 @@ class Loan(models.Model):
     STATUS_ACTIVE = 'active'
     STATUS_OVERDUE = 'overdue'
     STATUS_PAID = 'paid'
+    STATUS_RENEGOTIATED = 'renegotiated'
     STATUS_REJECTED = 'rejected'
     STATUS_CANCELLED = 'cancelled'
 
@@ -30,8 +31,17 @@ class Loan(models.Model):
         (STATUS_ACTIVE, 'Em Aberto'),
         (STATUS_OVERDUE, 'Em Atraso'),
         (STATUS_PAID, 'Quitado'),
+        (STATUS_RENEGOTIATED, 'Renegociado'),
         (STATUS_REJECTED, 'Recusado'),
         (STATUS_CANCELLED, 'Cancelado'),
+    ]
+
+    ORIGIN_NEW = 'new'
+    ORIGIN_RENEGOTIATION = 'renegotiation'
+
+    ORIGIN_TYPE_CHOICES = [
+        (ORIGIN_NEW, 'Originação Nova'),
+        (ORIGIN_RENEGOTIATION, 'Renegociação / Acordo'),
     ]
 
     INTEREST_SIMPLE_MONTHLY = 'simple_monthly'
@@ -221,6 +231,44 @@ class Loan(models.Model):
         verbose_name='Cancelado por',
     )
 
+    # Origem, rastreabilidade de renegociação e sinal/entrada do acordo
+    origin_type = models.CharField(
+        'Origem da operação',
+        max_length=20,
+        choices=ORIGIN_TYPE_CHOICES,
+        default=ORIGIN_NEW,
+    )
+    parent_loan = models.ForeignKey(
+        'self',
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name='renegotiations',
+        verbose_name='Borderô original',
+        help_text='Contrato original que deu origem a esta renegociação/acordo.',
+    )
+    entry_amount = models.DecimalField(
+        'Entrada / Sinal no acordo',
+        max_digits=10,
+        decimal_places=2,
+        default=Decimal('0.00'),
+        help_text='Valor pago como entrada no ato da renegociação.',
+    )
+    renegotiated_at = models.DateTimeField('Renegociado em', null=True, blank=True)
+    renegotiated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name='renegotiated_loans',
+        verbose_name='Renegociado por',
+    )
+    renegotiation_notes = models.TextField(
+        'Termos / Motivo da renegociação',
+        blank=True,
+        default='',
+    )
+
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -239,6 +287,7 @@ class Loan(models.Model):
             models.Index(fields=['company', 'status'], name='loan_company_status_idx'),
             models.Index(fields=['company', '-loan_date'], name='loan_company_loan_date_idx'),
             models.Index(fields=['company', 'debtor'], name='loan_company_debtor_idx'),
+            models.Index(fields=['company', 'origin_type'], name='loan_company_origin_idx'),
         ]
 
     @property
@@ -261,16 +310,29 @@ class Loan(models.Model):
         ).exists()
 
     @property
+    def is_renegotiation(self) -> bool:
+        return self.origin_type == self.ORIGIN_RENEGOTIATION or self.parent_loan_id is not None
+
+    @property
     def can_be_cancelled(self) -> bool:
         return self.status in {self.STATUS_ACTIVE, self.STATUS_OVERDUE}
 
     @property
+    def can_be_renegotiated(self) -> bool:
+        return self.status in {self.STATUS_ACTIVE, self.STATUS_OVERDUE}
+
+    @property
     def can_be_deleted(self) -> bool:
-        return self.status != self.STATUS_PAID and not self.has_paid_installments
+        return (
+            self.status not in {self.STATUS_PAID, self.STATUS_RENEGOTIATED}
+            and not self.is_renegotiation
+            and not self.has_paid_installments
+            and not self.renegotiations.exists()
+        )
 
     @property
     def remaining_amount(self) -> Decimal:
-        if self.status in {self.STATUS_CANCELLED, self.STATUS_REJECTED}:
+        if self.status in {self.STATUS_CANCELLED, self.STATUS_REJECTED, self.STATUS_RENEGOTIATED}:
             return Decimal('0.00')
         return max(Decimal('0.00'), self.final_amount - self.get_paid_amount())
 

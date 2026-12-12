@@ -20,7 +20,7 @@
                 {% else %}
                 <h2 class="text-base font-bold text-slate-900">Exclusão bloqueada para {{ loan.display_code }}</h2>
                 <p class="mt-1 text-sm text-slate-600">
-                    Este borderô possui <strong>{{ paid_promissories_count }} nota(s) promissória(s) paga(s) ou parcial(is)</strong>. Para preservar a auditoria financeira, estorne as baixas ou utilize o <strong>Cancelamento Formal</strong> na página do borderô.
+                    {{ delete_block_reason }}
                 </p>
                 {% endif %}
             </div>

@@ -6,7 +6,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="robots" content="noindex, nofollow, noarchive" />
     <title>Recibo {{ tx.display_code }} — {{ company.name }}</title>
-    <link rel="stylesheet" href="{% static 'css/tailwind.min.css' %}?v=9" />
+    <link rel="stylesheet" href="{% static 'css/tailwind.min.css' %}?v=11" />
     <style>
         @page {
             size: A4 portrait;
@@ -71,7 +71,9 @@
                     <p class="mt-0.5 text-xs text-slate-600">
                         Parcela {{ payment.installment_number }}/{{ loan.num_installments }} • Contrato {{ loan.display_code }}
                     </p>
-                    {% if payment.status == 'cancelled' %}
+                    {% if payment.status == 'cancelled' and loan.status == 'renegotiated' %}
+                    <p class="mt-1 text-xs font-semibold text-indigo-800">Parcela renegociada em acordo</p>
+                    {% elif payment.status == 'cancelled' %}
                     <p class="mt-1 text-xs font-semibold text-slate-600">Parcela cancelada</p>
                     {% elif payment.status == 'paid' %}
                     <p class="mt-1 text-xs font-semibold text-emerald-700">Parcela 100% quitada</p>

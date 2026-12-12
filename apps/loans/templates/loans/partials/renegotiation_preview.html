@@ -1,0 +1,98 @@
+{% load currency_tags %}
+<div class="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs space-y-4">
+    <div class="flex items-center justify-between gap-2 border-b border-slate-100 pb-3">
+        <div>
+            <p class="text-[11px] font-bold uppercase tracking-wider text-indigo-700">Simulador do Acordo</p>
+            <h3 class="text-sm font-bold text-slate-900">Prévia da Renegociação</h3>
+        </div>
+        <span role="status" class="htmx-indicator inline-flex items-center gap-1 rounded-full bg-abyss-900/90 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-300">
+            Atualizando...
+        </span>
+    </div>
+
+    <!-- Composição da Dívida -->
+    <dl class="space-y-2 rounded-xl border border-slate-200/80 bg-slate-50/90 p-3.5 text-xs">
+        <div class="flex items-center justify-between gap-2">
+            <dt class="text-slate-600">Saldo em aberto ({{ summary.open_installments_count }} parcela{{ summary.open_installments_count|pluralize }})</dt>
+            <dd class="font-bold text-slate-900">{{ summary.open_balance|brl }}</dd>
+        </div>
+        {% if quote %}
+        <div class="flex items-center justify-between gap-2">
+            <dt class="text-slate-600">+ Encargos incluídos</dt>
+            <dd class="font-semibold text-amber-800">+ {{ quote.charges_amount|brl }}</dd>
+        </div>
+        <div class="flex items-center justify-between gap-2">
+            <dt class="text-slate-600">− Desconto de acordo</dt>
+            <dd class="font-semibold text-emerald-700">− {{ quote.discount_amount|brl }}</dd>
+        </div>
+        <div class="flex items-center justify-between gap-2">
+            <dt class="text-slate-600">− Entrada paga no ato</dt>
+            <dd class="font-semibold text-emerald-700">− {{ quote.entry_amount|brl }}</dd>
+        </div>
+        <div class="flex items-center justify-between gap-2 border-t border-slate-200 pt-2">
+            <dt class="font-bold text-slate-900">Novo capital financiado</dt>
+            <dd class="text-sm font-extrabold text-indigo-800">{{ quote.financed_principal|brl }}</dd>
+        </div>
+        {% else %}
+        <div class="flex items-center justify-between gap-2 border-t border-slate-200 pt-2">
+            <dt class="text-slate-600">Encargos sugeridos na data</dt>
+            <dd class="font-semibold text-amber-800">{{ summary.suggested_charges|brl }}</dd>
+        </div>
+        {% endif %}
+    </dl>
+
+    {% if error_message %}
+    <div role="alert" class="rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-3 text-xs font-semibold text-rose-900">
+        {{ error_message }}
+    </div>
+    {% elif simulation %}
+    <dl class="grid grid-cols-2 gap-3 rounded-xl border border-indigo-100 bg-indigo-50/50 p-3.5 text-xs">
+        <div class="min-w-0">
+            <dt class="text-slate-600">Novo principal</dt>
+            <dd class="mt-0.5 text-sm font-bold text-slate-900">{{ simulation.principal|brl }}</dd>
+        </div>
+        <div class="min-w-0">
+            <dt class="text-slate-600">Taxa do acordo</dt>
+            <dd class="mt-0.5 text-sm font-bold text-indigo-800">{{ simulation.effective_interest_rate }}%</dd>
+        </div>
+        <div class="min-w-0">
+            <dt class="text-slate-600">Juros do novo prazo</dt>
+            <dd class="mt-0.5 text-sm font-bold text-amber-800">{{ simulation.total_interest|brl }}</dd>
+        </div>
+        <div class="min-w-0">
+            <dt class="text-slate-600">Total do novo borderô</dt>
+            <dd class="mt-0.5 text-base font-extrabold text-slate-900">{{ simulation.final_amount|brl }}</dd>
+        </div>
+    </dl>
+
+    <div>
+        <div class="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-slate-600">
+            <span>Novo cronograma ({{ simulation.num_installments }} nota{{ simulation.num_installments|pluralize }})</span>
+            <span>Venc. final: {{ simulation.due_date|date:"d/m/Y" }}</span>
+        </div>
+        <div class="max-h-64 overflow-y-auto divide-y divide-slate-100 rounded-xl border border-slate-200/80 text-xs">
+            {% for item in simulation.schedule %}
+            <div class="flex items-center justify-between px-3 py-2">
+                <div class="flex items-center gap-2">
+                    <span class="rounded bg-indigo-50 px-1.5 py-0.5 font-bold text-indigo-800">#{{ item.number|stringformat:"02d" }}</span>
+                    <span class="text-slate-700">{{ item.due_date|date:"d/m/Y" }}</span>
+                </div>
+                <span class="font-bold text-slate-900">{{ item.amount|brl }}</span>
+            </div>
+            {% endfor %}
+        </div>
+    </div>
+
+    <div class="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-3 text-[11px] leading-relaxed text-slate-700 space-y-1">
+        <p class="font-bold text-slate-900">O que acontecerá ao formalizar:</p>
+        <ul class="list-disc pl-4 space-y-0.5">
+            <li><strong>{{ summary.open_installments_count }}</strong> nota(s) promissória(s) em aberto de <strong>{{ original_loan.display_code }}</strong> serão canceladas.</li>
+            <li>O contrato original mudará para <strong>Renegociado</strong> com vínculo clicável ao novo borderô.</li>
+            {% if quote and quote.entry_amount > 0 %}
+            <li>A entrada de <strong>{{ quote.entry_amount|brl }}</strong> será registrada no histórico de recebimentos com recibo digital oficial.</li>
+            {% endif %}
+            <li>Um evento auditável será registrado no histórico de confiança do cliente (sem penalidade extra).</li>
+        </ul>
+    </div>
+    {% endif %}
+</div>

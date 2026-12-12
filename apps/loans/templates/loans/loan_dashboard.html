@@ -72,6 +72,47 @@
     </div>
 </div>
 
+<!-- Separação de Originação: Capital Novo × Renegociações -->
+<section aria-label="Originação da carteira" class="grid gap-4 sm:grid-cols-2">
+    <div class="min-w-0 rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs flex flex-wrap items-center justify-between gap-3">
+        <div class="min-w-0">
+            <div class="flex items-center gap-2">
+                <span class="h-2.5 w-2.5 shrink-0 rounded-full bg-sky-600" aria-hidden="true"></span>
+                <span class="text-[11px] font-bold uppercase tracking-wider text-slate-600">Originação nova (capital emprestado)</span>
+            </div>
+            <p class="mt-2 text-xl font-extrabold tracking-tight text-slate-900">{{ stats.new_origination_volume|brl }}</p>
+            <p class="mt-1 text-xs text-slate-600">
+                {{ stats.new_origination_count }} contrato{{ stats.new_origination_count|pluralize }} • No mês: <strong>{{ stats.new_origination_month|brl }}</strong>
+            </p>
+        </div>
+        <a
+            href="{% url 'loan-list' %}?origin=new"
+            class="inline-flex min-h-[40px] sm:min-h-[36px] shrink-0 items-center rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400"
+        >
+            Ver originais →
+        </a>
+    </div>
+
+    <div class="min-w-0 rounded-2xl border border-indigo-200/80 bg-indigo-50/35 p-5 shadow-xs flex flex-wrap items-center justify-between gap-3">
+        <div class="min-w-0">
+            <div class="flex items-center gap-2">
+                <span class="h-2.5 w-2.5 shrink-0 rounded-full bg-indigo-600" aria-hidden="true"></span>
+                <span class="text-[11px] font-bold uppercase tracking-wider text-indigo-800">Volume renegociado (acordos)</span>
+            </div>
+            <p class="mt-2 text-xl font-extrabold tracking-tight text-indigo-900">{{ stats.renegotiated_volume|brl }}</p>
+            <p class="mt-1 text-xs text-slate-600">
+                {{ stats.renegotiated_count }} acordo{{ stats.renegotiated_count|pluralize }} ({{ stats.active_renegotiated_loans }} ativo{{ stats.active_renegotiated_loans|pluralize }}) • No mês: <strong>{{ stats.renegotiated_month|brl }}</strong>
+            </p>
+        </div>
+        <a
+            href="{% url 'loan-list' %}?origin=renegotiation"
+            class="inline-flex min-h-[40px] sm:min-h-[36px] shrink-0 items-center rounded-xl border border-indigo-200 bg-white px-3 py-1.5 text-xs font-semibold text-indigo-800 transition hover:bg-indigo-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+        >
+            Ver acordos →
+        </a>
+    </div>
+</section>
+
 {% if pending_proposals %}
 <!-- Alerta rápido de Pedidos Pendentes -->
 <section class="overflow-hidden rounded-2xl border border-amber-200 bg-amber-50/60 shadow-xs">

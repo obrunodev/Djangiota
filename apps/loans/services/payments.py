@@ -51,6 +51,7 @@ def sync_bordero_status(loan: Loan, reference_date: date | None = None) -> Loan:
         Loan.STATUS_PENDING_APPROVAL,
         Loan.STATUS_REJECTED,
         Loan.STATUS_CANCELLED,
+        Loan.STATUS_RENEGOTIATED,
     }:
         return loan
 
@@ -285,6 +286,7 @@ class PromissoryPaymentService:
                     Loan.STATUS_CANCELLED,
                     Loan.STATUS_REJECTED,
                     Loan.STATUS_PENDING_APPROVAL,
+                    Loan.STATUS_RENEGOTIATED,
                 }:
                     raise ValidationError(
                         'Não é possível registrar baixa em uma nota promissória de borderô inativo.'
@@ -433,9 +435,9 @@ class PromissoryPaymentService:
         locked_tx = PaymentTransaction.objects.select_for_update(no_key=True).get(pk=tx.pk)
         locked_tx.payment = locked_payment
 
-        if locked_loan.status == Loan.STATUS_CANCELLED:
+        if locked_loan.status in {Loan.STATUS_CANCELLED, Loan.STATUS_RENEGOTIATED}:
             raise ValidationError(
-                'Não é possível estornar lançamentos de um borderô cancelado.'
+                'Não é possível estornar lançamentos de um borderô cancelado ou renegociado.'
             )
         if locked_payment.status == LoanPayment.STATUS_CANCELLED:
             raise ValidationError(
@@ -480,9 +482,9 @@ class PromissoryPaymentService:
         locked_payment = LoanPayment.objects.select_for_update(no_key=True).get(pk=payment.pk)
         locked_payment.loan = locked_loan
 
-        if locked_loan.status == Loan.STATUS_CANCELLED:
+        if locked_loan.status in {Loan.STATUS_CANCELLED, Loan.STATUS_RENEGOTIATED}:
             raise ValidationError(
-                'Não é possível estornar notas promissórias de um borderô cancelado.'
+                'Não é possível estornar notas promissórias de um borderô cancelado ou renegociado.'
             )
         if locked_payment.status not in {
             LoanPayment.STATUS_PAID,

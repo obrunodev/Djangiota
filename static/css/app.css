@@ -7,15 +7,18 @@
     display: none !important;
 }
 
-/* Indicador suave de carregamento HTMX */
+/* Indicador suave de carregamento HTMX (oculto da árvore de acessibilidade quando ocioso) */
 .htmx-indicator {
     opacity: 0;
-    transition: opacity 150ms ease-in;
+    visibility: hidden;
+    pointer-events: none;
+    transition: opacity 150ms ease-in, visibility 150ms ease-in;
 }
 
 .htmx-request .htmx-indicator,
 .htmx-request.htmx-indicator {
     opacity: 1;
+    visibility: visible;
 }
 
 /* Scrollbar discreta para sidebar escura */

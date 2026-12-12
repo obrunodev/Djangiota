@@ -177,8 +177,14 @@ class BorderoForm(forms.ModelForm):
             self.instance.pk
             and (
                 self.instance.has_paid_installments
+                or self.instance.is_renegotiation
                 or self.instance.status
-                in {Loan.STATUS_PAID, Loan.STATUS_CANCELLED, Loan.STATUS_REJECTED}
+                in {
+                    Loan.STATUS_PAID,
+                    Loan.STATUS_CANCELLED,
+                    Loan.STATUS_REJECTED,
+                    Loan.STATUS_RENEGOTIATED,
+                }
             )
         )
         if self.is_structurally_locked:
@@ -360,6 +366,126 @@ class PromissoryBatchSettleForm(forms.Form):
         required=False,
         max_length=255,
     )
+
+
+class BorderoRenegotiationForm(forms.Form):
+    """Formulário formal de renegociação / refinanciamento de Borderô."""
+
+    loan_date = forms.DateField(
+        label='Data do acordo',
+        widget=forms.DateInput(format='%Y-%m-%d', attrs={'type': 'date', 'class': INPUT_CSS}),
+    )
+    charges_amount = BRLDecimalField(
+        label='Encargos / Multa e mora incluídos (R$)',
+        max_digits=10,
+        decimal_places=2,
+        min_value=Decimal('0.00'),
+        required=False,
+        initial=Decimal('0.00'),
+        placeholder='0,00',
+    )
+    discount_amount = BRLDecimalField(
+        label='Desconto concedido no acordo (R$)',
+        max_digits=10,
+        decimal_places=2,
+        min_value=Decimal('0.00'),
+        required=False,
+        initial=Decimal('0.00'),
+        placeholder='0,00',
+    )
+    entry_amount = BRLDecimalField(
+        label='Entrada / Sinal pago no ato (R$)',
+        max_digits=10,
+        decimal_places=2,
+        min_value=Decimal('0.00'),
+        required=False,
+        initial=Decimal('0.00'),
+        placeholder='0,00',
+    )
+    entry_payment_method = forms.ChoiceField(
+        label='Forma de pagamento da entrada',
+        choices=LoanPayment.PAYMENT_METHOD_CHOICES,
+        initial=LoanPayment.METHOD_PIX,
+        required=False,
+        widget=forms.Select(attrs={'class': INPUT_CSS}),
+    )
+    interest_type = forms.ChoiceField(
+        label='Modalidade de juros do novo contrato',
+        choices=Loan.INTEREST_TYPE_CHOICES,
+        initial=Loan.INTEREST_SIMPLE_MONTHLY,
+        widget=forms.Select(attrs={'class': INPUT_CSS}),
+    )
+    interest_rate = forms.DecimalField(
+        label='Taxa de juros do acordo (%)',
+        max_digits=5,
+        decimal_places=2,
+        min_value=Decimal('0.00'),
+        max_value=Decimal('99.99'),
+        widget=forms.NumberInput(
+            attrs={'class': INPUT_CSS, 'step': '0.01', 'min': '0', 'max': '99.99'}
+        ),
+    )
+    installment_frequency = forms.ChoiceField(
+        label='Periodicidade das novas parcelas',
+        choices=Loan.FREQUENCY_CHOICES,
+        initial=Loan.FREQ_MONTHLY,
+        widget=forms.Select(attrs={'class': INPUT_CSS}),
+    )
+    num_installments = forms.IntegerField(
+        label='Qtd. de novas promissórias',
+        min_value=1,
+        max_value=120,
+        widget=forms.NumberInput(attrs={'class': INPUT_CSS, 'min': '1', 'max': '120'}),
+    )
+    first_payment_date = forms.DateField(
+        label='1º Vencimento do novo acordo',
+        widget=forms.DateInput(format='%Y-%m-%d', attrs={'type': 'date', 'class': INPUT_CSS}),
+    )
+    late_fee_percent = forms.DecimalField(
+        label='Multa por atraso (%)',
+        max_digits=5,
+        decimal_places=2,
+        min_value=Decimal('0.00'),
+        max_value=Decimal('99.99'),
+        widget=forms.NumberInput(
+            attrs={'class': INPUT_CSS, 'step': '0.01', 'min': '0', 'max': '99.99'}
+        ),
+    )
+    daily_interest_percent = forms.DecimalField(
+        label='Mora diária (%)',
+        max_digits=5,
+        decimal_places=3,
+        min_value=Decimal('0.000'),
+        max_value=Decimal('99.999'),
+        widget=forms.NumberInput(
+            attrs={'class': INPUT_CSS, 'step': '0.001', 'min': '0', 'max': '99.999'}
+        ),
+    )
+    notes = forms.CharField(
+        label='Termos / Observações do acordo',
+        required=False,
+        widget=forms.Textarea(
+            attrs={
+                'class': INPUT_CSS,
+                'rows': 3,
+                'placeholder': (
+                    'Ex.: Acordo fechado via WhatsApp com entrada PIX e alongamento em 6x...'
+                ),
+            }
+        ),
+    )
+
+    def clean_charges_amount(self):
+        return self.cleaned_data.get('charges_amount') or Decimal('0.00')
+
+    def clean_discount_amount(self):
+        return self.cleaned_data.get('discount_amount') or Decimal('0.00')
+
+    def clean_entry_amount(self):
+        return self.cleaned_data.get('entry_amount') or Decimal('0.00')
+
+    def clean_entry_payment_method(self):
+        return self.cleaned_data.get('entry_payment_method') or LoanPayment.METHOD_PIX
 
 
 # Aliases para retrocompatibilidade

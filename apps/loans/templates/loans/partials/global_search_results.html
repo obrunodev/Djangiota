@@ -172,7 +172,7 @@
                         Principal {{ loan.amount_borrowed|brl }} • Final {{ loan.final_amount|brl }} ({{ loan.num_installments }}x)
                     </p>
                 </div>
-                <span class="shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold {% if loan.status == 'overdue' %}bg-rose-100 text-rose-700{% elif loan.status == 'paid' %}bg-emerald-100 text-emerald-700{% elif loan.status == 'pending_approval' %}bg-amber-100 text-amber-800{% elif loan.status == 'active' %}bg-sky-100 text-sky-800{% else %}bg-slate-100 text-slate-600{% endif %}">
+                <span class="shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold {% if loan.status == 'overdue' %}bg-rose-100 text-rose-700{% elif loan.status == 'paid' %}bg-emerald-100 text-emerald-700{% elif loan.status == 'renegotiated' %}bg-indigo-100 text-indigo-800{% elif loan.status == 'pending_approval' %}bg-amber-100 text-amber-800{% elif loan.status == 'active' %}bg-sky-100 text-sky-800{% else %}bg-slate-100 text-slate-600{% endif %}">
                     {{ loan.get_status_display }}
                 </span>
             </a>

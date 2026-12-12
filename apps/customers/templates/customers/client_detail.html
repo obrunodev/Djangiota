@@ -41,7 +41,9 @@
     <div class="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs">
         <span class="text-xs font-semibold uppercase tracking-wider text-slate-500">Total emprestado</span>
         <p class="mt-2 text-2xl font-extrabold text-slate-900">{{ summary.total_borrowed|brl }}</p>
-        <p class="mt-1 text-xs text-slate-500">{{ summary.formal_loans_count }} borderô{{ summary.formal_loans_count|pluralize }}</p>
+        <p class="mt-1 text-xs text-slate-500">
+            {{ summary.formal_loans_count }} borderô{{ summary.formal_loans_count|pluralize }}{% if summary.renegotiations_count %} • {{ summary.renegotiations_count }} acordo{{ summary.renegotiations_count|pluralize }}{% endif %}
+        </p>
     </div>
     <div class="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs">
         <span class="text-xs font-semibold uppercase tracking-wider text-slate-500">Saldo em aberto</span>
@@ -91,7 +93,14 @@
                         {% for loan in loans %}
                         <tr class="hover:bg-slate-50/60">
                             <td class="px-5 py-3.5">
-                                <p class="font-bold text-slate-900">{{ loan.display_code }}</p>
+                                <div class="flex flex-wrap items-center gap-1.5">
+                                    <p class="font-bold text-slate-900">{{ loan.display_code }}</p>
+                                    {% if loan.is_renegotiation %}
+                                    <span class="rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-bold text-indigo-800">
+                                        Acordo{% if loan.parent_loan %} de {{ loan.parent_loan.display_code }}{% endif %}
+                                    </span>
+                                    {% endif %}
+                                </div>
                                 <p class="text-xs text-slate-500">{{ loan.loan_date|date:"d/m/Y" }}</p>
                             </td>
                             <td class="px-5 py-3.5">
@@ -115,6 +124,8 @@
                                     {% include 'components/badge.html' with text='Quitado' variant='emerald' %}
                                 {% elif loan.status == 'overdue' %}
                                     {% include 'components/badge.html' with text='Em Atraso' variant='rose' %}
+                                {% elif loan.status == 'renegotiated' %}
+                                    {% include 'components/badge.html' with text='Renegociado' variant='indigo' %}
                                 {% else %}
                                     {% include 'components/badge.html' with text=loan.get_status_display variant='slate' %}
                                 {% endif %}
