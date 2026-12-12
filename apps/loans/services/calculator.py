@@ -2,13 +2,21 @@ import calendar
 import re
 from dataclasses import dataclass
 from datetime import date, timedelta
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation, Overflow, localcontext
 
 from django.db import transaction
 from django.db.models.functions import Length
 from django.utils import timezone
 
 TWO_PLACES = Decimal('0.01')
+MAX_CALCULATED_AMOUNT = Decimal('99999999.99')
+VALID_INTEREST_TYPES = {
+    'simple_monthly',
+    'fixed_percent',
+    'price',
+    'sac',
+    'compound_monthly',
+}
 
 
 @dataclass(frozen=True)
@@ -16,6 +24,9 @@ class InstallmentScheduleItem:
     number: int
     due_date: date
     amount: Decimal
+    principal_part: Decimal = Decimal('0.00')
+    interest_part: Decimal = Decimal('0.00')
+    remaining_balance: Decimal = Decimal('0.00')
 
 
 @dataclass(frozen=True)
@@ -129,10 +140,14 @@ class BorderoCalculatorService:
 
         if principal <= Decimal('0.00'):
             raise ValueError('O valor emprestado deve ser maior que zero.')
+        if principal > MAX_CALCULATED_AMOUNT:
+            raise ValueError('O valor emprestado excede o limite suportado pelo sistema.')
         if base_rate < Decimal('0.00'):
             raise ValueError('A taxa de juros não pode ser negativa.')
         if bonus_rate < Decimal('0.00'):
             raise ValueError('O desconto de bonificação não pode ser negativo.')
+        if interest_type not in VALID_INTEREST_TYPES:
+            raise ValueError('Modalidade de juros inválida.')
         if first_payment_date < loan_date:
             raise ValueError(
                 'A data do primeiro vencimento não pode ser anterior à data do empréstimo.'
@@ -160,33 +175,51 @@ class BorderoCalculatorService:
             TWO_PLACES, rounding=ROUND_HALF_UP
         )
 
-        if interest_type == 'fixed_percent':
-            raw_interest = principal * (effective_rate / Decimal('100'))
-        else:
-            # Juros simples mensal proporcional ao prazo total (base comercial 30 dias/mês)
-            total_days = (final_due_date - loan_date).days
-            months = Decimal(total_days) / Decimal('30')
-            raw_interest = principal * (effective_rate / Decimal('100')) * months
-
-        total_interest = raw_interest.quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
-        final_amount = (principal + total_interest).quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
-
-        base_installment = (final_amount / Decimal(installments)).quantize(
-            TWO_PLACES, rounding=ROUND_HALF_UP
-        )
-
-        schedule: list[InstallmentScheduleItem] = []
-        accumulated = Decimal('0.00')
-        for idx, due in enumerate(due_dates, start=1):
-            if idx < installments:
-                item_amount = base_installment
-                accumulated += item_amount
-            else:
-                # Absorve diferença de arredondamento na última promissória
-                item_amount = (final_amount - accumulated).quantize(
-                    TWO_PLACES, rounding=ROUND_HALF_UP
+        if interest_type == 'price':
+            schedule, total_interest, final_amount, base_installment = cls._build_price_schedule(
+                principal=principal,
+                monthly_rate_percent=effective_rate,
+                due_dates=due_dates,
+                loan_date=loan_date,
+                frequency=installment_frequency,
+            )
+        elif interest_type == 'sac':
+            schedule, total_interest, final_amount, base_installment = cls._build_sac_schedule(
+                principal=principal,
+                monthly_rate_percent=effective_rate,
+                due_dates=due_dates,
+                loan_date=loan_date,
+                frequency=installment_frequency,
+            )
+        elif interest_type == 'compound_monthly':
+            schedule, total_interest, final_amount, base_installment = (
+                cls._build_compound_schedule(
+                    principal=principal,
+                    monthly_rate_percent=effective_rate,
+                    due_dates=due_dates,
+                    loan_date=loan_date,
                 )
-            schedule.append(InstallmentScheduleItem(number=idx, due_date=due, amount=item_amount))
+            )
+        else:
+            if interest_type == 'fixed_percent':
+                raw_interest = principal * (effective_rate / Decimal('100'))
+            else:
+                # Juros simples mensal proporcional ao prazo total (base comercial 30 dias/mês)
+                total_days = (final_due_date - loan_date).days
+                months = Decimal(total_days) / Decimal('30')
+                raw_interest = principal * (effective_rate / Decimal('100')) * months
+
+            total_interest = raw_interest.quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
+            final_amount = (principal + total_interest).quantize(
+                TWO_PLACES, rounding=ROUND_HALF_UP
+            )
+            if final_amount > MAX_CALCULATED_AMOUNT:
+                raise ValueError('O valor total calculado excede o limite suportado pelo sistema.')
+            schedule, base_installment = cls._build_equal_schedule(
+                principal=principal,
+                final_amount=final_amount,
+                due_dates=due_dates,
+            )
 
         return CalculationResult(
             principal=principal,
@@ -204,6 +237,307 @@ class BorderoCalculatorService:
             installment_amount=base_installment,
             schedule=schedule,
         )
+
+    @staticmethod
+    def _equivalent_period_rate(
+        *,
+        monthly_rate_percent: Decimal,
+        frequency: str,
+        num_installments: int,
+        loan_date: date,
+        first_payment_date: date,
+    ) -> Decimal:
+        """Converte taxa mensal (% a.m.) para taxa equivalente por período de pagamento."""
+        if monthly_rate_percent <= Decimal('0.00'):
+            return Decimal('0')
+        try:
+            with localcontext() as ctx:
+                ctx.prec = 28
+                r_month = monthly_rate_percent / Decimal('100')
+                if num_installments == 1 or frequency == 'single':
+                    days = max(0, (first_payment_date - loan_date).days)
+                    if days == 0:
+                        return Decimal('0')
+                    exponent = Decimal(days) / Decimal('30')
+                    rate = ((Decimal('1') + r_month) ** exponent) - Decimal('1')
+                elif frequency == 'weekly':
+                    exponent = Decimal('7') / Decimal('30')
+                    rate = ((Decimal('1') + r_month) ** exponent) - Decimal('1')
+                elif frequency == 'biweekly':
+                    exponent = Decimal('15') / Decimal('30')
+                    rate = ((Decimal('1') + r_month) ** exponent) - Decimal('1')
+                else:
+                    rate = r_month
+                if not rate.is_finite() or rate > MAX_CALCULATED_AMOUNT:
+                    raise ValueError(
+                        'A combinação de taxa e prazo excede o limite de cálculo suportado.'
+                    )
+                return rate
+        except (Overflow, InvalidOperation) as exc:
+            raise ValueError(
+                'A combinação de taxa e prazo excede o limite de cálculo suportado.'
+            ) from exc
+
+    @staticmethod
+    def _build_equal_schedule(
+        *,
+        principal: Decimal,
+        final_amount: Decimal,
+        due_dates: list[date],
+    ) -> tuple[list[InstallmentScheduleItem], Decimal]:
+        installments = len(due_dates)
+        base_installment = (final_amount / Decimal(installments)).quantize(
+            TWO_PLACES, rounding=ROUND_HALF_UP
+        )
+        base_principal = (principal / Decimal(installments)).quantize(
+            TWO_PLACES, rounding=ROUND_HALF_UP
+        )
+
+        schedule: list[InstallmentScheduleItem] = []
+        balance = principal
+        remaining_interest = (final_amount - principal).quantize(
+            TWO_PLACES, rounding=ROUND_HALF_UP
+        )
+        for idx, due in enumerate(due_dates, start=1):
+            if idx < installments:
+                remaining_total = (balance + remaining_interest).quantize(
+                    TWO_PLACES, rounding=ROUND_HALF_UP
+                )
+                item_amount = min(base_installment, remaining_total)
+                min_principal = max(Decimal('0.00'), item_amount - remaining_interest)
+                max_principal = min(balance, item_amount)
+                principal_part = min(max(base_principal, min_principal), max_principal).quantize(
+                    TWO_PLACES, rounding=ROUND_HALF_UP
+                )
+                interest_part = (item_amount - principal_part).quantize(
+                    TWO_PLACES, rounding=ROUND_HALF_UP
+                )
+                balance = (balance - principal_part).quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
+                remaining_interest = (remaining_interest - interest_part).quantize(
+                    TWO_PLACES, rounding=ROUND_HALF_UP
+                )
+            else:
+                principal_part = balance
+                interest_part = remaining_interest
+                item_amount = (principal_part + interest_part).quantize(
+                    TWO_PLACES, rounding=ROUND_HALF_UP
+                )
+                balance = Decimal('0.00')
+                remaining_interest = Decimal('0.00')
+
+            schedule.append(
+                InstallmentScheduleItem(
+                    number=idx,
+                    due_date=due,
+                    amount=item_amount,
+                    principal_part=principal_part,
+                    interest_part=interest_part,
+                    remaining_balance=balance,
+                )
+            )
+        return schedule, base_installment
+
+    @classmethod
+    def _build_price_schedule(
+        cls,
+        *,
+        principal: Decimal,
+        monthly_rate_percent: Decimal,
+        due_dates: list[date],
+        loan_date: date,
+        frequency: str,
+    ) -> tuple[list[InstallmentScheduleItem], Decimal, Decimal, Decimal]:
+        installments = len(due_dates)
+        period_rate = cls._equivalent_period_rate(
+            monthly_rate_percent=monthly_rate_percent,
+            frequency=frequency,
+            num_installments=installments,
+            loan_date=loan_date,
+            first_payment_date=due_dates[0],
+        )
+
+        if period_rate <= Decimal('0'):
+            schedule, base_inst = cls._build_equal_schedule(
+                principal=principal,
+                final_amount=principal,
+                due_dates=due_dates,
+            )
+            return schedule, Decimal('0.00'), principal, base_inst
+
+        try:
+            with localcontext() as ctx:
+                ctx.prec = 28
+                factor = (Decimal('1') + period_rate) ** installments
+                raw_pmt = principal * (period_rate * factor) / (factor - Decimal('1'))
+                pmt_base = raw_pmt.quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
+        except (Overflow, InvalidOperation, ZeroDivisionError) as exc:
+            raise ValueError(
+                'A combinação de taxa e prazo na Tabela Price excede o limite de cálculo.'
+            ) from exc
+
+        schedule: list[InstallmentScheduleItem] = []
+        balance = principal
+        total_interest = Decimal('0.00')
+        final_amount = Decimal('0.00')
+
+        for idx, due in enumerate(due_dates, start=1):
+            try:
+                raw_interest = balance * period_rate
+                if not raw_interest.is_finite() or raw_interest > MAX_CALCULATED_AMOUNT:
+                    raise ValueError(
+                        'O valor total calculado na Tabela Price excede o limite suportado.'
+                    )
+                interest_part = raw_interest.quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
+            except (Overflow, InvalidOperation) as exc:
+                raise ValueError(
+                    'A combinação de taxa e prazo na Tabela Price excede o limite de cálculo.'
+                ) from exc
+            if idx < installments:
+                principal_part = (pmt_base - interest_part).quantize(
+                    TWO_PLACES, rounding=ROUND_HALF_UP
+                )
+                if principal_part < Decimal('0.00'):
+                    principal_part = Decimal('0.00')
+                    item_amount = interest_part
+                elif principal_part > balance:
+                    principal_part = balance
+                    item_amount = (principal_part + interest_part).quantize(
+                        TWO_PLACES, rounding=ROUND_HALF_UP
+                    )
+                else:
+                    item_amount = pmt_base
+                balance = (balance - principal_part).quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
+            else:
+                principal_part = balance
+                item_amount = (principal_part + interest_part).quantize(
+                    TWO_PLACES, rounding=ROUND_HALF_UP
+                )
+                balance = Decimal('0.00')
+
+            total_interest += interest_part
+            final_amount += item_amount
+            schedule.append(
+                InstallmentScheduleItem(
+                    number=idx,
+                    due_date=due,
+                    amount=item_amount,
+                    principal_part=principal_part,
+                    interest_part=interest_part,
+                    remaining_balance=balance,
+                )
+            )
+
+        total_interest = total_interest.quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
+        final_amount = final_amount.quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
+        if final_amount > MAX_CALCULATED_AMOUNT:
+            raise ValueError('O valor total calculado na Tabela Price excede o limite suportado.')
+        return schedule, total_interest, final_amount, schedule[0].amount
+
+    @classmethod
+    def _build_sac_schedule(
+        cls,
+        *,
+        principal: Decimal,
+        monthly_rate_percent: Decimal,
+        due_dates: list[date],
+        loan_date: date,
+        frequency: str,
+    ) -> tuple[list[InstallmentScheduleItem], Decimal, Decimal, Decimal]:
+        installments = len(due_dates)
+        period_rate = cls._equivalent_period_rate(
+            monthly_rate_percent=monthly_rate_percent,
+            frequency=frequency,
+            num_installments=installments,
+            loan_date=loan_date,
+            first_payment_date=due_dates[0],
+        )
+
+        base_amort = (principal / Decimal(installments)).quantize(
+            TWO_PLACES, rounding=ROUND_HALF_UP
+        )
+        schedule: list[InstallmentScheduleItem] = []
+        balance = principal
+        total_interest = Decimal('0.00')
+        final_amount = Decimal('0.00')
+
+        for idx, due in enumerate(due_dates, start=1):
+            try:
+                raw_interest = balance * period_rate
+                if not raw_interest.is_finite() or raw_interest > MAX_CALCULATED_AMOUNT:
+                    raise ValueError(
+                        'O valor total calculado no sistema SAC excede o limite suportado.'
+                    )
+                interest_part = raw_interest.quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
+            except (Overflow, InvalidOperation) as exc:
+                raise ValueError(
+                    'A combinação de taxa e prazo no sistema SAC excede o limite de cálculo.'
+                ) from exc
+            if idx < installments:
+                principal_part = min(balance, base_amort)
+                balance = (balance - principal_part).quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
+            else:
+                principal_part = balance
+                balance = Decimal('0.00')
+            item_amount = (principal_part + interest_part).quantize(
+                TWO_PLACES, rounding=ROUND_HALF_UP
+            )
+            total_interest += interest_part
+            final_amount += item_amount
+            schedule.append(
+                InstallmentScheduleItem(
+                    number=idx,
+                    due_date=due,
+                    amount=item_amount,
+                    principal_part=principal_part,
+                    interest_part=interest_part,
+                    remaining_balance=balance,
+                )
+            )
+
+        total_interest = total_interest.quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
+        final_amount = final_amount.quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
+        if final_amount > MAX_CALCULATED_AMOUNT:
+            raise ValueError('O valor total calculado no sistema SAC excede o limite suportado.')
+        return schedule, total_interest, final_amount, schedule[0].amount
+
+    @classmethod
+    def _build_compound_schedule(
+        cls,
+        *,
+        principal: Decimal,
+        monthly_rate_percent: Decimal,
+        due_dates: list[date],
+        loan_date: date,
+    ) -> tuple[list[InstallmentScheduleItem], Decimal, Decimal, Decimal]:
+        final_due_date = due_dates[-1]
+        total_days = max(0, (final_due_date - loan_date).days)
+        months = Decimal(total_days) / Decimal('30')
+
+        try:
+            with localcontext() as ctx:
+                ctx.prec = 28
+                if monthly_rate_percent <= Decimal('0.00') or months <= Decimal('0'):
+                    raw_final = principal
+                else:
+                    r_month = monthly_rate_percent / Decimal('100')
+                    raw_final = principal * ((Decimal('1') + r_month) ** months)
+                if not raw_final.is_finite() or raw_final > MAX_CALCULATED_AMOUNT:
+                    raise ValueError(
+                        'Os juros compostos calculados excedem o valor máximo suportado.'
+                    )
+                final_amount = raw_final.quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
+        except (Overflow, InvalidOperation) as exc:
+            raise ValueError(
+                'Os juros compostos calculados excedem o valor máximo suportado.'
+            ) from exc
+
+        total_interest = (final_amount - principal).quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
+        schedule, base_installment = cls._build_equal_schedule(
+            principal=principal,
+            final_amount=final_amount,
+            due_dates=due_dates,
+        )
+        return schedule, total_interest, final_amount, base_installment
 
     @staticmethod
     def _generate_due_dates(

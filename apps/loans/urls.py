@@ -25,6 +25,16 @@ urlpatterns = [
         views.bordero_renegotiate_simulate,
         name='bordero-renegotiate-simulate',
     ),
+    path(
+        'borderos/<int:pk>/quitacao-antecipada/',
+        views.bordero_early_payoff,
+        name='bordero-early-payoff',
+    ),
+    path(
+        'borderos/<int:pk>/quitacao-antecipada/simular/',
+        views.bordero_early_payoff_simulate,
+        name='bordero-early-payoff-simulate',
+    ),
     path('borderos/<int:pk>/excluir/', views.LoanDeleteView.as_view(), name='loan-delete'),
     path('borderos/<int:pk>/imprimir/', views.bordero_print, name='bordero-print'),
     path(

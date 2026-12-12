@@ -1,0 +1,84 @@
+{% load currency_tags %}
+<div class="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs space-y-4">
+    <div class="flex items-center justify-between gap-2 border-b border-slate-100 pb-3">
+        <div>
+            <p class="text-[11px] font-bold uppercase tracking-wider text-emerald-700">Cálculo da Quitação Antecipada</p>
+            <h3 class="text-sm font-bold text-slate-900">Resumo e Economia de Juros</h3>
+        </div>
+        <span role="status" class="htmx-indicator inline-flex items-center gap-1 rounded-full bg-abyss-900/90 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-300">
+            Atualizando...
+        </span>
+    </div>
+
+    {% if error_message %}
+    <div role="alert" class="rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-3 text-xs font-semibold text-rose-900">
+        {{ error_message }}
+    </div>
+    {% elif quote %}
+    <!-- Equação da Quitação -->
+    <dl class="space-y-2 rounded-xl border border-slate-200/80 bg-slate-50/90 p-3.5 text-xs">
+        <div class="flex items-center justify-between gap-2">
+            <dt class="min-w-0 text-slate-600">Saldo em aberto ({{ quote.open_installments_count }} parcela{{ quote.open_installments_count|pluralize }})</dt>
+            <dd class="shrink-0 whitespace-nowrap text-right font-bold text-slate-900">{{ quote.gross_open_balance|brl }}</dd>
+        </div>
+        <div class="flex items-center justify-between gap-2">
+            <dt class="min-w-0 text-slate-600">− Desconto de juros futuros ({{ quote.future_installments_count }} a vencer)</dt>
+            <dd class="shrink-0 whitespace-nowrap text-right font-bold text-emerald-700">− {{ quote.total_early_discount|brl }}</dd>
+        </div>
+        {% if quote.total_overdue_fees > 0 %}
+        <div class="flex items-center justify-between gap-2">
+            <dt class="min-w-0 text-slate-600">+ Encargos de parcelas vencidas ({{ quote.overdue_installments_count }})</dt>
+            <dd class="shrink-0 whitespace-nowrap text-right font-semibold text-amber-800">+ {{ quote.total_overdue_fees|brl }}</dd>
+        </div>
+        {% endif %}
+        <div class="flex items-center justify-between gap-2 border-t border-slate-200 pt-2">
+            <dt class="min-w-0 font-bold text-slate-900">Valor líquido para quitação em {{ quote.payoff_date|date:"d/m/Y" }}</dt>
+            <dd class="shrink-0 whitespace-nowrap text-right text-base font-extrabold text-emerald-800">{{ quote.total_to_pay|brl }}</dd>
+        </div>
+    </dl>
+
+    <!-- Detalhamento por Nota Promissória -->
+    <div>
+        <div class="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-slate-600">
+            <span>Parcelas incluídas na liquidação</span>
+            <span>{{ quote.open_installments_count }} título{{ quote.open_installments_count|pluralize }}</span>
+        </div>
+        <div class="max-h-72 overflow-y-auto divide-y divide-slate-100 rounded-xl border border-slate-200/80 text-xs">
+            {% for item in quote.items %}
+            <div class="px-3 py-2.5 space-y-1">
+                <div class="flex items-center justify-between gap-2">
+                    <div class="min-w-0">
+                        <span class="font-bold text-slate-900">{{ item.payment.display_code }}</span>
+                        <span class="text-slate-600"> • venc. {{ item.payment.due_date|date:"d/m/Y" }}</span>
+                    </div>
+                    <span class="shrink-0 font-extrabold text-emerald-800">{{ item.net_to_pay|brl }}</span>
+                </div>
+                <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
+                    <span>Aberto: {{ item.remaining_before|brl }}</span>
+                    {% if item.early_discount > 0 %}
+                    <span class="font-semibold text-emerald-700">
+                        − {{ item.early_discount|brl }} ({{ item.days_early }}d antes)
+                    </span>
+                    {% elif item.overdue_fee > 0 %}
+                    <span class="font-semibold text-amber-800">
+                        + {{ item.overdue_fee|brl }} multa/mora
+                    </span>
+                    {% else %}
+                    <span>Sem abatimento adicional</span>
+                    {% endif %}
+                </div>
+            </div>
+            {% endfor %}
+        </div>
+    </div>
+
+    <div class="rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-3 text-[11px] leading-relaxed text-emerald-950 space-y-1">
+        <p class="font-bold">Ao confirmar a quitação antecipada:</p>
+        <ul class="list-disc pl-4 space-y-0.5">
+            <li>Todas as <strong>{{ quote.open_installments_count }}</strong> nota(s) em aberto serão liquidadas em uma única transação.</li>
+            <li>O borderô <strong>{{ loan.display_code }}</strong> passará imediatamente para <strong>Quitado</strong>.</li>
+            <li>O histórico de recebimentos e o Rating de Confiança do cliente serão atualizados automaticamente.</li>
+        </ul>
+    </div>
+    {% endif %}
+</div>

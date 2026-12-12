@@ -3288,3 +3288,606 @@ class BorderoRenegotiationTests(TestCase):
         self.assertEqual(post_err.status_code, 200)
         self.assertIsNotNone(post_err.context['error_message'])
         self.assertIsNone(post_err.context['simulation'])
+
+
+class FinancialEngineEarlyPayoffAndCreditLimitTests(TestCase):
+    """Testes de Price/SAC/Compostos, Quitação Antecipada e Limite de Crédito (Issue #35)."""
+
+    def setUp(self):
+        self.company_a = Company.objects.create(name='Carteira Financeira A')
+        self.company_b = Company.objects.create(name='Carteira Financeira B')
+        self.user_a = User.objects.create_user(username='fin_a', password='password123')
+        self.user_b = User.objects.create_user(username='fin_b', password='password123')
+        CompanyMembership.objects.create(user=self.user_a, company=self.company_a, role='owner')
+        CompanyMembership.objects.create(user=self.user_b, company=self.company_b, role='owner')
+        self.debtor_a = Debtor.objects.create(
+            company=self.company_a,
+            name='Marina Finanças',
+            trust_score=750,
+        )
+
+    def test_calculator_price_sac_compound_exact_sums_and_edge_cases(self):
+        from apps.loans.services.calculator import BorderoCalculatorService
+
+        start = date(2026, 1, 1)
+        first_due = date(2026, 2, 1)
+
+        # 1) Tabela Price: P=1000, 10% a.m., 3x
+        price = BorderoCalculatorService.calculate(
+            amount_borrowed=Decimal('1000.00'),
+            base_interest_rate=Decimal('10.00'),
+            num_installments=3,
+            loan_date=start,
+            first_payment_date=first_due,
+            interest_type=Loan.INTEREST_PRICE,
+            installment_frequency=Loan.FREQ_MONTHLY,
+        )
+        self.assertEqual(len(price.schedule), 3)
+        self.assertEqual(sum(i.principal_part for i in price.schedule), Decimal('1000.00'))
+        self.assertEqual(sum(i.interest_part for i in price.schedule), price.total_interest)
+        self.assertEqual(sum(i.amount for i in price.schedule), price.final_amount)
+        self.assertEqual(price.final_amount, Decimal('1000.00') + price.total_interest)
+        self.assertEqual(price.schedule[-1].remaining_balance, Decimal('0.00'))
+        # Amortização crescente e juros decrescentes
+        self.assertLess(price.schedule[0].principal_part, price.schedule[1].principal_part)
+        self.assertLess(price.schedule[1].principal_part, price.schedule[2].principal_part)
+        self.assertGreater(price.schedule[0].interest_part, price.schedule[1].interest_part)
+        self.assertEqual(price.schedule[0].amount, Decimal('402.11'))
+        self.assertEqual(price.total_interest, Decimal('206.35'))
+
+        # 2) Sistema SAC: P=1000, 10% a.m., 4x -> amortização constante de 250,00
+        sac = BorderoCalculatorService.calculate(
+            amount_borrowed=Decimal('1000.00'),
+            base_interest_rate=Decimal('10.00'),
+            num_installments=4,
+            loan_date=start,
+            first_payment_date=first_due,
+            interest_type=Loan.INTEREST_SAC,
+            installment_frequency=Loan.FREQ_MONTHLY,
+        )
+        self.assertEqual(
+            [i.amount for i in sac.schedule],
+            [Decimal('350.00'), Decimal('325.00'), Decimal('300.00'), Decimal('275.00')],
+        )
+        self.assertEqual(
+            [i.principal_part for i in sac.schedule],
+            [Decimal('250.00'), Decimal('250.00'), Decimal('250.00'), Decimal('250.00')],
+        )
+        self.assertEqual(sac.total_interest, Decimal('250.00'))
+        self.assertEqual(sac.final_amount, Decimal('1250.00'))
+        self.assertEqual(sac.schedule[-1].remaining_balance, Decimal('0.00'))
+
+        # 3) Juros Compostos Mensais: 90 dias exatos = 3 meses -> 1000 * 1.1^3 = 1331.00
+        comp = BorderoCalculatorService.calculate(
+            amount_borrowed=Decimal('1000.00'),
+            base_interest_rate=Decimal('10.00'),
+            num_installments=3,
+            loan_date=date(2026, 1, 1),
+            first_payment_date=date(2026, 2, 1),
+            interest_type=Loan.INTEREST_COMPOUND_MONTHLY,
+            installment_frequency=Loan.FREQ_MONTHLY,
+        )
+        # 2026-01-01 até 2026-04-01 = 90 dias exatos (31+28+31 = 90) -> 3,00 meses
+        self.assertEqual(comp.final_amount, Decimal('1331.00'))
+        self.assertEqual(comp.total_interest, Decimal('331.00'))
+        self.assertEqual(sum(i.amount for i in comp.schedule), Decimal('1331.00'))
+        self.assertEqual(sum(i.principal_part for i in comp.schedule), Decimal('1000.00'))
+        self.assertEqual(comp.schedule[-1].remaining_balance, Decimal('0.00'))
+
+        # 4) Taxa 0% em todas as 5 modalidades produz juros 0 e soma exata
+        for mode, _ in Loan.INTEREST_TYPE_CHOICES:
+            zero_res = BorderoCalculatorService.calculate(
+                amount_borrowed=Decimal('1000.00'),
+                base_interest_rate=Decimal('0.00'),
+                num_installments=3,
+                loan_date=start,
+                first_payment_date=first_due,
+                interest_type=mode,
+            )
+            self.assertEqual(zero_res.total_interest, Decimal('0.00'))
+            self.assertEqual(zero_res.final_amount, Decimal('1000.00'))
+            self.assertEqual(sum(i.amount for i in zero_res.schedule), Decimal('1000.00'))
+            self.assertEqual(zero_res.schedule[-1].remaining_balance, Decimal('0.00'))
+
+        # 5) Frequências semanal/quinzenal/única na Price e proteção contra overflow/tipo inválido
+        for freq in (Loan.FREQ_BIWEEKLY, Loan.FREQ_WEEKLY, Loan.FREQ_SINGLE):
+            freq_res = BorderoCalculatorService.calculate(
+                amount_borrowed=Decimal('600.00'),
+                base_interest_rate=Decimal('6.00'),
+                num_installments=4,
+                loan_date=start,
+                first_payment_date=start + timedelta(days=15),
+                interest_type=Loan.INTEREST_PRICE,
+                installment_frequency=freq,
+            )
+            self.assertEqual(sum(i.principal_part for i in freq_res.schedule), Decimal('600.00'))
+            self.assertEqual(freq_res.schedule[-1].remaining_balance, Decimal('0.00'))
+
+        with self.assertRaises(ValueError):
+            BorderoCalculatorService.calculate(
+                amount_borrowed=Decimal('100000.00'),
+                base_interest_rate=Decimal('99.00'),
+                num_installments=120,
+                loan_date=start,
+                first_payment_date=first_due,
+                interest_type=Loan.INTEREST_COMPOUND_MONTHLY,
+            )
+        # SAC single prazo longo (10 anos a 99,99% a.m.) lança ValueError (não InvalidOperation)
+        with self.assertRaises(ValueError):
+            BorderoCalculatorService.calculate(
+                amount_borrowed=Decimal('1000.00'),
+                base_interest_rate=Decimal('99.99'),
+                num_installments=1,
+                loan_date=date(2026, 1, 1),
+                first_payment_date=date(2036, 1, 1),
+                interest_type=Loan.INTEREST_SAC,
+                installment_frequency=Loan.FREQ_SINGLE,
+            )
+        # Invariante de centavos em _build_equal_schedule com juro minúsculo (100,00 @ 0,01% em 3x)
+        tiny = BorderoCalculatorService.calculate(
+            amount_borrowed=Decimal('100.00'),
+            base_interest_rate=Decimal('0.01'),
+            num_installments=3,
+            loan_date=start,
+            first_payment_date=first_due,
+            interest_type=Loan.INTEREST_FIXED_PERCENT,
+        )
+        self.assertEqual(tiny.total_interest, Decimal('0.01'))
+        self.assertEqual(tiny.final_amount, Decimal('100.01'))
+        for item in tiny.schedule:
+            self.assertEqual(item.principal_part + item.interest_part, item.amount)
+        self.assertEqual(sum(i.principal_part for i in tiny.schedule), Decimal('100.00'))
+        self.assertEqual(sum(i.interest_part for i in tiny.schedule), Decimal('0.01'))
+        self.assertEqual(tiny.schedule[-1].remaining_balance, Decimal('0.00'))
+        with self.assertRaises(ValueError):
+            BorderoCalculatorService.calculate(
+                amount_borrowed=Decimal('1000.00'),
+                base_interest_rate=Decimal('5.00'),
+                num_installments=3,
+                loan_date=start,
+                first_payment_date=first_due,
+                interest_type='unknown_mode',
+            )
+
+        # 6) Emissão persiste amortização nas promissórias
+        emitted = emit_bordero_directly(
+            company=self.company_a,
+            debtor=self.debtor_a,
+            user=self.user_a,
+            amount_borrowed=Decimal('1000.00'),
+            interest_rate=Decimal('10.00'),
+            interest_type=Loan.INTEREST_PRICE,
+            num_installments=3,
+            loan_date=start,
+            first_payment_date=first_due,
+        )
+        saved_nps = list(emitted.payments.order_by('installment_number'))
+        self.assertEqual(sum(p.principal_part for p in saved_nps), Decimal('1000.00'))
+        self.assertEqual(sum(p.interest_part for p in saved_nps), emitted.total_interest)
+        self.assertEqual(saved_nps[-1].remaining_balance, Decimal('0.00'))
+
+    def test_early_payoff_discount_atomic_settlement_and_htmx_simulator(self):
+        from apps.customers.models import TrustScoreEvent
+        from apps.loans.models import PaymentTransaction
+        from apps.loans.services.payments import calculate_early_payoff_quote
+
+        today = date.today()
+        loan_date = today - timedelta(days=30)
+        loan = emit_bordero_directly(
+            company=self.company_a,
+            debtor=self.debtor_a,
+            user=self.user_a,
+            amount_borrowed=Decimal('1000.00'),
+            interest_rate=Decimal('10.00'),
+            interest_type=Loan.INTEREST_PRICE,
+            num_installments=3,
+            loan_date=loan_date,
+            first_payment_date=today,
+        )
+        nps = list(loan.payments.order_by('installment_number'))
+        # Quita a 1ª parcela exatamente no vencimento (today)
+        PromissoryPaymentService.settle(
+            payment=nps[0],
+            received_amount=nps[0].amount,
+            paid_date=today,
+            payment_method=LoanPayment.METHOD_PIX,
+            user=self.user_a,
+        )
+
+        # Quitação antecipada na data do 1º vencimento abate 100% dos juros futuros (#2 e #3)
+        quote_today = calculate_early_payoff_quote(loan, payoff_date=today)
+        self.assertEqual(quote_today.open_installments_count, 2)
+        self.assertEqual(quote_today.future_installments_count, 2)
+        self.assertEqual(
+            quote_today.total_early_discount,
+            nps[1].interest_part + nps[2].interest_part,
+        )
+        # Saldo a pagar == saldo devedor exato após parcela 1 (697,89)
+        self.assertEqual(quote_today.total_to_pay, nps[0].remaining_balance)
+
+        # Quitação no meio do 2º período abate juros pró-rata da #2 e 100% da #3
+        mid_date = today + timedelta(days=15)
+        quote_mid = calculate_early_payoff_quote(loan, payoff_date=mid_date)
+        self.assertGreater(quote_mid.total_to_pay, quote_today.total_to_pay)
+        self.assertLess(quote_mid.total_to_pay, quote_mid.gross_open_balance)
+        self.assertEqual(quote_mid.items[1].early_discount, nps[2].interest_part)
+
+        # Simulador HTMX + liquidação atômica via HTTP POST
+        self.client.login(username='fin_a', password='password123')
+        sim_url = reverse('bordero-early-payoff-simulate', args=(loan.pk,))
+        self.assertEqual(self.client.get(sim_url).status_code, 405)
+        sim_resp = self.client.post(
+            sim_url,
+            data={'payoff_date': today.isoformat(), 'include_overdue_fees': 'on'},
+        )
+        self.assertEqual(sim_resp.status_code, 200)
+        self.assertEqual(sim_resp.context['quote'].total_to_pay, nps[0].remaining_balance)
+
+        payoff_url = reverse('bordero-early-payoff', args=(loan.pk,))
+        self.assertEqual(self.client.get(payoff_url).status_code, 200)
+        post_resp = self.client.post(
+            payoff_url,
+            data={
+                'payoff_date': today.isoformat(),
+                'payment_method': LoanPayment.METHOD_PIX,
+                'include_overdue_fees': 'on',
+                'notes': 'Quitação antecipada integral',
+            },
+        )
+        self.assertRedirects(post_resp, reverse('loan-detail', args=(loan.pk,)))
+
+        loan.refresh_from_db()
+        self.assertEqual(loan.status, Loan.STATUS_PAID)
+        self.assertEqual(loan.remaining_amount, Decimal('0.00'))
+        self.assertEqual(loan.payments.filter(status=LoanPayment.STATUS_PAID).count(), 3)
+        # LoanDetailView deve exibir Saldo a receber = R$ 0,00 após quitação antecipada com desconto
+        detail_paid = self.client.get(reverse('loan-detail', args=(loan.pk,)))
+        self.assertEqual(detail_paid.status_code, 200)
+        self.assertEqual(detail_paid.context['remaining_amount'], Decimal('0.00'))
+        # 1 tx da parcela #1 + 2 txs da quitação antecipada (#2 e #3)
+        self.assertEqual(
+            PaymentTransaction.objects.filter(
+                payment__loan=loan, reversed_at__isnull=True
+            ).count(),
+            3,
+        )
+        # Bônus de borderô quitado sem atrasos concedido automaticamente
+        self.assertTrue(
+            TrustScoreEvent.objects.filter(
+                debtor=self.debtor_a,
+                loan=loan,
+                event_type=TrustScoreEvent.EVENT_BORDERO_CLEAN,
+            ).exists()
+        )
+
+        # Quitação repetida bloqueada e isolamento cross-tenant (404)
+        with self.assertRaises(ValidationError):
+            PromissoryPaymentService.early_payoff(loan=loan, payoff_date=today, user=self.user_a)
+
+        self.client.login(username='fin_b', password='password123')
+        self.assertEqual(self.client.get(payoff_url).status_code, 404)
+        self.assertEqual(self.client.post(sim_url).status_code, 404)
+
+    def test_early_payoff_overdue_fees_and_legacy_fallback(self):
+        from apps.loans.services.payments import calculate_early_payoff_quote
+
+        today = date.today()
+        loan = emit_bordero_directly(
+            company=self.company_a,
+            debtor=self.debtor_a,
+            user=self.user_a,
+            amount_borrowed=Decimal('1000.00'),
+            interest_rate=Decimal('10.00'),
+            interest_type=Loan.INTEREST_FIXED_PERCENT,
+            num_installments=2,
+            loan_date=today - timedelta(days=40),
+            first_payment_date=today - timedelta(days=10),
+        )
+        # Simula borderô legado sem principal_part/interest_part gravados
+        loan.payments.update(principal_part=Decimal('0.00'), interest_part=Decimal('0.00'))
+
+        quote_with_fees = calculate_early_payoff_quote(
+            loan, payoff_date=today, include_overdue_fees=True
+        )
+        self.assertEqual(quote_with_fees.overdue_installments_count, 1)
+        self.assertEqual(quote_with_fees.future_installments_count, 1)
+        self.assertEqual(quote_with_fees.items[0].early_discount, Decimal('0.00'))
+        self.assertGreater(quote_with_fees.items[0].overdue_fee, Decimal('0.00'))
+        # Parcela futura legada recebe desconto proporcional mesmo sem principal_part gravado
+        self.assertGreater(quote_with_fees.items[1].early_discount, Decimal('0.00'))
+
+        quote_no_fees = calculate_early_payoff_quote(
+            loan, payoff_date=today, include_overdue_fees=False
+        )
+        self.assertEqual(quote_no_fees.total_overdue_fees, Decimal('0.00'))
+
+    def test_credit_limit_individual_tier_guard_override_and_views(self):
+        from apps.customers.models import BonusTierRule, CompanyBonusPolicy
+        from apps.customers.services.credit_limit import CreditLimitService
+        from apps.loans.services.operations import approve_proposal, create_proposal
+
+        today = date.today()
+        policy = CompanyBonusPolicy.get_or_create_for_company(self.company_a)
+        BonusTierRule.objects.filter(policy=policy, min_score=700).update(
+            suggested_credit_limit=Decimal('1500.00')
+        )
+        BonusTierRule.objects.filter(policy=policy, min_score=850).update(
+            suggested_credit_limit=Decimal('5000.00')
+        )
+
+        # 1) Sem limite individual, herda limite sugerido da faixa (score 750 -> 1500,00)
+        tier_eval = CreditLimitService.evaluate(
+            self.company_a, self.debtor_a, proposed_amount=Decimal('1600.00')
+        )
+        self.assertEqual(tier_eval.limit_source, 'tier')
+        self.assertEqual(tier_eval.effective_limit, Decimal('1500.00'))
+        self.assertTrue(tier_eval.is_exceeded)
+        self.assertEqual(tier_eval.exceeded_amount, Decimal('100.00'))
+
+        # 2) Limite individual sobrescreve limite sugerido da faixa
+        self.debtor_a.credit_limit = Decimal('1000.00')
+        self.debtor_a.save(update_fields=['credit_limit'])
+
+        ind_eval = CreditLimitService.evaluate(
+            self.company_a, self.debtor_a, proposed_amount=Decimal('800.00')
+        )
+        self.assertEqual(ind_eval.limit_source, 'individual')
+        self.assertEqual(ind_eval.effective_limit, Decimal('1000.00'))
+        self.assertFalse(ind_eval.is_exceeded)
+
+        # Emissão dentro do limite (800 -> final 880 em aberto)
+        loan_1 = emit_bordero_directly(
+            company=self.company_a,
+            debtor=self.debtor_a,
+            user=self.user_a,
+            amount_borrowed=Decimal('800.00'),
+            interest_rate=Decimal('10.00'),
+            interest_type=Loan.INTEREST_FIXED_PERCENT,
+            num_installments=2,
+            loan_date=today,
+            first_payment_date=today + timedelta(days=30),
+        )
+        self.assertEqual(loan_1.final_amount, Decimal('880.00'))
+
+        # Novo pedido que estoura o teto (880 + 200 = 1080 > 1000) é bloqueado
+        with self.assertRaises(ValidationError):
+            create_proposal(
+                company=self.company_a,
+                debtor=self.debtor_a,
+                amount_borrowed=Decimal('200.00'),
+                interest_rate=Decimal('10.00'),
+                num_installments=2,
+                loan_date=today,
+                first_payment_date=today + timedelta(days=30),
+            )
+        # Com autorização expressa, pedido é criado
+        proposal = create_proposal(
+            company=self.company_a,
+            debtor=self.debtor_a,
+            amount_borrowed=Decimal('200.00'),
+            interest_rate=Decimal('10.00'),
+            num_installments=2,
+            loan_date=today,
+            first_payment_date=today + timedelta(days=30),
+            allow_credit_limit_override=True,
+        )
+        # Aprovação do pedido também bloqueia sem override e libera com override
+        with self.assertRaises(ValidationError):
+            approve_proposal(proposal, user=self.user_a, allow_credit_limit_override=False)
+        approved = approve_proposal(proposal, user=self.user_a, allow_credit_limit_override=True)
+        self.assertEqual(approved.status, Loan.STATUS_ACTIVE)
+
+        # 3) Views: ficha do cliente, simulador HTMX e edição de limite BR
+        self.client.login(username='fin_a', password='password123')
+        detail_resp = self.client.get(
+            reverse('customers:client_detail', args=(self.debtor_a.pk,))
+        )
+        self.assertEqual(detail_resp.status_code, 200)
+        self.assertTrue(detail_resp.context['credit_eval'].is_exceeded)
+        self.assertContains(detail_resp, 'Limite de Crédito')
+        self.assertContains(detail_resp, 'Limite excedido')
+
+        sim_resp = self.client.post(
+            reverse('loan-simulate'),
+            data={
+                'debtor': str(self.debtor_a.pk),
+                'amount_borrowed': '500,00',
+                'interest_rate': '5.00',
+                'interest_type': Loan.INTEREST_PRICE,
+                'installment_frequency': Loan.FREQ_MONTHLY,
+                'num_installments': '3',
+                'loan_date': today.isoformat(),
+                'first_payment_date': (today + timedelta(days=30)).isoformat(),
+            },
+        )
+        self.assertEqual(sim_resp.status_code, 200)
+        self.assertTrue(sim_resp.context['credit_eval'].is_exceeded)
+        self.assertContains(sim_resp, 'Limite de crédito excedido')
+        self.assertContains(sim_resp, 'Amort.:')
+
+        # Edição do limite de crédito via formulário BR
+        upd_resp = self.client.post(
+            reverse('customers:client_update', args=(self.debtor_a.pk,)),
+            data={
+                'name': self.debtor_a.name,
+                'document': '',
+                'whatsapp': '',
+                'email': '',
+                'address': '',
+                'credit_limit': '2.500,00',
+                'notes': '',
+            },
+        )
+        self.assertRedirects(
+            upd_resp, reverse('customers:client_detail', args=(self.debtor_a.pk,))
+        )
+        self.debtor_a.refresh_from_db()
+        self.assertEqual(self.debtor_a.credit_limit, Decimal('2500.00'))
+
+    def test_early_payoff_zero_net_last_installment_loan_update_limit_and_proposal_review_guard(
+        self,
+    ):
+        from apps.customers.models import TrustScoreEvent
+        from apps.loans.models import PaymentTransaction
+        from apps.loans.services.operations import create_proposal
+
+        today = date.today()
+        # 1) Quitação antecipada com parcela parcialmente paga atingindo net_to_pay == 0,00
+        loan = emit_bordero_directly(
+            company=self.company_a,
+            debtor=self.debtor_a,
+            user=self.user_a,
+            amount_borrowed=Decimal('1000.00'),
+            interest_rate=Decimal('10.00'),
+            interest_type=Loan.INTEREST_PRICE,
+            num_installments=2,
+            loan_date=today - timedelta(days=30),
+            first_payment_date=today,
+        )
+        np1, np2 = list(loan.payments.order_by('installment_number'))
+        # Pagamento parcial na #2 cobrindo exatamente o principal_part antes da quitação antecipada
+        partial_res = PromissoryPaymentService.settle(
+            payment=np2,
+            received_amount=np2.principal_part,
+            paid_date=today,
+            payment_method=LoanPayment.METHOD_PIX,
+            user=self.user_a,
+        )
+        self.assertEqual(np2.status, LoanPayment.STATUS_PARTIALLY_PAID)
+
+        ep_res = PromissoryPaymentService.early_payoff(
+            loan=loan,
+            payoff_date=today,
+            payment_method=LoanPayment.METHOD_PIX,
+            user=self.user_a,
+        )
+        loan.refresh_from_db()
+        np2.refresh_from_db()
+        self.assertEqual(loan.status, Loan.STATUS_PAID)
+        self.assertEqual(loan.remaining_amount, Decimal('0.00'))
+        self.assertEqual(np2.status, LoanPayment.STATUS_PAID)
+        # Transação de desconto (amount=0,00) registrada no ledger + bônus borderô limpo
+        zero_tx = PaymentTransaction.objects.get(
+            payment=np2, amount=Decimal('0.00'), reversed_at__isnull=True
+        )
+        self.assertEqual(zero_tx.discount_part, np2.interest_part)
+        self.assertIn(zero_tx, ep_res.transactions)
+        self.assertTrue(
+            TrustScoreEvent.objects.filter(
+                debtor=self.debtor_a,
+                payment=np2,
+                event_type=TrustScoreEvent.EVENT_EARLY_PAYMENT,
+            ).exists()
+        )
+        self.assertTrue(
+            TrustScoreEvent.objects.filter(
+                debtor=self.debtor_a,
+                loan=loan,
+                event_type=TrustScoreEvent.EVENT_BORDERO_CLEAN,
+            ).exists()
+        )
+        # Estornar o lançamento parcial original preserva o discount_part do lançamento zero_tx
+        PromissoryPaymentService.reverse_transaction(
+            tx=partial_res.transaction, user=self.user_a
+        )
+        np2.refresh_from_db()
+        self.assertEqual(np2.discount_amount, zero_tx.discount_part)
+
+        # 2) LoanUpdateView valida limite excluindo a exposição do próprio borderô (exclude_loan_id)
+        self.debtor_a.credit_limit = Decimal('1000.00')
+        self.debtor_a.save(update_fields=['credit_limit'])
+        # Quita np2 para zerar exposição anterior antes de testar edição isolada
+        PromissoryPaymentService.settle(
+            payment=np2,
+            received_amount=np2.remaining_amount,
+            paid_date=today,
+            user=self.user_a,
+        )
+        editable = emit_bordero_directly(
+            company=self.company_a,
+            debtor=self.debtor_a,
+            user=self.user_a,
+            amount_borrowed=Decimal('800.00'),
+            interest_rate=Decimal('5.00'),
+            interest_type=Loan.INTEREST_FIXED_PERCENT,
+            num_installments=2,
+            loan_date=today,
+            first_payment_date=today + timedelta(days=30),
+        )
+        self.client.login(username='fin_a', password='password123')
+        # Aumentar de 800 para 950 (dentro do limite de 1000) funciona com exclude_loan_id
+        ok_upd = self.client.post(
+            reverse('loan-update', args=(editable.pk,)),
+            data={
+                'debtor': self.debtor_a.pk,
+                'amount_borrowed': '950,00',
+                'loan_date': today.isoformat(),
+                'first_payment_date': (today + timedelta(days=30)).isoformat(),
+                'interest_type': Loan.INTEREST_FIXED_PERCENT,
+                'interest_rate': '5.00',
+                'installment_frequency': Loan.FREQ_MONTHLY,
+                'num_installments': 2,
+                'late_fee_percent': '2.00',
+                'daily_interest_percent': '0.033',
+                'purpose': '',
+                'notes': '',
+            },
+        )
+        self.assertRedirects(ok_upd, reverse('loan-detail', args=(editable.pk,)))
+        editable.refresh_from_db()
+        self.assertEqual(editable.amount_borrowed, Decimal('950.00'))
+
+        # Aumentar para 1200 (acima do limite de 1000) sem override é bloqueado com erro no form
+        blocked_upd = self.client.post(
+            reverse('loan-update', args=(editable.pk,)),
+            data={
+                'debtor': self.debtor_a.pk,
+                'amount_borrowed': '1.200,00',
+                'loan_date': today.isoformat(),
+                'first_payment_date': (today + timedelta(days=30)).isoformat(),
+                'interest_type': Loan.INTEREST_FIXED_PERCENT,
+                'interest_rate': '5.00',
+                'installment_frequency': Loan.FREQ_MONTHLY,
+                'num_installments': 2,
+                'late_fee_percent': '2.00',
+                'daily_interest_percent': '0.033',
+                'purpose': '',
+                'notes': '',
+            },
+        )
+        self.assertEqual(blocked_upd.status_code, 200)
+        self.assertContains(blocked_upd, 'Limite de crédito excedido')
+
+        # 3) proposal_review POST com overflow em compound_monthly retorna 200 (não 500)
+        prop = create_proposal(
+            company=self.company_a,
+            debtor=self.debtor_a,
+            amount_borrowed=Decimal('500.00'),
+            interest_rate=Decimal('5.00'),
+            num_installments=2,
+            loan_date=today,
+            first_payment_date=today + timedelta(days=30),
+            allow_credit_limit_override=True,
+        )
+        overflow_resp = self.client.post(
+            reverse('proposal-review', args=(prop.pk,)),
+            data={
+                'action': 'approve',
+                'debtor': self.debtor_a.pk,
+                'amount_borrowed': '500.000,00',
+                'loan_date': today.isoformat(),
+                'first_payment_date': (today + timedelta(days=30)).isoformat(),
+                'interest_type': Loan.INTEREST_COMPOUND_MONTHLY,
+                'interest_rate': '99.00',
+                'installment_frequency': Loan.FREQ_MONTHLY,
+                'num_installments': 120,
+                'late_fee_percent': '2.00',
+                'daily_interest_percent': '0.033',
+                'purpose': '',
+                'notes': '',
+                'override_credit_limit': 'on',
+            },
+        )
+        self.assertEqual(overflow_resp.status_code, 200)
+        self.assertIsNone(overflow_resp.context['simulation'])
+        self.assertIsNotNone(overflow_resp.context['simulation_error'])

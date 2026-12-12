@@ -45,6 +45,150 @@ class SettlementResult:
         return sum(event.points_delta for event in self.trust_events)
 
 
+@dataclass(frozen=True)
+class EarlyPayoffItem:
+    payment: LoanPayment
+    remaining_before: Decimal
+    installment_interest: Decimal
+    days_early: int
+    early_discount: Decimal
+    overdue_fee: Decimal
+    net_to_pay: Decimal
+
+
+@dataclass(frozen=True)
+class EarlyPayoffQuote:
+    payoff_date: date
+    include_overdue_fees: bool
+    items: tuple[EarlyPayoffItem, ...]
+    open_installments_count: int
+    future_installments_count: int
+    overdue_installments_count: int
+    gross_open_balance: Decimal
+    total_early_discount: Decimal
+    total_overdue_fees: Decimal
+    total_to_pay: Decimal
+
+
+@dataclass(frozen=True)
+class EarlyPayoffResult:
+    loan: Loan
+    quote: EarlyPayoffQuote
+    transactions: tuple[PaymentTransaction, ...]
+    settled_count: int
+    total_paid: Decimal
+    total_discount: Decimal
+    total_trust_delta: int
+
+
+def calculate_early_payoff_quote(
+    loan: Loan,
+    *,
+    payoff_date: date | None = None,
+    include_overdue_fees: bool = True,
+    all_payments: list[LoanPayment] | None = None,
+) -> EarlyPayoffQuote:
+    """Calcula quitação antecipada com abatimento proporcional de juros futuros não incorridos."""
+    ref = payoff_date or timezone.localdate()
+    if all_payments is None:
+        payments = list(loan.payments.all().order_by('installment_number', 'pk'))
+        for p in payments:
+            p.loan = loan
+    else:
+        payments = sorted(all_payments, key=lambda p: (p.installment_number, p.pk))
+
+    # Mapeia o início do período de competência de cada parcela para cálculo pró-rata exato
+    period_starts: dict[int, date] = {}
+    prev_due = loan.loan_date
+    for p in payments:
+        period_starts[p.pk] = prev_due
+        prev_due = p.due_date
+
+    items: list[EarlyPayoffItem] = []
+    gross_open = Decimal('0.00')
+    total_discount = Decimal('0.00')
+    total_fees = Decimal('0.00')
+    total_to_pay = Decimal('0.00')
+    future_count = 0
+    overdue_count = 0
+
+    for p in payments:
+        if not p.is_open:
+            continue
+        rem = p.remaining_amount
+        if rem <= Decimal('0.00'):
+            continue
+
+        if p.principal_part > Decimal('0.00') or p.interest_part > Decimal('0.00'):
+            inst_interest = p.interest_part
+        elif loan.final_amount > Decimal('0.00') and loan.total_interest > Decimal('0.00'):
+            inst_interest = (p.amount * (loan.total_interest / loan.final_amount)).quantize(
+                TWO_PLACES, rounding=ROUND_HALF_UP
+            )
+        else:
+            inst_interest = Decimal('0.00')
+
+        days_early = max(0, (p.due_date - ref).days)
+        if p.due_date > ref:
+            future_count += 1
+            overdue_fee = Decimal('0.00')
+            p_start = period_starts.get(p.pk, loan.loan_date)
+            if ref <= p_start:
+                raw_discount = inst_interest
+            else:
+                total_period_days = max(1, (p.due_date - p_start).days)
+                unearned_ratio = Decimal(days_early) / Decimal(total_period_days)
+                raw_discount = (inst_interest * unearned_ratio).quantize(
+                    TWO_PLACES, rounding=ROUND_HALF_UP
+                )
+            available_interest = max(Decimal('0.00'), inst_interest - p.discount_amount)
+            early_discount = min(raw_discount, available_interest, rem).quantize(
+                TWO_PLACES, rounding=ROUND_HALF_UP
+            )
+        else:
+            if p.days_overdue(ref) > 0:
+                overdue_count += 1
+            early_discount = Decimal('0.00')
+            overdue_fee = (
+                p.pending_suggested_fee(reference_date=ref)
+                if include_overdue_fees
+                else Decimal('0.00')
+            )
+
+        net_to_pay = max(
+            Decimal('0.00'),
+            (rem + overdue_fee - early_discount).quantize(TWO_PLACES, rounding=ROUND_HALF_UP),
+        )
+        gross_open += rem
+        total_discount += early_discount
+        total_fees += overdue_fee
+        total_to_pay += net_to_pay
+        items.append(
+            EarlyPayoffItem(
+                payment=p,
+                remaining_before=rem,
+                installment_interest=inst_interest,
+                days_early=days_early,
+                early_discount=early_discount,
+                overdue_fee=overdue_fee,
+                net_to_pay=net_to_pay,
+            )
+        )
+
+    return EarlyPayoffQuote(
+        payoff_date=ref,
+        include_overdue_fees=include_overdue_fees,
+        items=tuple(items),
+        open_installments_count=len(items),
+        future_installments_count=future_count,
+        overdue_installments_count=overdue_count,
+        gross_open_balance=gross_open.quantize(TWO_PLACES, rounding=ROUND_HALF_UP),
+        total_early_discount=total_discount.quantize(TWO_PLACES, rounding=ROUND_HALF_UP),
+        total_overdue_fees=total_fees.quantize(TWO_PLACES, rounding=ROUND_HALF_UP),
+        total_to_pay=total_to_pay.quantize(TWO_PLACES, rounding=ROUND_HALF_UP),
+    )
+
+
 def sync_bordero_status(loan: Loan, reference_date: date | None = None) -> Loan:
     """Sincroniza o status do Borderô com o estado real das suas Notas Promissórias."""
     if loan.status in {
@@ -511,3 +655,162 @@ class PromissoryPaymentService:
 
         invalidate_company_caches(loan.company_id)
         return locked_payment
+
+    @classmethod
+    @transaction.atomic
+    def early_payoff(
+        cls,
+        *,
+        loan: Loan,
+        payoff_date: date | None = None,
+        payment_method: str = LoanPayment.METHOD_PIX,
+        include_overdue_fees: bool = True,
+        notes: str = '',
+        user=None,
+    ) -> EarlyPayoffResult:
+        """Liquida atomicamente todas as promissórias em aberto com desconto de antecipação."""
+        from apps.customers.models import Debtor
+
+        # Ordem canônica de lock: Company -> Loan -> LoanPayment (PK asc) -> Debtor
+        Company.objects.select_for_update(no_key=True).filter(pk=loan.company_id).values_list(
+            'pk', flat=True
+        ).first()
+        locked_loan = (
+            Loan.objects.select_for_update(no_key=True, of=('self',))
+            .select_related('company', 'debtor')
+            .get(pk=loan.pk)
+        )
+        if not locked_loan.can_early_payoff:
+            raise ValidationError(
+                'Apenas borderôs em aberto ou em atraso podem receber quitação antecipada.'
+            )
+
+        all_payments_locked = list(
+            locked_loan.payments.select_for_update(no_key=True).order_by('pk')
+        )
+        for p in all_payments_locked:
+            p.loan = locked_loan
+        Debtor.objects.select_for_update(no_key=True).filter(pk=locked_loan.debtor_id).values_list(
+            'pk', flat=True
+        ).first()
+
+        ref = payoff_date or timezone.localdate()
+        quote = calculate_early_payoff_quote(
+            locked_loan,
+            payoff_date=ref,
+            include_overdue_fees=include_overdue_fees,
+            all_payments=all_payments_locked,
+        )
+        if quote.open_installments_count <= 0:
+            raise ValidationError('Este borderô não possui notas promissórias em aberto.')
+
+        valid_methods = {code for code, _ in LoanPayment.PAYMENT_METHOD_CHOICES}
+        method = payment_method or LoanPayment.METHOD_PIX
+        if method not in valid_methods:
+            raise ValidationError('Forma de pagamento inválida.')
+
+        clean_notes = (notes or '').strip()
+        base_note = (
+            f'Quitação antecipada do borderô {locked_loan.display_code}. '
+            f'{clean_notes}'.strip()
+        )
+
+        created_txs: list[PaymentTransaction] = []
+        total_paid = Decimal('0.00')
+        total_trust_delta = 0
+
+        for item in quote.items:
+            payment_obj = item.payment
+            target_fee = (payment_obj.late_fee_amount + item.overdue_fee).quantize(
+                TWO_PLACES, rounding=ROUND_HALF_UP
+            )
+            target_discount = (payment_obj.discount_amount + item.early_discount).quantize(
+                TWO_PLACES, rounding=ROUND_HALF_UP
+            )
+            if item.net_to_pay > Decimal('0.00'):
+                res = cls.settle(
+                    payment=payment_obj,
+                    received_amount=item.net_to_pay,
+                    paid_date=ref,
+                    late_fee_amount=target_fee,
+                    discount_amount=target_discount,
+                    payment_method=method,
+                    notes=base_note,
+                    user=user,
+                )
+                if res.transaction is not None:
+                    created_txs.append(res.transaction)
+                total_paid += res.amount_received_now
+                total_trust_delta += res.total_trust_delta
+            else:
+                # Parcela já quitada no principal (desconto de antecipação cobre o saldo de juros):
+                # registra no ledger com amount=0,00 para preservar auditoria, estorno e TrustScore
+                previous_paid = payment_obj.paid_amount or Decimal('0.00')
+                if (
+                    previous_paid > Decimal('0.00')
+                    and not payment_obj.transactions.filter(reversed_at__isnull=True).exists()
+                ):
+                    legacy_date = payment_obj.paid_date or payment_obj.due_date
+                    PaymentTransaction.objects.create(
+                        payment=payment_obj,
+                        company=locked_loan.company,
+                        amount=previous_paid,
+                        late_fee_part=payment_obj.late_fee_amount or Decimal('0.00'),
+                        discount_part=payment_obj.discount_amount or Decimal('0.00'),
+                        paid_at=legacy_date,
+                        payment_method=payment_obj.payment_method or LoanPayment.METHOD_PIX,
+                        receipt_code=generate_receipt_code(
+                            locked_loan.company, reference_date=legacy_date
+                        ),
+                        notes=payment_obj.notes or '',
+                    )
+
+                zero_tx = PaymentTransaction.objects.create(
+                    payment=payment_obj,
+                    company=locked_loan.company,
+                    amount=Decimal('0.00'),
+                    late_fee_part=item.overdue_fee,
+                    discount_part=item.early_discount,
+                    paid_at=ref,
+                    payment_method=method,
+                    receipt_code=generate_receipt_code(locked_loan.company, reference_date=ref),
+                    notes=base_note,
+                    recorded_by=user,
+                )
+                created_txs.append(zero_tx)
+
+                payment_obj.notes = (
+                    f'{payment_obj.notes}\n{base_note}'.strip()
+                    if payment_obj.notes
+                    else base_note
+                )
+                cls._recalculate_payment_from_ledger(payment_obj, reference_date=ref)
+                synced_loan = sync_bordero_status(locked_loan, reference_date=ref)
+                days_late = max(0, (ref - payment_obj.due_date).days)
+                zero_result = SettlementResult(
+                    payment=payment_obj,
+                    loan=synced_loan,
+                    was_fully_paid=payment_obj.status == LoanPayment.STATUS_PAID,
+                    loan_fully_paid=synced_loan.status == Loan.STATUS_PAID,
+                    amount_received_now=Decimal('0.00'),
+                    days_overdue_at_payment=days_late,
+                    transaction=zero_tx,
+                )
+                trust_events = TrustScoreService.on_promissory_settled(zero_result, user=user)
+                total_trust_delta += sum(ev.points_delta for ev in trust_events)
+
+        locked_loan.refresh_from_db()
+        locked_loan = sync_bordero_status(locked_loan, reference_date=ref)
+        loan.status = locked_loan.status
+        loan.updated_at = locked_loan.updated_at
+        invalidate_company_caches(locked_loan.company_id)
+
+        return EarlyPayoffResult(
+            loan=locked_loan,
+            quote=quote,
+            transactions=tuple(created_txs),
+            settled_count=len(quote.items),
+            total_paid=total_paid.quantize(TWO_PLACES, rounding=ROUND_HALF_UP),
+            total_discount=quote.total_early_discount,
+            total_trust_delta=total_trust_delta,
+        )

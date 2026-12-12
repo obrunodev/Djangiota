@@ -46,10 +46,16 @@ class Loan(models.Model):
 
     INTEREST_SIMPLE_MONTHLY = 'simple_monthly'
     INTEREST_FIXED_PERCENT = 'fixed_percent'
+    INTEREST_PRICE = 'price'
+    INTEREST_SAC = 'sac'
+    INTEREST_COMPOUND_MONTHLY = 'compound_monthly'
 
     INTEREST_TYPE_CHOICES = [
         (INTEREST_SIMPLE_MONTHLY, 'Juros Simples Mensal (% a.m.)'),
         (INTEREST_FIXED_PERCENT, 'Percentual Fixo sobre o Capital (%)'),
+        (INTEREST_PRICE, 'Tabela Price (Parcelas fixas — amortização crescente)'),
+        (INTEREST_SAC, 'Sistema SAC (Amortização constante — parcelas decrescentes)'),
+        (INTEREST_COMPOUND_MONTHLY, 'Juros Compostos Mensal (% a.m.)'),
     ]
 
     FREQ_MONTHLY = 'monthly'
@@ -322,6 +328,10 @@ class Loan(models.Model):
         return self.status in {self.STATUS_ACTIVE, self.STATUS_OVERDUE}
 
     @property
+    def can_early_payoff(self) -> bool:
+        return self.status in {self.STATUS_ACTIVE, self.STATUS_OVERDUE}
+
+    @property
     def can_be_deleted(self) -> bool:
         return (
             self.status not in {self.STATUS_PAID, self.STATUS_RENEGOTIATED}
@@ -332,9 +342,22 @@ class Loan(models.Model):
 
     @property
     def remaining_amount(self) -> Decimal:
-        if self.status in {self.STATUS_CANCELLED, self.STATUS_REJECTED, self.STATUS_RENEGOTIATED}:
+        if self.status in {
+            self.STATUS_PAID,
+            self.STATUS_CANCELLED,
+            self.STATUS_REJECTED,
+            self.STATUS_RENEGOTIATED,
+        }:
             return Decimal('0.00')
-        return max(Decimal('0.00'), self.final_amount - self.get_paid_amount())
+        if self.status == self.STATUS_PENDING_APPROVAL:
+            return self.final_amount
+        total = (
+            self.payments.open_for_active_loans().aggregate(
+                total=Sum(LoanPaymentQuerySet.remaining_amount_expression())
+            )['total']
+            or Decimal('0.00')
+        )
+        return max(Decimal('0.00'), total).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
 
     @property
     def overdue_installments_count(self) -> int:
@@ -486,6 +509,27 @@ class LoanPayment(models.Model):
         max_digits=10,
         decimal_places=2,
         help_text='Valor nominal da nota promissória',
+    )
+    principal_part = models.DecimalField(
+        'Amortização do principal',
+        max_digits=10,
+        decimal_places=2,
+        default=Decimal('0.00'),
+        help_text='Parcela de amortização do capital principal nesta nota promissória',
+    )
+    interest_part = models.DecimalField(
+        'Parcela de juros',
+        max_digits=10,
+        decimal_places=2,
+        default=Decimal('0.00'),
+        help_text='Parcela de juros embutida nesta nota promissória',
+    )
+    remaining_balance = models.DecimalField(
+        'Saldo devedor após parcela',
+        max_digits=10,
+        decimal_places=2,
+        default=Decimal('0.00'),
+        help_text='Saldo principal remanescente após o pagamento desta parcela',
     )
     due_date = models.DateField(
         'Vencimento',

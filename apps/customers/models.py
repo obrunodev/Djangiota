@@ -93,6 +93,18 @@ class Debtor(models.Model):
         default=False,
         help_text='Impede a criação de novos pedidos e borderôs para este cliente.',
     )
+    credit_limit = models.DecimalField(
+        'Limite de crédito (R$)',
+        max_digits=10,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        validators=[MinValueValidator(Decimal('0.00'))],
+        help_text=(
+            'Teto de exposição em aberto para este cliente. '
+            'Deixe em branco para usar o limite sugerido da faixa ou sem limite.'
+        ),
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -383,6 +395,15 @@ class BonusTierRule(models.Model):
         decimal_places=2,
         validators=[MinValueValidator(Decimal('0.01'))],
         help_text='Pontos percentuais (p.p.) ou percentual relativo conforme o modo da política.',
+    )
+    suggested_credit_limit = models.DecimalField(
+        'Limite de crédito sugerido (R$)',
+        max_digits=10,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        validators=[MinValueValidator(Decimal('0.00'))],
+        help_text='Limite sugerido para clientes nesta faixa sem limite individual definido.',
     )
     is_active = models.BooleanField('Ativa', default=True)
 

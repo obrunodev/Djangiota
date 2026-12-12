@@ -32,14 +32,14 @@
             {% include 'components/form_field.html' with field=form.address %}
 
             <div class="grid gap-5 sm:grid-cols-2">
-                {% include 'components/form_field.html' with field=form.trust_score %}
-                <div class="flex items-end pb-1">
-                    <label class="flex items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-sm text-slate-700 cursor-pointer w-full">
-                        {{ form.is_blocked }}
-                        <span class="font-medium">{{ form.is_blocked.label }}</span>
-                    </label>
-                </div>
+                <div class="min-w-0">{% include 'components/form_field.html' with field=form.trust_score %}</div>
+                <div class="min-w-0">{% include 'components/form_field.html' with field=form.credit_limit %}</div>
             </div>
+
+            <label class="flex items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-sm text-slate-700 cursor-pointer w-full">
+                {{ form.is_blocked }}
+                <span class="font-medium">{{ form.is_blocked.label }}</span>
+            </label>
 
             {% include 'components/form_field.html' with field=form.notes %}
 

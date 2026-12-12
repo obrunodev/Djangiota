@@ -2,7 +2,7 @@
 <div class="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs space-y-4">
     <div class="flex items-center justify-between border-b border-slate-100 pb-3">
         <div>
-            <p class="text-[11px] font-semibold uppercase tracking-wider text-emerald-600">Simulador ao vivo</p>
+            <p class="text-[11px] font-semibold uppercase tracking-wider text-emerald-700">Simulador ao vivo</p>
             <h3 class="text-sm font-bold text-slate-900">Prévia do Borderô</h3>
         </div>
         <span role="status" class="htmx-indicator inline-flex items-center gap-1 rounded-full bg-abyss-900/90 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-300">
@@ -18,8 +18,45 @@
     {% endif %}
 
     {% if selected_debtor and selected_debtor.is_blocked %}
-    <div class="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-semibold text-rose-800">
+    <div role="alert" class="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-semibold text-rose-800">
         Atenção: o cliente {{ selected_debtor.name }} está bloqueado para novos créditos.
+    </div>
+    {% endif %}
+
+    {% if credit_eval and credit_eval.effective_limit is not None %}
+    <div
+        {% if credit_eval.is_exceeded %}role="alert"{% endif %}
+        class="rounded-xl border px-3.5 py-3 text-xs space-y-1.5 {% if credit_eval.is_exceeded %}border-rose-300 bg-rose-50 text-rose-900{% elif credit_eval.is_warning %}border-amber-300 bg-amber-50 text-amber-900{% else %}border-sky-200 bg-sky-50/70 text-slate-800{% endif %}"
+    >
+        <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="font-bold">
+                {% if credit_eval.is_exceeded %}<span aria-hidden="true">⚠</span> Limite de crédito excedido{% else %}Limite de crédito ({{ credit_eval.limit_source_label }}){% endif %}
+            </span>
+            <span class="font-extrabold">{{ credit_eval.projected_exposure|brl }} / {{ credit_eval.effective_limit|brl }}</span>
+        </div>
+        <div
+            class="h-2 w-full overflow-hidden rounded-full bg-white/80 ring-1 ring-slate-200/80"
+            role="progressbar"
+            aria-label="Utilização projetada do limite de crédito"
+            aria-valuenow="{% if credit_eval.projected_percent > 100 %}100{% else %}{{ credit_eval.projected_percent }}{% endif %}"
+            aria-valuemin="0"
+            aria-valuemax="100"
+            aria-valuetext="{{ credit_eval.projected_percent }}% do limite"
+        >
+            <div
+                class="h-full rounded-full {% if credit_eval.is_exceeded %}bg-rose-600{% elif credit_eval.is_warning %}bg-amber-700{% else %}bg-emerald-600{% endif %}"
+                style="width: {% if credit_eval.projected_percent > 100 %}100{% else %}{{ credit_eval.projected_percent }}{% endif %}%"
+            ></div>
+        </div>
+        {% if credit_eval.is_exceeded %}
+        <p class="font-medium">
+            Excedente de <strong>{{ credit_eval.exceeded_amount|brl }}</strong> (atual: {{ credit_eval.current_exposure|brl }} + operação: {{ credit_eval.proposed_amount|brl }}). Ajuste o valor ou marque a autorização excepcional.
+        </p>
+        {% else %}
+        <p class="text-[11px]">
+            Exposição atual: <strong>{{ credit_eval.current_exposure|brl }}</strong> • Disponível antes desta operação: <strong>{{ credit_eval.available_credit|brl }}</strong>
+        </p>
+        {% endif %}
     </div>
     {% endif %}
 
@@ -42,42 +79,50 @@
     </div>
     {% elif simulation %}
     <dl class="grid grid-cols-2 gap-3 rounded-xl bg-slate-50 p-3.5 text-xs">
-        <div>
-            <dt class="text-slate-500">Capital principal</dt>
+        <div class="min-w-0">
+            <dt class="text-slate-600">Capital principal</dt>
             <dd class="mt-0.5 text-sm font-bold text-slate-900">{{ simulation.principal|brl }}</dd>
         </div>
-        <div>
-            <dt class="text-slate-500">Taxa efetiva</dt>
-            <dd class="mt-0.5 text-sm font-bold text-amber-700">
+        <div class="min-w-0">
+            <dt class="text-slate-600">Taxa efetiva</dt>
+            <dd class="mt-0.5 text-sm font-bold text-amber-800">
                 {{ simulation.effective_interest_rate }}%
                 {% if simulation.bonus_discount_rate > 0 %}
                     <span class="text-[10px] font-semibold text-emerald-700">(-{{ simulation.bonus_discount_rate }}%)</span>
                 {% endif %}
             </dd>
         </div>
-        <div>
-            <dt class="text-slate-500">Total de juros</dt>
+        <div class="min-w-0">
+            <dt class="text-slate-600">Total de juros</dt>
             <dd class="mt-0.5 text-sm font-bold text-emerald-700">{{ simulation.total_interest|brl }}</dd>
         </div>
-        <div>
-            <dt class="text-slate-500">Total do Borderô</dt>
+        <div class="min-w-0">
+            <dt class="text-slate-600">Total do Borderô</dt>
             <dd class="mt-0.5 text-base font-extrabold text-slate-900">{{ simulation.final_amount|brl }}</dd>
         </div>
     </dl>
 
     <div>
-        <div class="flex items-center justify-between text-xs font-semibold text-slate-500 mb-2">
+        <div class="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-slate-600 mb-2">
             <span>Cronograma ({{ simulation.num_installments }} nota{{ simulation.num_installments|pluralize }})</span>
             <span>Venc. final: {{ simulation.due_date|date:"d/m/Y" }}</span>
         </div>
-        <div class="max-h-72 overflow-y-auto divide-y divide-slate-100 rounded-xl border border-slate-100 text-xs">
+        <div class="max-h-72 overflow-y-auto divide-y divide-slate-100 rounded-xl border border-slate-200/80 text-xs">
             {% for item in simulation.schedule %}
-            <div class="flex items-center justify-between px-3 py-2">
-                <div class="flex items-center gap-2">
-                    <span class="rounded bg-slate-100 px-1.5 py-0.5 font-bold text-slate-700">#{{ item.number|stringformat:"02d" }}</span>
-                    <span class="text-slate-600">{{ item.due_date|date:"d/m/Y" }}</span>
+            <div class="px-3 py-2 space-y-0.5">
+                <div class="flex items-center justify-between gap-2">
+                    <div class="flex items-center gap-2">
+                        <span class="rounded bg-slate-100 px-1.5 py-0.5 font-bold text-slate-700">#{{ item.number|stringformat:"02d" }}</span>
+                        <span class="text-slate-700">{{ item.due_date|date:"d/m/Y" }}</span>
+                    </div>
+                    <span class="font-bold text-slate-900">{{ item.amount|brl }}</span>
                 </div>
-                <span class="font-bold text-slate-900">{{ item.amount|brl }}</span>
+                {% if item.principal_part > 0 or item.interest_part > 0 %}
+                <div class="flex flex-wrap items-center justify-between gap-2 pl-7 text-[11px] text-slate-600">
+                    <span>Amort.: {{ item.principal_part|brl }} • Juros: {{ item.interest_part|brl }}</span>
+                    <span>Saldo: {{ item.remaining_balance|brl }}</span>
+                </div>
+                {% endif %}
             </div>
             {% endfor %}
         </div>

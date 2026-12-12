@@ -1,6 +1,9 @@
+from decimal import Decimal
+
 from django import forms
 from django.forms import inlineformset_factory
 
+from apps.loans.forms import BRLDecimalField
 from apps.users.forms import INPUT_CSS
 
 from .models import BonusTierRule, CompanyBonusPolicy, Debtor
@@ -12,6 +15,19 @@ CHECKBOX_CSS = (
 
 
 class DebtorForm(forms.ModelForm):
+    credit_limit = BRLDecimalField(
+        label='Limite de crédito (R$)',
+        max_digits=10,
+        decimal_places=2,
+        min_value=Decimal('0.00'),
+        required=False,
+        placeholder='Sem limite individual',
+        help_text=(
+            'Teto máximo de exposição em aberto. Em branco usa o limite sugerido da faixa '
+            'de score (se configurado) ou deixa sem limite.'
+        ),
+    )
+
     class Meta:
         model = Debtor
         fields = [
@@ -21,6 +37,7 @@ class DebtorForm(forms.ModelForm):
             'email',
             'address',
             'trust_score',
+            'credit_limit',
             'notes',
             'is_blocked',
         ]
@@ -31,6 +48,7 @@ class DebtorForm(forms.ModelForm):
             'email': 'E-mail',
             'address': 'Endereço completo',
             'trust_score': 'Score inicial de confiança (0 a 1000)',
+            'credit_limit': 'Limite de crédito (R$)',
             'notes': 'Observações internas',
             'is_blocked': 'Bloquear cliente para novos empréstimos',
         }
@@ -248,9 +266,21 @@ class CompanyBonusPolicyForm(forms.ModelForm):
 
 
 class BonusTierRuleForm(forms.ModelForm):
+    suggested_credit_limit = BRLDecimalField(
+        label='Limite sugerido (R$)',
+        max_digits=10,
+        decimal_places=2,
+        min_value=Decimal('0.00'),
+        required=False,
+        placeholder='Opcional',
+    )
+
     class Meta:
         model = BonusTierRule
-        fields = ['label', 'min_score', 'discount_value', 'is_active']
+        fields = ['label', 'min_score', 'discount_value', 'suggested_credit_limit', 'is_active']
+        help_texts = {
+            'discount_value': '',
+        }
         widgets = {
             'label': forms.TextInput(
                 attrs={'class': INPUT_CSS, 'placeholder': 'Ex.: Bom Pagador'}
@@ -267,7 +297,7 @@ class BonusTierRuleForm(forms.ModelForm):
     def has_changed(self):
         if not self.instance.pk:
             prefix = f'{self.prefix}-' if self.prefix else ''
-            main_fields = ('label', 'min_score', 'discount_value')
+            main_fields = ('label', 'min_score', 'discount_value', 'suggested_credit_limit')
             if all(not (self.data.get(f'{prefix}{f}') or '').strip() for f in main_fields):
                 return False
         return super().has_changed()

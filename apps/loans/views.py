@@ -20,6 +20,7 @@ from django.views.generic import DeleteView, DetailView, ListView, UpdateView
 
 from apps.customers.models import CompanyBonusPolicy, Debtor
 from apps.customers.services.bonus_policy import BonusPolicyService
+from apps.customers.services.credit_limit import CreditLimitService
 from apps.users.cache import invalidate_company_caches
 from apps.users.mixins import (
     CompanyScopedQuerysetMixin,
@@ -31,6 +32,7 @@ from apps.users.models import Company
 
 from .forms import (
     BorderoCancelForm,
+    BorderoEarlyPayoffForm,
     BorderoForm,
     BorderoRenegotiationForm,
     PromissoryBatchSettleForm,
@@ -54,6 +56,7 @@ from .services.operations import (
 from .services.payments import (
     DuplicateSettlementError,
     PromissoryPaymentService,
+    calculate_early_payoff_quote,
     ensure_overdue_synced,
 )
 from .services.pix import PixChargeService
@@ -143,10 +146,14 @@ def loan_simulate(request):
     simulation = None
     selected_debtor = None
     bonus_eval = None
+    credit_eval = None
 
     debtor_id = request.POST.get('debtor')
     if debtor_id and debtor_id.isdigit():
         selected_debtor = company.debtors.filter(pk=int(debtor_id)).first()
+
+    raw_exclude_loan = (request.POST.get('exclude_loan_id') or '').strip()
+    exclude_loan_id = int(raw_exclude_loan) if raw_exclude_loan.isdigit() else None
 
     skip_bonus = request.POST.get('skip_bonus') in ('on', 'true', '1', 'True')
 
@@ -167,11 +174,20 @@ def loan_simulate(request):
             skip_bonus=skip_bonus,
         )
 
+        proposed_dec = Decimal(raw_amount) if raw_amount else Decimal('0.00')
+        if selected_debtor is not None:
+            credit_eval = CreditLimitService.evaluate(
+                company,
+                selected_debtor,
+                proposed_amount=proposed_dec,
+                exclude_loan_id=exclude_loan_id,
+            )
+
         if not raw_amount or not raw_loan_date or not raw_first_date:
             error_message = 'Preencha valor principal e datas para visualizar a simulação.'
         else:
             simulation = BorderoCalculatorService.calculate(
-                amount_borrowed=Decimal(raw_amount),
+                amount_borrowed=proposed_dec,
                 base_interest_rate=base_rate_dec,
                 bonus_discount_rate=bonus_eval.discount_rate,
                 num_installments=int(raw_installments or 1),
@@ -191,6 +207,7 @@ def loan_simulate(request):
             'error_message': error_message,
             'selected_debtor': selected_debtor,
             'bonus_eval': bonus_eval,
+            'credit_eval': credit_eval,
         },
     )
 
@@ -301,6 +318,7 @@ def proposal_create(request):
                 daily_interest_percent=cd['daily_interest_percent'],
                 purpose=cd['purpose'],
                 notes=cd['notes'],
+                allow_credit_limit_override=cd.get('override_credit_limit', False),
             )
         except ValidationError as exc:
             form.add_error(None, exc.message if hasattr(exc, 'message') else str(exc))
@@ -389,6 +407,7 @@ def proposal_review(request, pk):
                         'purpose': cd['purpose'],
                         'notes': cd['notes'],
                     },
+                    allow_credit_limit_override=cd.get('override_credit_limit', False),
                 )
             except ValidationError as exc:
                 review_form.add_error(
@@ -427,15 +446,26 @@ def proposal_review(request, pk):
         reference_date=today,
         has_overdue=debtor_overdue_count > 0,
     )
-    simulation = BorderoCalculatorService.calculate(
-        amount_borrowed=proposal.amount_borrowed,
-        base_interest_rate=proposal.interest_rate,
-        bonus_discount_rate=bonus_eval.discount_rate,
-        num_installments=proposal.num_installments,
-        loan_date=proposal.loan_date,
-        first_payment_date=proposal.first_payment_date,
-        interest_type=proposal.interest_type,
-        installment_frequency=proposal.installment_frequency,
+    simulation = None
+    simulation_error = None
+    try:
+        simulation = BorderoCalculatorService.calculate(
+            amount_borrowed=proposal.amount_borrowed,
+            base_interest_rate=proposal.interest_rate,
+            bonus_discount_rate=bonus_eval.discount_rate,
+            num_installments=proposal.num_installments,
+            loan_date=proposal.loan_date,
+            first_payment_date=proposal.first_payment_date,
+            interest_type=proposal.interest_type,
+            installment_frequency=proposal.installment_frequency,
+        )
+    except (InvalidOperation, ValueError) as exc:
+        simulation_error = str(exc)
+
+    credit_eval = CreditLimitService.evaluate(
+        company,
+        proposal.debtor,
+        proposed_amount=proposal.amount_borrowed,
     )
 
     return render(
@@ -446,7 +476,9 @@ def proposal_review(request, pk):
             'review_form': review_form,
             'reject_form': reject_form,
             'simulation': simulation,
+            'simulation_error': simulation_error,
             'bonus_eval': bonus_eval,
+            'credit_eval': credit_eval,
             'debtor_overdue_count': debtor_overdue_count,
         },
     )
@@ -596,14 +628,21 @@ class LoanDetailView(CompanyScopedQuerysetMixin, DetailView):
             and not renegotiations
         )
         can_be_renegotiated = loan.can_be_renegotiated and pending_installments > 0
+        can_early_payoff = loan.can_early_payoff and pending_installments > 0
+        has_amortization_breakdown = any(p.principal_part > Decimal('0.00') for p in payments)
         if loan.status in {
+            Loan.STATUS_PAID,
             Loan.STATUS_CANCELLED,
             Loan.STATUS_REJECTED,
             Loan.STATUS_RENEGOTIATED,
         }:
             remaining_amount = Decimal('0.00')
+        elif loan.status == Loan.STATUS_PENDING_APPROVAL:
+            remaining_amount = loan.final_amount
         else:
-            remaining_amount = max(Decimal('0.00'), loan.final_amount - paid_amount)
+            remaining_amount = sum(
+                (p.remaining_amount for p in payments if p.is_open), Decimal('0.00')
+            ).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
 
         context['payments'] = payments
         context['renegotiations'] = renegotiations
@@ -614,6 +653,8 @@ class LoanDetailView(CompanyScopedQuerysetMixin, DetailView):
         context['cancelled_installments'] = cancelled_installments
         context['can_be_deleted'] = can_be_deleted
         context['can_be_renegotiated'] = can_be_renegotiated
+        context['can_early_payoff'] = can_early_payoff
+        context['has_amortization_breakdown'] = has_amortization_breakdown
         context['has_printable_promissories'] = any(
             p.status != LoanPayment.STATUS_CANCELLED for p in payments
         )
@@ -688,6 +729,7 @@ def loan_create(request):
                 daily_interest_percent=cd['daily_interest_percent'],
                 purpose=cd['purpose'],
                 notes=cd['notes'],
+                allow_credit_limit_override=cd.get('override_credit_limit', False),
             )
         except ValidationError as exc:
             form.add_error(None, exc.message if hasattr(exc, 'message') else str(exc))
@@ -779,16 +821,27 @@ class LoanUpdateView(CompanyScopedQuerysetMixin, UpdateView):
             )
             loan.bonus_discount_rate = bonus_eval.discount_rate
             loan.bonus_rule_label = bonus_eval.rule_label if bonus_eval.eligible else ''
+            allow_override = form.cleaned_data.get('override_credit_limit', False)
             if loan.status != Loan.STATUS_PENDING_APPROVAL:
                 try:
-                    regenerate_unpaid_promissories(loan)
-                except ValidationError as exc:
-                    messages.error(
-                        self.request,
-                        exc.message if hasattr(exc, 'message') else str(exc),
+                    regenerate_unpaid_promissories(
+                        loan,
+                        allow_credit_limit_override=allow_override,
                     )
-                    return redirect('loan-detail', pk=loan.pk)
+                except ValidationError as exc:
+                    form.add_error(None, exc.message if hasattr(exc, 'message') else str(exc))
+                    return self.form_invalid(form)
             else:
+                try:
+                    CreditLimitService.validate_credit_limit(
+                        self.get_current_company(),
+                        loan.debtor,
+                        loan.amount_borrowed,
+                        allow_override=allow_override,
+                    )
+                except ValidationError as exc:
+                    form.add_error(None, exc.message if hasattr(exc, 'message') else str(exc))
+                    return self.form_invalid(form)
                 loan.save()
                 invalidate_company_caches(loan.company_id)
             messages.success(
@@ -1164,6 +1217,148 @@ def bordero_renegotiate(request, pk):
             'original_loan': loan,
             'form': form,
             **preview_ctx,
+        },
+    )
+
+
+@company_required
+@require_POST
+def bordero_early_payoff_simulate(request, pk):
+    """Simulador ao vivo (HTMX) da quitação antecipada com desconto proporcional de juros."""
+    company = resolve_current_company(request)
+    loan = get_object_or_404(
+        Loan.objects.select_related('debtor'),
+        pk=pk,
+        company=company,
+    )
+    if not loan.can_early_payoff:
+        return render(
+            request,
+            'loans/partials/early_payoff_preview.html',
+            {
+                'loan': loan,
+                'quote': None,
+                'error_message': 'Este borderô não está mais elegível para quitação antecipada.',
+            },
+        )
+
+    today = timezone.localdate()
+    raw_date = (request.POST.get('payoff_date') or '').strip()
+    try:
+        payoff_date = date.fromisoformat(raw_date) if raw_date else today
+    except ValueError:
+        return render(
+            request,
+            'loans/partials/early_payoff_preview.html',
+            {
+                'loan': loan,
+                'quote': None,
+                'error_message': 'Informe uma data de quitação válida.',
+            },
+        )
+
+    include_fees = request.POST.get('include_overdue_fees') in ('on', 'true', '1', 'True')
+    quote = calculate_early_payoff_quote(
+        loan,
+        payoff_date=payoff_date,
+        include_overdue_fees=include_fees,
+    )
+    error_message = (
+        'Este borderô não possui notas promissórias em aberto.'
+        if quote.open_installments_count <= 0
+        else None
+    )
+    return render(
+        request,
+        'loans/partials/early_payoff_preview.html',
+        {
+            'loan': loan,
+            'quote': quote,
+            'error_message': error_message,
+        },
+    )
+
+
+@company_required
+def bordero_early_payoff(request, pk):
+    """Tela de simulação e liquidação antecipada integral de um Borderô."""
+    company = resolve_current_company(request)
+    loan = get_object_or_404(
+        Loan.objects.select_related('debtor'),
+        pk=pk,
+        company=company,
+    )
+    today = timezone.localdate()
+    initial_quote = calculate_early_payoff_quote(
+        loan,
+        payoff_date=today,
+        include_overdue_fees=True,
+    )
+    if not loan.can_early_payoff or initial_quote.open_installments_count <= 0:
+        messages.warning(
+            request,
+            f'O borderô {loan.display_code} não possui parcelas em aberto para quitação '
+            'antecipada.',
+        )
+        return redirect('loan-detail', pk=loan.pk)
+
+    initial = {
+        'payoff_date': today.isoformat(),
+        'payment_method': LoanPayment.METHOD_PIX,
+        'include_overdue_fees': True,
+    }
+    submitted_cd = None
+    form = BorderoEarlyPayoffForm(request.POST or None, initial=initial)
+    if request.method == 'POST' and form.is_valid():
+        submitted_cd = dict(form.cleaned_data)
+        try:
+            result = PromissoryPaymentService.early_payoff(
+                loan=loan,
+                payoff_date=submitted_cd['payoff_date'],
+                payment_method=submitted_cd['payment_method'],
+                include_overdue_fees=bool(submitted_cd.get('include_overdue_fees')),
+                notes=submitted_cd.get('notes', ''),
+                user=request.user,
+            )
+        except ValidationError as exc:
+            form.add_error(None, exc.message if hasattr(exc, 'message') else str(exc))
+        else:
+            if len(result.transactions) == 1:
+                request.session['last_receipt_tx_id'] = result.transactions[0].pk
+            discount_suffix = (
+                f' | Desconto antecipação: {format_brl(result.total_discount)}'
+                if result.total_discount > Decimal('0.00')
+                else ''
+            )
+            trust_suffix = ''
+            if result.total_trust_delta != 0:
+                sign = '+' if result.total_trust_delta > 0 else ''
+                trust_suffix = f' | Rating: {sign}{result.total_trust_delta} pts'
+            messages.success(
+                request,
+                f'Quitação antecipada concluída! Borderô {loan.display_code} 100% liquidado '
+                f'({result.settled_count} nota(s) • Total recebido: '
+                f'{format_brl(result.total_paid)}{discount_suffix}{trust_suffix}).',
+            )
+            return redirect('loan-detail', pk=loan.pk)
+
+    if submitted_cd is not None:
+        quote = calculate_early_payoff_quote(
+            loan,
+            payoff_date=submitted_cd['payoff_date'],
+            include_overdue_fees=bool(submitted_cd.get('include_overdue_fees')),
+        )
+    else:
+        quote = initial_quote
+
+    return render(
+        request,
+        'loans/loan_early_payoff.html',
+        {
+            'loan': loan,
+            'form': form,
+            'quote': quote,
+            'error_message': None,
         },
     )
 

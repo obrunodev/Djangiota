@@ -4,6 +4,7 @@ from django.contrib import messages
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
 from django.db.models import (
+    CharField,
     Count,
     DecimalField,
     Exists,
@@ -32,8 +33,9 @@ from .forms import (
     ManualTrustAdjustmentForm,
     QuickDebtorForm,
 )
-from .models import CompanyBonusPolicy, Debtor, TrustScoreEvent
+from .models import BonusTierRule, CompanyBonusPolicy, Debtor, TrustScoreEvent
 from .services.bonus_policy import BonusPolicyService
+from .services.credit_limit import CreditLimitService
 from .services.trust_score import TrustScoreService
 from .validators import normalize_digits
 
@@ -180,6 +182,13 @@ def debtor_detail(request, pk):
         .order_by()[:1]
     )
 
+    suggested_tier_qs = BonusTierRule.objects.filter(
+        policy__company=company,
+        is_active=True,
+        suggested_credit_limit__isnull=False,
+        min_score__lte=OuterRef('trust_score'),
+    ).order_by('-min_score', 'id')
+
     debtor = get_object_or_404(
         company.debtors.annotate(
             summary_total_paid=Coalesce(
@@ -197,6 +206,17 @@ def debtor_detail(request, pk):
             summary_overdue_count=Coalesce(
                 Subquery(overdue_count_sq, output_field=IntegerField()),
                 Value(0),
+            ),
+            debtor_suggested_limit=Subquery(
+                suggested_tier_qs.values('suggested_credit_limit')[:1],
+                output_field=money_field,
+            ),
+            debtor_suggested_label=Coalesce(
+                Subquery(
+                    suggested_tier_qs.values('label')[:1],
+                    output_field=CharField(),
+                ),
+                Value('', output_field=CharField()),
             ),
         ),
         pk=pk,
@@ -243,6 +263,13 @@ def debtor_detail(request, pk):
         reference_date=today,
         has_overdue=overdue_count > 0,
     )
+    credit_eval = CreditLimitService.evaluate(
+        company,
+        debtor,
+        current_exposure=open_balance,
+        suggested_tier_limit=debtor.debtor_suggested_limit,
+        suggested_tier_label=debtor.debtor_suggested_label or '',
+    )
 
     return render(
         request,
@@ -254,6 +281,7 @@ def debtor_detail(request, pk):
             'trust_events': trust_events,
             'adjust_form': ManualTrustAdjustmentForm(),
             'bonus_sample': bonus_sample,
+            'credit_eval': credit_eval,
             'summary': {
                 'total_borrowed': total_borrowed,
                 'renegotiated_volume': renegotiated_volume,

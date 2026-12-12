@@ -83,6 +83,18 @@ class BorderoForm(forms.ModelForm):
             }
         ),
     )
+    override_credit_limit = forms.BooleanField(
+        label='Autorizar excepcionalmente mesmo acima do limite de crédito do cliente',
+        required=False,
+        widget=forms.CheckboxInput(
+            attrs={
+                'class': (
+                    'h-4 w-4 rounded border-slate-300 text-rose-600 '
+                    'focus:ring-rose-500/30'
+                )
+            }
+        ),
+    )
 
     class Meta:
         model = Loan
@@ -191,6 +203,7 @@ class BorderoForm(forms.ModelForm):
             for field_name in self.LOCKED_WHEN_PAID_FIELDS:
                 self.fields[field_name].disabled = True
             self.fields['skip_bonus'].disabled = True
+            self.fields['override_credit_limit'].disabled = True
 
     def clean_debtor(self):
         debtor = self.cleaned_data['debtor']
@@ -486,6 +499,45 @@ class BorderoRenegotiationForm(forms.Form):
 
     def clean_entry_payment_method(self):
         return self.cleaned_data.get('entry_payment_method') or LoanPayment.METHOD_PIX
+
+
+class BorderoEarlyPayoffForm(forms.Form):
+    """Formulário para simulação e liquidação antecipada integral de um Borderô."""
+
+    payoff_date = forms.DateField(
+        label='Data da quitação',
+        widget=forms.DateInput(format='%Y-%m-%d', attrs={'type': 'date', 'class': INPUT_CSS}),
+    )
+    payment_method = forms.ChoiceField(
+        label='Forma de pagamento',
+        choices=LoanPayment.PAYMENT_METHOD_CHOICES,
+        initial=LoanPayment.METHOD_PIX,
+        widget=forms.Select(attrs={'class': INPUT_CSS}),
+    )
+    include_overdue_fees = forms.BooleanField(
+        label='Incluir multa/mora sugerida nas parcelas já vencidas',
+        required=False,
+        initial=True,
+        widget=forms.CheckboxInput(
+            attrs={
+                'class': (
+                    'h-4 w-4 rounded border-slate-300 text-emerald-600 '
+                    'focus:ring-emerald-500/30'
+                )
+            }
+        ),
+    )
+    notes = forms.CharField(
+        label='Observações da quitação antecipada',
+        required=False,
+        widget=forms.Textarea(
+            attrs={
+                'class': INPUT_CSS,
+                'rows': 2,
+                'placeholder': 'Ex.: Quitação total via PIX com desconto dos juros futuros...',
+            }
+        ),
+    )
 
 
 # Aliases para retrocompatibilidade

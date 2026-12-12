@@ -20,6 +20,14 @@
         Editar
     </a>
     {% endif %}
+    {% if can_early_payoff %}
+    <a
+        href="{% url 'bordero-early-payoff' loan.id %}"
+        class="inline-flex min-h-[40px] sm:min-h-[36px] items-center rounded-xl border border-emerald-300 bg-emerald-50 px-3.5 py-2 text-xs font-bold text-emerald-900 shadow-xs transition hover:bg-emerald-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
+    >
+        Quitação Antecipada
+    </a>
+    {% endif %}
     {% if can_be_renegotiated %}
     <a
         href="{% url 'bordero-renegotiate' loan.id %}"
@@ -238,6 +246,11 @@
                             </td>
                             <td class="px-5 py-3.5">
                                 <p class="font-semibold text-slate-900">{{ payment.amount|brl }}</p>
+                                {% if has_amortization_breakdown and payment.principal_part > 0 or has_amortization_breakdown and payment.interest_part > 0 %}
+                                    <p class="text-[11px] text-slate-600">
+                                        Amort. {{ payment.principal_part|brl }} • Juros {{ payment.interest_part|brl }}
+                                    </p>
+                                {% endif %}
                                 {% if payment.status == 'partially_paid' %}
                                     <p class="text-xs text-amber-700">Restante: {{ payment.remaining_amount|brl }}</p>
                                 {% endif %}

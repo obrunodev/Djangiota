@@ -6,6 +6,8 @@ from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.utils import timezone
 
+from apps.customers.models import Debtor
+from apps.customers.services.credit_limit import CreditLimitService
 from apps.customers.services.trust_score import TrustScoreService
 from apps.loans.models import Loan, LoanPayment, PaymentTransaction
 from apps.users.cache import invalidate_company_caches
@@ -82,6 +84,9 @@ def _create_promissories_for_loan(loan: Loan, schedule) -> list[LoanPayment]:
                 promissory_code=format_promissory_code(loan.code, item.number, total),
                 installment_number=item.number,
                 amount=item.amount,
+                principal_part=item.principal_part,
+                interest_part=item.interest_part,
+                remaining_balance=item.remaining_balance,
                 due_date=item.due_date,
                 status=status,
             )
@@ -107,13 +112,21 @@ def create_proposal(
     bonus_rule_label: str = '',
     purpose: str = '',
     notes: str = '',
+    allow_credit_limit_override: bool = False,
 ) -> Loan:
     """Registra um pedido de empréstimo pendente de análise (sem gerar promissórias ainda)."""
-    _validate_debtor_for_credit(company, debtor)
+    locked_debtor = Debtor.objects.select_for_update(no_key=True).get(pk=debtor.pk)
+    _validate_debtor_for_credit(company, locked_debtor)
+    CreditLimitService.validate_credit_limit(
+        company,
+        locked_debtor,
+        amount_borrowed,
+        allow_override=allow_credit_limit_override,
+    )
 
     loan = Loan(
         company=company,
-        debtor=debtor,
+        debtor=locked_debtor,
         amount_borrowed=amount_borrowed,
         interest_rate=interest_rate,
         bonus_discount_rate=bonus_discount_rate,
@@ -153,14 +166,26 @@ def emit_bordero_directly(
     bonus_rule_label: str = '',
     purpose: str = '',
     notes: str = '',
+    allow_credit_limit_override: bool = False,
 ) -> Loan:
     """Emite diretamente um Borderô formalizado e todas as suas Notas Promissórias."""
-    _validate_debtor_for_credit(company, debtor)
+    # Ordem canônica de lock: Company -> Debtor (antes de gerar código sequencial)
+    Company.objects.select_for_update(no_key=True).filter(pk=company.pk).values_list(
+        'pk', flat=True
+    ).first()
+    locked_debtor = Debtor.objects.select_for_update(no_key=True).get(pk=debtor.pk)
+    _validate_debtor_for_credit(company, locked_debtor)
+    CreditLimitService.validate_credit_limit(
+        company,
+        locked_debtor,
+        amount_borrowed,
+        allow_override=allow_credit_limit_override,
+    )
 
     code = generate_bordero_code(company, reference_date=loan_date)
     loan = Loan(
         company=company,
-        debtor=debtor,
+        debtor=locked_debtor,
         code=code,
         amount_borrowed=amount_borrowed,
         interest_rate=interest_rate,
@@ -192,9 +217,15 @@ def emit_bordero_directly(
 
 
 @transaction.atomic
-def approve_proposal(loan: Loan, *, user, overrides: dict | None = None) -> Loan:
+def approve_proposal(
+    loan: Loan,
+    *,
+    user,
+    overrides: dict | None = None,
+    allow_credit_limit_override: bool = False,
+) -> Loan:
     """Aprova um pedido pendente, atribuindo código BRD e gerando todas as Notas Promissórias."""
-    # Ordem estrita de lock: Company -> Loan (FOR NO KEY UPDATE evita conflito com FK FOR KEY SHARE)
+    # Ordem estrita de lock: Company -> Loan -> Debtor
     Company.objects.select_for_update(no_key=True).filter(pk=loan.company_id).values_list(
         'pk', flat=True
     ).first()
@@ -203,9 +234,11 @@ def approve_proposal(loan: Loan, *, user, overrides: dict | None = None) -> Loan
         .select_related('company', 'debtor')
         .get(pk=loan.pk)
     )
+    locked_debtor = Debtor.objects.select_for_update(no_key=True).get(pk=locked_loan.debtor_id)
+    locked_loan.debtor = locked_debtor
     if locked_loan.status != Loan.STATUS_PENDING_APPROVAL:
         raise ValidationError('Apenas pedidos pendentes podem ser aprovados.')
-    _validate_debtor_for_credit(locked_loan.company, locked_loan.debtor)
+    _validate_debtor_for_credit(locked_loan.company, locked_debtor)
 
     if overrides:
         allowed_fields = {
@@ -226,6 +259,13 @@ def approve_proposal(loan: Loan, *, user, overrides: dict | None = None) -> Loan
         for field, value in overrides.items():
             if field in allowed_fields and value is not None:
                 setattr(locked_loan, field, value)
+
+    CreditLimitService.validate_credit_limit(
+        locked_loan.company,
+        locked_debtor,
+        locked_loan.amount_borrowed,
+        allow_override=allow_credit_limit_override,
+    )
 
     if not locked_loan.code:
         locked_loan.code = generate_bordero_code(
@@ -310,7 +350,11 @@ def cancel_bordero(loan: Loan, *, user, reason: str) -> Loan:
 
 
 @transaction.atomic
-def regenerate_unpaid_promissories(loan: Loan) -> None:
+def regenerate_unpaid_promissories(
+    loan: Loan,
+    *,
+    allow_credit_limit_override: bool = False,
+) -> None:
     """Recalcula e regenera as promissórias se o borderô ainda não tiver nenhum pagamento."""
     Company.objects.select_for_update(no_key=True).filter(pk=loan.company_id).values_list(
         'pk', flat=True
@@ -339,6 +383,16 @@ def regenerate_unpaid_promissories(loan: Loan) -> None:
         raise ValidationError(
             'Não é possível alterar valores ou parcelas de um borderô que já possui pagamentos.'
         )
+
+    target_debtor = Debtor.objects.select_for_update(no_key=True).get(pk=loan.debtor_id)
+    _validate_debtor_for_credit(locked_loan.company, target_debtor)
+    CreditLimitService.validate_credit_limit(
+        locked_loan.company,
+        target_debtor,
+        loan.amount_borrowed,
+        allow_override=allow_credit_limit_override,
+        exclude_loan_id=locked_loan.pk,
+    )
 
     for attr in (
         'debtor_id',

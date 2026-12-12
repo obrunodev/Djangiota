@@ -263,6 +263,62 @@
             </div>
         </section>
 
+        <!-- Limite de Crédito & Exposição -->
+        <section aria-label="Limite de crédito e exposição" class="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-xs space-y-3.5">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <h2 class="text-sm font-bold text-slate-900">Limite de Crédito</h2>
+                <a href="{% url 'customers:client_update' debtor.pk %}" class="inline-flex min-h-[40px] sm:min-h-0 items-center text-xs font-semibold text-emerald-700 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 rounded">
+                    {% if credit_eval and credit_eval.effective_limit is not None %}Ajustar →{% else %}Definir →{% endif %}
+                </a>
+            </div>
+
+            {% if credit_eval and credit_eval.effective_limit is not None %}
+            <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span class="rounded-full bg-slate-100 px-2.5 py-0.5 font-semibold text-slate-700">
+                    {{ credit_eval.limit_source_label }}
+                </span>
+                <span class="font-bold {% if credit_eval.is_exceeded %}text-rose-700{% elif credit_eval.is_warning %}text-amber-800{% else %}text-emerald-700{% endif %}">
+                    {{ credit_eval.utilization_percent }}% utilizado
+                </span>
+            </div>
+
+            <div>
+                <div class="flex flex-wrap items-baseline justify-between gap-1 text-xs">
+                    <span class="text-base font-extrabold text-slate-900">{{ credit_eval.current_exposure|brl }}</span>
+                    <span class="font-semibold text-slate-600">de {{ credit_eval.effective_limit|brl }}</span>
+                </div>
+                <div
+                    class="mt-2 h-2.5 w-full overflow-hidden rounded-full bg-slate-100"
+                    role="progressbar"
+                    aria-label="Utilização do limite de crédito"
+                    aria-valuenow="{% if credit_eval.utilization_percent > 100 %}100{% else %}{{ credit_eval.utilization_percent }}{% endif %}"
+                    aria-valuemin="0"
+                    aria-valuemax="100"
+                    aria-valuetext="{{ credit_eval.utilization_percent }}% utilizado"
+                >
+                    <div
+                        class="h-full rounded-full transition-all {% if credit_eval.is_exceeded %}bg-rose-600{% elif credit_eval.is_warning %}bg-amber-700{% else %}bg-emerald-600{% endif %}"
+                        style="width: {% if credit_eval.utilization_percent > 100 %}100{% else %}{{ credit_eval.utilization_percent }}{% endif %}%"
+                    ></div>
+                </div>
+            </div>
+
+            {% if credit_eval.is_exceeded %}
+            <p role="alert" class="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-900">
+                Limite excedido em <strong>{{ credit_eval.exceeded_amount|brl }}</strong>. Novos pedidos/borderôs exigirão autorização excepcional.
+            </p>
+            {% else %}
+            <p class="text-xs text-slate-600">
+                Crédito disponível: <strong class="text-emerald-700">{{ credit_eval.available_credit|brl }}</strong>
+            </p>
+            {% endif %}
+            {% else %}
+            <p class="text-xs leading-relaxed text-slate-600">
+                Nenhum teto individual ou sugerido por faixa definido para este cliente. Exposição atual: <strong class="text-slate-900">{{ summary.open_balance|brl }}</strong>.
+            </p>
+            {% endif %}
+        </section>
+
         <!-- Cadastro -->
         <section class="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-xs space-y-3 text-sm">
             <h2 class="text-sm font-bold text-slate-900">Dados cadastrais</h2>
