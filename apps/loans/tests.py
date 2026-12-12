@@ -3891,3 +3891,758 @@ class FinancialEngineEarlyPayoffAndCreditLimitTests(TestCase):
         self.assertEqual(overflow_resp.status_code, 200)
         self.assertIsNone(overflow_resp.context['simulation'])
         self.assertIsNotNone(overflow_resp.context['simulation_error'])
+
+
+class CollectionCrmFeatureTest(TestCase):
+    """Testes para FEAT-05 (#36): Timeline de cobranças, PTP, fila diária, templates e régua."""
+
+    def setUp(self):
+        cache.clear()
+        self.addCleanup(cache.clear)
+        self.user_a = User.objects.create_user(username='crm_a', password='password123')
+        self.user_b = User.objects.create_user(username='crm_b', password='password123')
+        self.company_a = Company.objects.create(
+            name='Carteira CRM A',
+            pix_key_type='cpf',
+            pix_key='52998224725',
+            pix_beneficiary_name='Carteira CRM A',
+            pix_city='Sao Paulo',
+        )
+        self.company_b = Company.objects.create(name='Carteira CRM B')
+        CompanyMembership.objects.create(user=self.user_a, company=self.company_a, role='owner')
+        CompanyMembership.objects.create(user=self.user_b, company=self.company_b, role='owner')
+
+        self.debtor_a = Debtor.objects.create(
+            company=self.company_a,
+            name='Ana Cobrança',
+            whatsapp='11999991111',
+            email='ana@exemplo.com',
+        )
+        self.debtor_a2 = Debtor.objects.create(
+            company=self.company_a,
+            name='Bruno Pontual',
+            whatsapp='11988882222',
+        )
+        self.debtor_b = Debtor.objects.create(
+            company=self.company_b,
+            name='Carlos Sigiloso',
+            whatsapp='11977773333',
+            email='carlos@outro.com',
+        )
+
+    def test_whatsapp_click_auto_records_interaction_and_shows_in_timelines(self):
+        from apps.loans.models import CollectionInteraction
+
+        today = timezone.localdate()
+        loan_a = emit_bordero_directly(
+            company=self.company_a,
+            debtor=self.debtor_a,
+            user=self.user_a,
+            amount_borrowed=Decimal('600.00'),
+            interest_rate=Decimal('0.00'),
+            num_installments=1,
+            loan_date=today - timedelta(days=35),
+            first_payment_date=today - timedelta(days=5),
+        )
+        np_a = loan_a.payments.first()
+
+        self.client.login(username='crm_a', password='password123')
+        wa_resp = self.client.get(reverse('promissory-whatsapp', args=(np_a.pk,)))
+        self.assertEqual(wa_resp.status_code, 302)
+        self.assertIn('https://wa.me/5511999991111?text=', wa_resp['Location'])
+
+        interactions = list(CollectionInteraction.objects.filter(company=self.company_a))
+        self.assertEqual(len(interactions), 1)
+        ci = interactions[0]
+        self.assertEqual(ci.debtor_id, self.debtor_a.pk)
+        self.assertEqual(ci.payment_id, np_a.pk)
+        self.assertEqual(ci.channel, CollectionInteraction.CHANNEL_WHATSAPP)
+        self.assertEqual(ci.outcome, CollectionInteraction.OUTCOME_REMINDER_SENT)
+        self.assertEqual(ci.reminder_stage, CollectionInteraction.STAGE_WHATSAPP_CLICK)
+        self.assertEqual(ci.created_by_id, self.user_a.pk)
+
+        # Aparece na timeline da promissória, do borderô e da Ficha do Cliente
+        modal_resp = self.client.get(reverse('promissory-collection-timeline', args=(np_a.pk,)))
+        self.assertEqual(modal_resp.status_code, 200)
+        self.assertContains(modal_resp, 'Cobrança WhatsApp enviada')
+
+        detail_resp = self.client.get(reverse('loan-detail', args=(loan_a.pk,)))
+        self.assertEqual(detail_resp.status_code, 200)
+        self.assertContains(detail_resp, 'Cobrança WhatsApp enviada')
+
+        client_resp = self.client.get(reverse('customers:client_detail', args=(self.debtor_a.pk,)))
+        self.assertEqual(client_resp.status_code, 200)
+        self.assertContains(client_resp, 'Cobrança WhatsApp enviada')
+
+    def test_promise_to_pay_lifecycle_htmx_superseding_and_auto_fulfillment(self):
+        from apps.loans.models import CollectionInteraction
+
+        today = timezone.localdate()
+        loan_a = emit_bordero_directly(
+            company=self.company_a,
+            debtor=self.debtor_a,
+            user=self.user_a,
+            amount_borrowed=Decimal('500.00'),
+            interest_rate=Decimal('0.00'),
+            num_installments=2,
+            loan_date=today - timedelta(days=40),
+            first_payment_date=today - timedelta(days=10),
+        )
+        np1, np2 = list(loan_a.payments.order_by('installment_number'))
+
+        self.client.login(username='crm_a', password='password123')
+        create_url = reverse('collection-interaction-create')
+
+        # 1) Promessa sem data é rejeitada com erro de validação
+        bad_resp = self.client.post(
+            create_url,
+            data={
+                'modal': '1',
+                'fixed_debtor_id': self.debtor_a.pk,
+                'fixed_payment_id': np1.pk,
+                'debtor': self.debtor_a.pk,
+                'payment': np1.pk,
+                'channel': CollectionInteraction.CHANNEL_PHONE,
+                'outcome': CollectionInteraction.OUTCOME_PROMISED,
+                'promised_date': '',
+                'notes': 'Sem data',
+            },
+            HTTP_HX_REQUEST='true',
+        )
+        self.assertEqual(bad_resp.status_code, 200)
+        self.assertContains(bad_resp, 'Informe a data combinada')
+        self.assertEqual(CollectionInteraction.objects.count(), 0)
+
+        # 2) Primeira promessa via HTMX retorna 204 + HX-Redirect
+        first_resp = self.client.post(
+            create_url,
+            data={
+                'modal': '1',
+                'next': reverse('loan-detail', args=(loan_a.pk,)),
+                'fixed_debtor_id': self.debtor_a.pk,
+                'fixed_payment_id': np1.pk,
+                'debtor': self.debtor_a.pk,
+                'payment': np1.pk,
+                'channel': CollectionInteraction.CHANNEL_PHONE,
+                'outcome': CollectionInteraction.OUTCOME_PROMISED,
+                'promised_date': (today - timedelta(days=1)).isoformat(),
+                'promised_amount': '250,00',
+                'notes': 'Prometeu ontem',
+            },
+            HTTP_HX_REQUEST='true',
+        )
+        self.assertEqual(first_resp.status_code, 204)
+        self.assertEqual(first_resp['HX-Redirect'], reverse('loan-detail', args=(loan_a.pk,)))
+        ptp1 = CollectionInteraction.objects.get()
+        self.assertEqual(ptp1.promise_state, 'broken')
+        self.assertEqual(ptp1.promised_amount, Decimal('250.00'))
+
+        # 3) Nova promessa na mesma promissória substitui (supersede) a antiga
+        second_resp = self.client.post(
+            create_url,
+            data={
+                'debtor': self.debtor_a.pk,
+                'payment': np1.pk,
+                'channel': CollectionInteraction.CHANNEL_WHATSAPP,
+                'outcome': CollectionInteraction.OUTCOME_PROMISED,
+                'promised_date': today.isoformat(),
+                'promised_amount': '250,00',
+                'notes': 'Reagendou para hoje',
+            },
+        )
+        self.assertEqual(second_resp.status_code, 302)
+        ptp1.refresh_from_db()
+        self.assertEqual(ptp1.promise_resolution, CollectionInteraction.RESOLUTION_SUPERSEDED)
+        self.assertIsNotNone(ptp1.promise_resolved_at)
+
+        ptp2 = CollectionInteraction.objects.exclude(pk=ptp1.pk).get()
+        self.assertEqual(ptp2.promise_state, 'due_today')
+
+        # 4) Quitar a promissória encerra automaticamente a promessa como cumprida
+        PromissoryPaymentService.settle(
+            payment=np1,
+            received_amount=Decimal('250.00'),
+            paid_date=today,
+            user=self.user_a,
+        )
+        ptp2.refresh_from_db()
+        self.assertEqual(ptp2.promise_resolution, CollectionInteraction.RESOLUTION_FULFILLED)
+        self.assertIsNotNone(ptp2.promise_resolved_at)
+        self.assertFalse(ptp2.is_open_promise)
+
+        # 5) Resolução manual de promessa aberta em np2
+        self.client.post(
+            create_url,
+            data={
+                'debtor': self.debtor_a.pk,
+                'payment': np2.pk,
+                'channel': CollectionInteraction.CHANNEL_IN_PERSON,
+                'outcome': CollectionInteraction.OUTCOME_PROMISED,
+                'promised_date': (today + timedelta(days=5)).isoformat(),
+                'notes': 'Promessa manual',
+            },
+        )
+        ptp3 = CollectionInteraction.objects.filter(payment=np2).get()
+        resolve_resp = self.client.post(
+            reverse('collection-promise-resolve', args=(ptp3.pk,)),
+            data={'resolution': CollectionInteraction.RESOLUTION_CANCELLED},
+        )
+        self.assertEqual(resolve_resp.status_code, 302)
+        ptp3.refresh_from_db()
+        self.assertEqual(ptp3.promise_resolution, CollectionInteraction.RESOLUTION_CANCELLED)
+
+    def test_daily_collection_queue_prioritization_and_multitenant_isolation(self):
+        from apps.loans.models import CollectionInteraction
+        from apps.loans.services.collections import CollectionQueueService, CollectionService
+
+        today = timezone.localdate()
+
+        # 1) Atrasada COM promessa quebrada -> Bucket 1 (NÃO duplicada no Bucket 2)
+        loan_ptp = emit_bordero_directly(
+            company=self.company_a,
+            debtor=self.debtor_a,
+            user=self.user_a,
+            amount_borrowed=Decimal('400.00'),
+            interest_rate=Decimal('0.00'),
+            num_installments=1,
+            loan_date=today - timedelta(days=40),
+            first_payment_date=today - timedelta(days=10),
+        )
+        np_ptp = loan_ptp.payments.first()
+        broken_ptp = CollectionService.record_interaction(
+            company=self.company_a,
+            debtor=self.debtor_a,
+            payment=np_ptp,
+            channel=CollectionInteraction.CHANNEL_WHATSAPP,
+            outcome=CollectionInteraction.OUTCOME_PROMISED,
+            promised_date=today - timedelta(days=2),
+            promised_amount=Decimal('400.00'),
+            user=self.user_a,
+        )
+
+        # 2) Atrasada SEM contato recente (>3d) -> Bucket 2
+        loan_stale = emit_bordero_directly(
+            company=self.company_a,
+            debtor=self.debtor_a2,
+            user=self.user_a,
+            amount_borrowed=Decimal('300.00'),
+            interest_rate=Decimal('0.00'),
+            num_installments=1,
+            loan_date=today - timedelta(days=38),
+            first_payment_date=today - timedelta(days=8),
+        )
+        np_stale = loan_stale.payments.first()
+        old_ci = CollectionService.record_interaction(
+            company=self.company_a,
+            debtor=self.debtor_a2,
+            payment=np_stale,
+            channel=CollectionInteraction.CHANNEL_WHATSAPP,
+            outcome=CollectionInteraction.OUTCOME_NO_ANSWER,
+            user=self.user_a,
+        )
+        CollectionInteraction.objects.filter(pk=old_ci.pk).update(
+            created_at=timezone.now() - timedelta(days=5)
+        )
+
+        # 3) Atrasada COM contato recente (1d atrás) -> fora do Bucket 2
+        loan_recent = emit_bordero_directly(
+            company=self.company_a,
+            debtor=self.debtor_a2,
+            user=self.user_a,
+            amount_borrowed=Decimal('250.00'),
+            interest_rate=Decimal('0.00'),
+            num_installments=1,
+            loan_date=today - timedelta(days=35),
+            first_payment_date=today - timedelta(days=5),
+        )
+        np_recent = loan_recent.payments.first()
+        CollectionService.record_interaction(
+            company=self.company_a,
+            debtor=self.debtor_a2,
+            payment=np_recent,
+            channel=CollectionInteraction.CHANNEL_PHONE,
+            outcome=CollectionInteraction.OUTCOME_NO_ANSWER,
+            user=self.user_a,
+        )
+
+        # 4) Vence hoje (D0) -> Bucket 3
+        loan_d0 = emit_bordero_directly(
+            company=self.company_a,
+            debtor=self.debtor_a,
+            user=self.user_a,
+            amount_borrowed=Decimal('200.00'),
+            interest_rate=Decimal('0.00'),
+            num_installments=1,
+            loan_date=today - timedelta(days=30),
+            first_payment_date=today,
+        )
+        np_d0 = loan_d0.payments.first()
+
+        # 5) Preventivo D-2 -> Bucket 4
+        loan_d2 = emit_bordero_directly(
+            company=self.company_a,
+            debtor=self.debtor_a2,
+            user=self.user_a,
+            amount_borrowed=Decimal('150.00'),
+            interest_rate=Decimal('0.00'),
+            num_installments=1,
+            loan_date=today - timedelta(days=28),
+            first_payment_date=today + timedelta(days=2),
+        )
+        np_d2 = loan_d2.payments.first()
+
+        # 6) Empresa B (NÃO pode vazar para Empresa A!)
+        loan_b = emit_bordero_directly(
+            company=self.company_b,
+            debtor=self.debtor_b,
+            user=self.user_b,
+            amount_borrowed=Decimal('999.00'),
+            interest_rate=Decimal('0.00'),
+            num_installments=1,
+            loan_date=today - timedelta(days=40),
+            first_payment_date=today - timedelta(days=10),
+        )
+        np_b = loan_b.payments.first()
+        ptp_b = CollectionService.record_interaction(
+            company=self.company_b,
+            debtor=self.debtor_b,
+            payment=np_b,
+            channel=CollectionInteraction.CHANNEL_WHATSAPP,
+            outcome=CollectionInteraction.OUTCOME_PROMISED,
+            promised_date=today,
+            user=self.user_b,
+        )
+
+        queue = CollectionQueueService.build_daily_queue(self.company_a, reference_date=today)
+        self.assertEqual([p.pk for p in queue.promises_due_or_broken], [broken_ptp.pk])
+        self.assertEqual([p.pk for p in queue.overdue_no_contact], [np_stale.pk])
+        self.assertEqual([p.pk for p in queue.due_today], [np_d0.pk])
+        self.assertEqual([p.pk for p in queue.preventive_d2], [np_d2.pk])
+        self.assertEqual(queue.broken_promises_count, 1)
+        self.assertEqual(queue.total_actionable_count, 4)
+
+        # UI Central de Cobrança + Isolamento multi-tenant anti-IDOR
+        self.client.login(username='crm_a', password='password123')
+        center_resp = self.client.get(reverse('collection-center'))
+        self.assertEqual(center_resp.status_code, 200)
+        self.assertContains(center_resp, 'Ana Cobrança')
+        self.assertNotContains(center_resp, 'Carlos Sigiloso')
+
+        for tab_name in ('promises', 'overdue', 'due_today', 'preventive', 'scheduled', 'history'):
+            t_resp = self.client.get(f"{reverse('collection-center')}?tab={tab_name}")
+            self.assertEqual(t_resp.status_code, 200)
+            self.assertNotContains(t_resp, 'Carlos Sigiloso')
+
+        # Anti-IDOR: Empresa A não acessa timeline, promessa nem registra interação da Empresa B
+        self.assertEqual(
+            self.client.get(reverse('promissory-collection-timeline', args=(np_b.pk,))).status_code,
+            404,
+        )
+        self.assertEqual(
+            self.client.post(
+                reverse('collection-promise-resolve', args=(ptp_b.pk,)),
+                data={'resolution': CollectionInteraction.RESOLUTION_FULFILLED},
+            ).status_code,
+            404,
+        )
+        self.assertEqual(
+            self.client.get(
+                f"{reverse('collection-interaction-create')}?debtor={self.debtor_b.pk}"
+            ).status_code,
+            404,
+        )
+        self.assertEqual(
+            self.client.get(
+                f"{reverse('collection-interaction-create')}?payment={np_b.pk}"
+            ).status_code,
+            404,
+        )
+
+    def test_custom_collection_templates_safe_rendering_and_reset(self):
+        from urllib.parse import unquote
+
+        from apps.loans.models import CollectionTemplate
+
+        today = timezone.localdate()
+        loan_a = emit_bordero_directly(
+            company=self.company_a,
+            debtor=self.debtor_a,
+            user=self.user_a,
+            amount_borrowed=Decimal('500.00'),
+            interest_rate=Decimal('0.00'),
+            num_installments=1,
+            loan_date=today - timedelta(days=40),
+            first_payment_date=today - timedelta(days=4),
+        )
+        np_a = loan_a.payments.first()
+
+        self.client.login(username='crm_a', password='password123')
+        tpl_url = reverse('collection-templates')
+        self.assertEqual(self.client.get(tpl_url).status_code, 200)
+
+        # Salva template personalizado de atraso com tentativa maliciosa de format-string
+        save_resp = self.client.post(
+            tpl_url,
+            data={
+                'action': 'save',
+                'category': CollectionTemplate.CATEGORY_OVERDUE,
+                'title': 'Aviso VIP Atraso',
+                'body': (
+                    'Oi {cliente}! Falta {valor} (venc. {vencimento}). '
+                    'Teste seguro {cliente.__class__}\n{pix}\nLink: {link}'
+                ),
+                'is_active': 'on',
+            },
+        )
+        self.assertRedirects(save_resp, tpl_url)
+
+        wa_resp = self.client.get(reverse('promissory-whatsapp', args=(np_a.pk,)))
+        self.assertEqual(wa_resp.status_code, 302)
+        decoded = unquote(wa_resp['Location'])
+        self.assertIn('Oi Ana Cobrança! Falta R$ 500,00', decoded)
+        self.assertIn('{cliente.__class__}', decoded)
+        self.assertIn('0014br.gov.bcb.pix011152998224725', decoded)
+        self.assertIn(np_a.public_token, decoded)
+
+        # Empresa B NÃO recebe template da Empresa A
+        loan_b = emit_bordero_directly(
+            company=self.company_b,
+            debtor=self.debtor_b,
+            user=self.user_b,
+            amount_borrowed=Decimal('500.00'),
+            interest_rate=Decimal('0.00'),
+            num_installments=1,
+            loan_date=today - timedelta(days=40),
+            first_payment_date=today - timedelta(days=4),
+        )
+        np_b = loan_b.payments.first()
+        self.assertNotIn('Oi Carlos Sigiloso! Falta', unquote(np_b.build_whatsapp_collection_url()))
+
+        # Restaurar template padrão remove a customização
+        reset_resp = self.client.post(
+            tpl_url,
+            data={'action': 'reset', 'category': CollectionTemplate.CATEGORY_OVERDUE},
+        )
+        self.assertRedirects(reset_resp, tpl_url)
+        self.assertFalse(
+            CollectionTemplate.objects.filter(
+                company=self.company_a, category=CollectionTemplate.CATEGORY_OVERDUE
+            ).exists()
+        )
+
+    def test_send_collection_reminders_command_idempotency_dry_run_and_email(self):
+        from io import StringIO
+
+        from django.core import mail
+        from django.core.management import call_command
+
+        from apps.loans.models import CollectionInteraction
+
+        today = timezone.localdate()
+        # Cria 1 título D-3, 1 título D0 e 1 título D+3 na empresa A, e 1 D0 na empresa B
+        loan_d_minus_3 = emit_bordero_directly(
+            company=self.company_a,
+            debtor=self.debtor_a,
+            user=self.user_a,
+            amount_borrowed=Decimal('300.00'),
+            interest_rate=Decimal('0.00'),
+            num_installments=1,
+            loan_date=today - timedelta(days=27),
+            first_payment_date=today + timedelta(days=3),
+        )
+        loan_d0 = emit_bordero_directly(
+            company=self.company_a,
+            debtor=self.debtor_a,
+            user=self.user_a,
+            amount_borrowed=Decimal('400.00'),
+            interest_rate=Decimal('0.00'),
+            num_installments=1,
+            loan_date=today - timedelta(days=30),
+            first_payment_date=today,
+        )
+        loan_d_plus_3 = emit_bordero_directly(
+            company=self.company_a,
+            debtor=self.debtor_a2,
+            user=self.user_a,
+            amount_borrowed=Decimal('500.00'),
+            interest_rate=Decimal('0.00'),
+            num_installments=1,
+            loan_date=today - timedelta(days=33),
+            first_payment_date=today - timedelta(days=3),
+        )
+        emit_bordero_directly(
+            company=self.company_b,
+            debtor=self.debtor_b,
+            user=self.user_b,
+            amount_borrowed=Decimal('600.00'),
+            interest_rate=Decimal('0.00'),
+            num_installments=1,
+            loan_date=today - timedelta(days=30),
+            first_payment_date=today,
+        )
+
+        # 1) --dry-run não cria registros nem dispara e-mails
+        out_dry = StringIO()
+        call_command(
+            'send_collection_reminders',
+            date=today.isoformat(),
+            company_id=self.company_a.pk,
+            dry_run=True,
+            stdout=out_dry,
+        )
+        self.assertIn('DRY-RUN', out_dry.getvalue())
+        self.assertEqual(CollectionInteraction.objects.count(), 0)
+        self.assertEqual(len(mail.outbox), 0)
+
+        # 2) Execução real com --send-email para company_a processa 3 títulos e envia 2 e-mails
+        out_run1 = StringIO()
+        call_command(
+            'send_collection_reminders',
+            date=today.isoformat(),
+            company_id=self.company_a.pk,
+            send_email=True,
+            stdout=out_run1,
+        )
+        self.assertEqual(CollectionInteraction.objects.filter(company=self.company_a).count(), 3)
+        self.assertEqual(CollectionInteraction.objects.filter(company=self.company_b).count(), 0)
+        self.assertEqual(len(mail.outbox), 2)
+        stages = set(
+            CollectionInteraction.objects.filter(company=self.company_a).values_list(
+                'reminder_stage', flat=True
+            )
+        )
+        self.assertEqual(
+            stages,
+            {
+                CollectionInteraction.STAGE_D_MINUS_3,
+                CollectionInteraction.STAGE_D0,
+                CollectionInteraction.STAGE_D_PLUS_3,
+            },
+        )
+        self.assertTrue(loan_d_minus_3.payments.first().collection_interactions.exists())
+        self.assertTrue(loan_d0.payments.first().collection_interactions.exists())
+        self.assertTrue(loan_d_plus_3.payments.first().collection_interactions.exists())
+
+        # 3) Segunda execução é 100% idempotente (0 novos registros, 0 novos e-mails)
+        out_run2 = StringIO()
+        call_command(
+            'send_collection_reminders',
+            date=today.isoformat(),
+            company_id=self.company_a.pk,
+            send_email=True,
+            stdout=out_run2,
+        )
+        self.assertEqual(CollectionInteraction.objects.filter(company=self.company_a).count(), 3)
+        self.assertEqual(len(mail.outbox), 2)
+        self.assertIn('3 já processado(s)', out_run2.getvalue())
+
+        # 4) Estágios duplicados no CLI são deduplicados e sacado sem contato usa CHANNEL_OTHER
+        no_contact_debtor = Debtor.objects.create(
+            company=self.company_a, name='Sem Contato', whatsapp='', email=''
+        )
+        loan_nc = emit_bordero_directly(
+            company=self.company_a,
+            debtor=no_contact_debtor,
+            user=self.user_a,
+            amount_borrowed=Decimal('100.00'),
+            interest_rate=Decimal('0.00'),
+            num_installments=1,
+            loan_date=today - timedelta(days=30),
+            first_payment_date=today,
+        )
+        out_dup = StringIO()
+        call_command(
+            'send_collection_reminders',
+            date=today.isoformat(),
+            company_id=self.company_a.pk,
+            stages='d0,d0',
+            dry_run=True,
+            stdout=out_dup,
+        )
+        self.assertEqual(out_dup.getvalue().count('[DRY-RUN][Vencimento Hoje D0]'), 1)
+
+        call_command(
+            'send_collection_reminders',
+            date=today.isoformat(),
+            company_id=self.company_a.pk,
+            stages='d0',
+            stdout=StringIO(),
+        )
+        nc_ci = CollectionInteraction.objects.get(payment=loan_nc.payments.first())
+        self.assertEqual(nc_ci.channel, CollectionInteraction.CHANNEL_OTHER)
+
+    def test_promises_auto_close_on_lifecycle_ops_and_closed_ptp_blocked(self):
+        from apps.loans.models import CollectionInteraction
+        from apps.loans.services.collections import CollectionService
+        from apps.loans.services.operations import (
+            cancel_bordero,
+            regenerate_unpaid_promissories,
+            renegotiate_bordero,
+        )
+
+        today = timezone.localdate()
+
+        def make_loan_with_ptp():
+            loan = emit_bordero_directly(
+                company=self.company_a,
+                debtor=self.debtor_a,
+                user=self.user_a,
+                amount_borrowed=Decimal('300.00'),
+                interest_rate=Decimal('5.00'),
+                num_installments=2,
+                loan_date=today - timedelta(days=20),
+                first_payment_date=today + timedelta(days=10),
+            )
+            np = loan.payments.order_by('installment_number').first()
+            ptp = CollectionService.record_interaction(
+                company=self.company_a,
+                debtor=self.debtor_a,
+                payment=np,
+                channel=CollectionInteraction.CHANNEL_WHATSAPP,
+                outcome=CollectionInteraction.OUTCOME_PROMISED,
+                promised_date=today + timedelta(days=2),
+                promised_amount=np.remaining_amount,
+                user=self.user_a,
+            )
+            return loan, np, ptp
+
+        # 1) Cancelamento formal fecha promessas abertas
+        loan_c, _, ptp_c = make_loan_with_ptp()
+        cancel_bordero(loan_c, user=self.user_a, reason='Cancelado em teste')
+        ptp_c.refresh_from_db()
+        self.assertEqual(ptp_c.promise_resolution, CollectionInteraction.RESOLUTION_CANCELLED)
+        self.assertIsNotNone(ptp_c.promise_resolved_at)
+
+        # 2) Renegociação fecha promessas abertas
+        loan_r, _, ptp_r = make_loan_with_ptp()
+        renegotiate_bordero(
+            loan_r,
+            user=self.user_a,
+            loan_date=today,
+            charges_amount=Decimal('0.00'),
+            discount_amount=Decimal('0.00'),
+            entry_amount=Decimal('0.00'),
+            interest_rate=Decimal('5.00'),
+            num_installments=2,
+            first_payment_date=today + timedelta(days=30),
+        )
+        ptp_r.refresh_from_db()
+        self.assertEqual(ptp_r.promise_resolution, CollectionInteraction.RESOLUTION_SUPERSEDED)
+        self.assertIsNotNone(ptp_r.promise_resolved_at)
+
+        # 3) Quitação antecipada fecha promessas abertas
+        loan_e, _, ptp_e = make_loan_with_ptp()
+        PromissoryPaymentService.early_payoff(
+            loan=loan_e,
+            payoff_date=today,
+            payment_method=LoanPayment.METHOD_PIX,
+            user=self.user_a,
+        )
+        ptp_e.refresh_from_db()
+        self.assertEqual(ptp_e.promise_resolution, CollectionInteraction.RESOLUTION_FULFILLED)
+        self.assertIsNotNone(ptp_e.promise_resolved_at)
+
+        # 4) Edição/regeneração de promissórias NÃO deixa promessa órfã ativa
+        loan_u, _, ptp_u = make_loan_with_ptp()
+        loan_u.num_installments = 3
+        regenerate_unpaid_promissories(loan_u)
+        ptp_u.refresh_from_db()
+        self.assertIsNone(ptp_u.payment_id)
+        self.assertEqual(ptp_u.promise_resolution, CollectionInteraction.RESOLUTION_SUPERSEDED)
+        self.assertIsNotNone(ptp_u.promise_resolved_at)
+
+        # 5) Exclusão de borderô (LoanDeleteView) NÃO deixa promessa órfã ativa
+        self.client.login(username='crm_a', password='password123')
+        loan_d, _, ptp_d = make_loan_with_ptp()
+        del_resp = self.client.post(reverse('loan-delete', args=(loan_d.pk,)))
+        self.assertEqual(del_resp.status_code, 302)
+        ptp_d.refresh_from_db()
+        self.assertIsNone(ptp_d.payment_id)
+        self.assertEqual(ptp_d.promise_resolution, CollectionInteraction.RESOLUTION_CANCELLED)
+        self.assertIsNotNone(ptp_d.promise_resolved_at)
+
+        # Nenhuma promessa órfã permanece em open_promises()
+        self.assertEqual(
+            CollectionInteraction.objects.filter(company=self.company_a).open_promises().count(),
+            0,
+        )
+
+        # 6) Promessa em parcela quitada é bloqueada; contato não-PTP funciona
+        paid_np = loan_e.payments.order_by('installment_number').first()
+        with self.assertRaises(ValidationError):
+            CollectionService.record_interaction(
+                company=self.company_a,
+                debtor=self.debtor_a,
+                payment=paid_np,
+                channel=CollectionInteraction.CHANNEL_WHATSAPP,
+                outcome=CollectionInteraction.OUTCOME_PROMISED,
+                promised_date=today + timedelta(days=1),
+                user=self.user_a,
+            )
+
+        # Contato não-PTP em parcela quitada mesmo com resíduo '0,00' passa sem erro oculto
+        non_ptp_resp = self.client.post(
+            reverse('collection-interaction-create'),
+            data={
+                'modal': '1',
+                'modal_view': 'timeline',
+                'fixed_debtor_id': self.debtor_a.pk,
+                'fixed_payment_id': paid_np.pk,
+                'debtor': self.debtor_a.pk,
+                'payment': paid_np.pk,
+                'channel': CollectionInteraction.CHANNEL_WHATSAPP,
+                'outcome': CollectionInteraction.OUTCOME_OTHER,
+                'promised_date': '',
+                'promised_amount': '0,00',
+                'notes': 'Confirmação de recibo enviado',
+            },
+            HTTP_HX_REQUEST='true',
+        )
+        self.assertEqual(non_ptp_resp.status_code, 204)
+
+        # Erro de validação no modal de timeline preserva o modal completo (histórico + título)
+        open_loan = emit_bordero_directly(
+            company=self.company_a,
+            debtor=self.debtor_a,
+            user=self.user_a,
+            amount_borrowed=Decimal('200.00'),
+            interest_rate=Decimal('0.00'),
+            num_installments=1,
+            loan_date=today,
+            first_payment_date=today + timedelta(days=5),
+        )
+        open_np = open_loan.payments.first()
+        err_timeline_resp = self.client.post(
+            reverse('collection-interaction-create'),
+            data={
+                'modal': '1',
+                'modal_view': 'timeline',
+                'fixed_debtor_id': self.debtor_a.pk,
+                'fixed_payment_id': open_np.pk,
+                'debtor': self.debtor_a.pk,
+                'payment': open_np.pk,
+                'channel': CollectionInteraction.CHANNEL_PHONE,
+                'outcome': CollectionInteraction.OUTCOME_PROMISED,
+                'promised_date': '',
+                'notes': '',
+            },
+            HTTP_HX_REQUEST='true',
+        )
+        self.assertEqual(err_timeline_resp.status_code, 200)
+        self.assertContains(err_timeline_resp, 'Histórico desta Promissória')
+        self.assertContains(err_timeline_resp, 'Informe a data combinada')
+
+        # Acesso direto (sem HX-Request) à timeline renderiza página completa com layout base
+        full_page_resp = self.client.get(
+            reverse('promissory-collection-timeline', args=(open_np.pk,))
+        )
+        self.assertEqual(full_page_resp.status_code, 200)
+        self.assertContains(full_page_resp, '<!DOCTYPE html>')
+        self.assertContains(full_page_resp, 'Histórico desta Promissória')
+
+        # Templates têm IDs HTML únicos por estágio (sem duplicidade id_title)
+        tpl_resp = self.client.get(reverse('collection-templates'))
+        self.assertEqual(tpl_resp.status_code, 200)
+        self.assertContains(tpl_resp, 'id="id_preventive_title"')
+        self.assertContains(tpl_resp, 'id="id_due_today_title"')
+        self.assertContains(tpl_resp, 'id="id_overdue_title"')

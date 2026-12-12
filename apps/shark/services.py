@@ -1,17 +1,19 @@
 from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 
-from django.db.models import Count, Q, Sum
+from django.db.models import Count, DecimalField, IntegerField, OuterRef, Q, Subquery, Sum, Value
+from django.db.models.functions import Coalesce
 from django.urls import reverse
 from django.utils import timezone
 
 from apps.customers.models import Debtor, TrustScoreEvent
-from apps.loans.models import Loan, LoanPayment, LoanPaymentQuerySet
+from apps.loans.models import CollectionInteraction, Loan, LoanPayment, LoanPaymentQuerySet
 from apps.users.cache import (
     get_cached_shark_briefing,
     get_company_cache_version,
     set_cached_shark_briefing,
 )
+from apps.users.models import Company
 
 TWO_PLACES = Decimal('0.01')
 
@@ -123,20 +125,160 @@ class SharkAdvisorService:
                     }
                 )
 
-        # 2) Pedidos de Empréstimo Pendentes (SQL aggregate + LIMIT 1)
+        # 2) Pedidos Pendentes + Promessas de Pagamento (hoje / quebradas) em 1 única query SQL
         pending_qs = Loan.objects.filter(
             company=company,
             status=Loan.STATUS_PENDING_APPROVAL,
         )
-        proposal_stats = pending_qs.aggregate(
-            pending_count=Count('id'),
-            pending_volume=Sum('amount_borrowed'),
-        )
-        pending_proposals_count = proposal_stats['pending_count'] or 0
-        if pending_proposals_count > 0:
-            proposals_volume = (proposal_stats['pending_volume'] or Decimal('0.00')).quantize(
-                TWO_PLACES, rounding=ROUND_HALF_UP
+        money_field = DecimalField(max_digits=14, decimal_places=2)
+        pending_count_sq = (
+            Loan.objects.filter(
+                company_id=OuterRef('pk'),
+                status=Loan.STATUS_PENDING_APPROVAL,
             )
+            .values('company_id')
+            .annotate(c=Count('id'))
+            .values('c')
+            .order_by()[:1]
+        )
+        pending_volume_sq = (
+            Loan.objects.filter(
+                company_id=OuterRef('pk'),
+                status=Loan.STATUS_PENDING_APPROVAL,
+            )
+            .values('company_id')
+            .annotate(v=Sum('amount_borrowed'))
+            .values('v')
+            .order_by()[:1]
+        )
+        broken_ptp_sq = (
+            CollectionInteraction.objects.filter(company_id=OuterRef('pk'))
+            .broken_promises(today)
+            .values('company_id')
+            .annotate(c=Count('id'))
+            .values('c')
+            .order_by()[:1]
+        )
+        due_today_ptp_sq = (
+            CollectionInteraction.objects.filter(company_id=OuterRef('pk'))
+            .due_today_promises(today)
+            .values('company_id')
+            .annotate(c=Count('id'))
+            .values('c')
+            .order_by()[:1]
+        )
+        company_stats = (
+            Company.objects.filter(pk=company.pk)
+            .annotate(
+                pending_count=Coalesce(
+                    Subquery(pending_count_sq, output_field=IntegerField()),
+                    Value(0),
+                ),
+                pending_volume=Coalesce(
+                    Subquery(pending_volume_sq, output_field=money_field),
+                    Value(Decimal('0.00'), output_field=money_field),
+                ),
+                broken_promises_count=Coalesce(
+                    Subquery(broken_ptp_sq, output_field=IntegerField()),
+                    Value(0),
+                ),
+                promises_due_today_count=Coalesce(
+                    Subquery(due_today_ptp_sq, output_field=IntegerField()),
+                    Value(0),
+                ),
+            )
+            .values(
+                'pending_count',
+                'pending_volume',
+                'broken_promises_count',
+                'promises_due_today_count',
+            )
+            .first()
+            or {}
+        )
+        pending_proposals_count = company_stats.get('pending_count') or 0
+        broken_promises_count = company_stats.get('broken_promises_count') or 0
+        promises_due_today_count = company_stats.get('promises_due_today_count') or 0
+
+        if broken_promises_count > 0:
+            oldest_broken = (
+                CollectionInteraction.objects.filter(company=company)
+                .broken_promises(today)
+                .select_related('debtor', 'payment')
+                .order_by('promised_date', 'id')
+                .first()
+            )
+            if oldest_broken is not None:
+                days_broken = max(1, (today - oldest_broken.promised_date).days)
+                plural_bp = (
+                    'promessa de pagamento quebrada'
+                    if broken_promises_count == 1
+                    else 'promessas de pagamento quebradas'
+                )
+                amount_hint = (
+                    f' ({_fmt_brl(oldest_broken.promised_amount)})'
+                    if oldest_broken.promised_amount
+                    else ''
+                )
+                messages_list.append(
+                    {
+                        'id': (
+                            f'ptp-broken-{company.id}-{broken_promises_count}-'
+                            f'{today.isoformat()}'
+                        ),
+                        'category': 'promise_broken',
+                        'category_label': 'Promessa Quebrada',
+                        'severity': 'critical',
+                        'mood': 'angry',
+                        'text': (
+                            f'Olho vivo, chefe! Temos {broken_promises_count} {plural_bp}. '
+                            f'{oldest_broken.debtor.name}{amount_hint} prometeu para '
+                            f'{oldest_broken.promised_date.strftime("%d/%m/%Y")} '
+                            f'({days_broken}d atrás) e ainda não regularizou.'
+                        ),
+                        'cta_label': 'Abrir cobranças',
+                        'cta_url': f"{reverse('collection-center')}?tab=promises",
+                    }
+                )
+
+        if promises_due_today_count > 0:
+            first_ptp_today = (
+                CollectionInteraction.objects.filter(company=company)
+                .due_today_promises(today)
+                .select_related('debtor', 'payment')
+                .order_by('id')
+                .first()
+            )
+            if first_ptp_today is not None:
+                plural_ptp = (
+                    'promessa de pagamento vence'
+                    if promises_due_today_count == 1
+                    else 'promessas de pagamento vencem'
+                )
+                messages_list.append(
+                    {
+                        'id': (
+                            f'ptp-today-{company.id}-{promises_due_today_count}-'
+                            f'{today.isoformat()}'
+                        ),
+                        'category': 'promise_today',
+                        'category_label': 'Promessa Hoje',
+                        'severity': 'high',
+                        'mood': 'alert',
+                        'text': (
+                            f'Acompanhamento de hoje: {promises_due_today_count} {plural_ptp} '
+                            f'hoje (ex.: {first_ptp_today.debtor.name}). '
+                            'Confirme o PIX na Central de Cobrança!'
+                        ),
+                        'cta_label': 'Ver promessas',
+                        'cta_url': f"{reverse('collection-center')}?tab=promises",
+                    }
+                )
+
+        if pending_proposals_count > 0:
+            proposals_volume = (
+                company_stats.get('pending_volume') or Decimal('0.00')
+            ).quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
             first_prop = pending_qs.select_related('debtor').order_by('requested_at', 'id').first()
             if first_prop is not None:
                 if pending_proposals_count == 1:
@@ -256,6 +398,8 @@ class SharkAdvisorService:
             'overdue_total': str(overdue_total),
             'pending_proposals_count': pending_proposals_count,
             'due_today_count': due_today_count,
+            'broken_promises_count': broken_promises_count,
+            'promises_due_today_count': promises_due_today_count,
         }
 
     @classmethod
@@ -280,6 +424,8 @@ class SharkAdvisorService:
         overdue_total = Decimal(str(raw['overdue_total']))
         pending_proposals_count = raw['pending_proposals_count']
         due_today_count = raw['due_today_count']
+        broken_promises_count = raw.get('broken_promises_count', 0)
+        promises_due_today_count = raw.get('promises_due_today_count', 0)
 
         # Filtra mensagens dispensadas pelo usuário hoje
         visible_messages = [m for m in messages_list if m['id'] not in dismissed]
@@ -321,7 +467,13 @@ class SharkAdvisorService:
         else:
             mood = 'calm'
 
-        total_pending_count = overdue_count + pending_proposals_count + due_today_count
+        total_pending_count = (
+            overdue_count
+            + pending_proposals_count
+            + due_today_count
+            + broken_promises_count
+            + promises_due_today_count
+        )
 
         return {
             'company': company.name,
@@ -333,6 +485,8 @@ class SharkAdvisorService:
                 'overdue_total': float(overdue_total),
                 'pending_proposals_count': pending_proposals_count,
                 'due_today_count': due_today_count,
+                'broken_promises_count': broken_promises_count,
+                'promises_due_today_count': promises_due_today_count,
             },
             'messages': visible_messages,
         }

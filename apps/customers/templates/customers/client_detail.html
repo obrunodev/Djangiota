@@ -194,6 +194,26 @@
             </p>
             {% endif %}
         </section>
+
+        <!-- Timeline de Cobrança & Promessas -->
+        <section class="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-xs">
+            <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-6 py-4">
+                <div>
+                    <h2 class="text-sm font-bold text-slate-900">Timeline de Cobrança &amp; Promessas</h2>
+                    <p class="text-xs text-slate-500">Histórico de lembretes WhatsApp, ligações e acordos verbais com {{ debtor.name }}</p>
+                </div>
+                <a
+                    href="{% url 'collection-interaction-create' %}?debtor={{ debtor.pk }}&next={{ request.get_full_path|urlencode }}"
+                    hx-get="{% url 'collection-interaction-create' %}?modal=1&debtor={{ debtor.pk }}&next={{ request.get_full_path|urlencode }}"
+                    hx-target="#collection-modal-host"
+                    hx-swap="innerHTML"
+                    class="inline-flex min-h-[40px] sm:min-h-[36px] items-center rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-900 transition hover:bg-emerald-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
+                >
+                    + Registrar contato / promessa
+                </a>
+            </div>
+            {% include 'loans/partials/collection_timeline_items.html' with interactions=collection_interactions %}
+        </section>
     </div>
 
     <!-- Lateral: Medidor de Confiança + Ajuste Manual + Cadastro -->
@@ -361,4 +381,7 @@
         </section>
     </div>
 </div>
+
+<!-- Container do Modal HTMX de CRM de Cobrança -->
+<div id="collection-modal-host"></div>
 {% endblock %}

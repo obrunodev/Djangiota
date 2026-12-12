@@ -389,6 +389,85 @@ class SharkAdvisorApiTest(TestCase):
         after_del = self.client.get(reverse('shark:briefing')).json()
         self.assertNotIn('VIP Tempor', json.dumps(after_del))
 
+    def test_shark_alerts_on_promises_due_today_and_broken_with_isolation(self):
+        from apps.loans.models import CollectionInteraction
+        from apps.loans.services.collections import CollectionService
+
+        today = date.today()
+        self.client.login(username='boss', password='password123')
+        session = self.client.session
+        session['current_company_id'] = self.company_a.id
+        session.save()
+
+        # Promessa quebrada na empresa B NÃO vaza para empresa A
+        CollectionService.record_interaction(
+            company=self.company_b,
+            debtor=self.debtor_b,
+            channel=CollectionInteraction.CHANNEL_WHATSAPP,
+            outcome=CollectionInteraction.OUTCOME_PROMISED,
+            promised_date=today - timedelta(days=2),
+            promised_amount=Decimal('500.00'),
+            user=self.user,
+        )
+        resp_calm = self.client.get(reverse('shark:briefing')).json()
+        self.assertEqual(resp_calm['mood'], 'calm')
+        self.assertEqual(resp_calm['summary']['broken_promises_count'], 0)
+        self.assertEqual(resp_calm['summary']['promises_due_today_count'], 0)
+        self.assertNotIn('Cliente B Secreto', json.dumps(resp_calm))
+
+        # Promessa vencendo hoje na empresa A -> mood 'alert', category 'promise_today'
+        ptp_today = CollectionService.record_interaction(
+            company=self.company_a,
+            debtor=self.debtor_a,
+            channel=CollectionInteraction.CHANNEL_PHONE,
+            outcome=CollectionInteraction.OUTCOME_PROMISED,
+            promised_date=today,
+            promised_amount=Decimal('320.00'),
+            user=self.user,
+        )
+        resp_today = self.client.get(reverse('shark:briefing')).json()
+        self.assertEqual(resp_today['mood'], 'alert')
+        self.assertEqual(resp_today['summary']['promises_due_today_count'], 1)
+        self.assertEqual(resp_today['messages'][0]['category'], 'promise_today')
+
+        # Promessa quebrada na empresa A -> mood 'angry', category 'promise_broken'
+        loan_a = emit_bordero_directly(
+            company=self.company_a,
+            debtor=self.debtor_a,
+            user=self.user,
+            amount_borrowed=Decimal('450.00'),
+            interest_rate=Decimal('0.00'),
+            num_installments=1,
+            loan_date=today - timedelta(days=20),
+            first_payment_date=today + timedelta(days=10),
+        )
+        CollectionService.record_interaction(
+            company=self.company_a,
+            debtor=self.debtor_a,
+            payment=loan_a.payments.first(),
+            channel=CollectionInteraction.CHANNEL_WHATSAPP,
+            outcome=CollectionInteraction.OUTCOME_PROMISED,
+            promised_date=today - timedelta(days=1),
+            promised_amount=Decimal('450.00'),
+            user=self.user,
+        )
+        resp_broken = self.client.get(reverse('shark:briefing')).json()
+        self.assertEqual(resp_broken['mood'], 'angry')
+        self.assertEqual(resp_broken['summary']['broken_promises_count'], 1)
+        categories = [m['category'] for m in resp_broken['messages']]
+        self.assertIn('promise_broken', categories)
+        self.assertIn('promise_today', categories)
+
+        # Resolver promessa invalida cache imediatamente
+        CollectionService.resolve_promise(
+            company=self.company_a,
+            interaction=ptp_today,
+            resolution=CollectionInteraction.RESOLUTION_FULFILLED,
+            user=self.user,
+        )
+        resp_after_resolve = self.client.get(reverse('shark:briefing')).json()
+        self.assertEqual(resp_after_resolve['summary']['promises_due_today_count'], 0)
+
 
 class SeedDemoCommandTest(TestCase):
     def test_seed_demo_populates_both_companies_cleanly(self):

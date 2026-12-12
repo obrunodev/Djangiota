@@ -1,0 +1,383 @@
+{% extends "base.html" %}
+{% load currency_tags %}
+
+{% block title %}Central de Cobrança — Djangiota{% endblock %}
+{% block page_eyebrow %}Gestão de Cobrança{% endblock %}
+{% block page_title %}Central de Cobrança do Dia{% endblock %}
+
+{% block page_actions %}
+<div class="flex flex-wrap items-center gap-2">
+    <a
+        href="{% url 'collection-templates' %}"
+        class="inline-flex min-h-[40px] sm:min-h-[36px] items-center rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-xs transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400"
+    >
+        Modelos de Mensagem
+    </a>
+    <a
+        href="{% url 'collection-interaction-create' %}?next={{ request.get_full_path|urlencode }}"
+        hx-get="{% url 'collection-interaction-create' %}?modal=1&next={{ request.get_full_path|urlencode }}"
+        hx-target="#collection-modal-host"
+        hx-swap="innerHTML"
+        class="inline-flex min-h-[40px] sm:min-h-[36px] items-center gap-1.5 rounded-xl bg-emerald-700 px-4 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 focus-visible:ring-offset-2"
+    >
+        + Registrar contato / promessa
+    </a>
+</div>
+{% endblock %}
+
+{% block content %}
+<!-- Faixa Consolidada da Fila do Dia -->
+<div class="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200/80 bg-white px-5 py-3.5 shadow-xs text-xs">
+    <p class="font-medium text-slate-700">
+        Fila priorizada para hoje (<strong class="text-slate-900">{{ today|date:"d/m/Y" }}</strong>):
+        <strong class="text-slate-900">{{ queue.total_actionable_count }} pendência{{ queue.total_actionable_count|pluralize }}</strong>
+    </p>
+    <p class="font-semibold text-slate-700">
+        Volume total em cobrança hoje: <strong class="text-sm font-extrabold text-slate-900">{{ queue.total_actionable_amount|brl }}</strong>
+    </p>
+</div>
+
+<!-- KPIs da Fila Priorizada -->
+<section aria-label="Resumo da fila de cobrança" class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+    <a
+        href="?tab=promises{% if search %}&search={{ search|urlencode }}{% endif %}"
+        class="min-w-0 rounded-2xl border {% if queue.broken_promises_count %}border-rose-300 bg-rose-50/50{% elif queue.promises_due_today_count %}border-amber-300 bg-amber-50/50{% else %}border-slate-200/80 bg-white{% endif %} p-5 shadow-xs transition hover:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
+    >
+        <span class="text-xs font-semibold uppercase tracking-wider text-slate-600">1. Promessas hoje / quebradas</span>
+        <p class="mt-2 text-2xl font-extrabold {% if queue.broken_promises_count %}text-rose-700{% elif queue.promises_due_today_count %}text-amber-800{% else %}text-slate-900{% endif %}">
+            {{ queue.promises_due_or_broken|length }}
+        </p>
+        <p class="mt-1 text-xs text-slate-600">
+            {{ queue.broken_promises_count }} quebrada{{ queue.broken_promises_count|pluralize }} • {{ queue.promises_due_today_count }} para hoje
+        </p>
+    </a>
+
+    <a
+        href="?tab=overdue{% if search %}&search={{ search|urlencode }}{% endif %}"
+        class="min-w-0 rounded-2xl border {% if queue.overdue_no_contact_count %}border-rose-200 bg-white{% else %}border-slate-200/80 bg-white{% endif %} p-5 shadow-xs transition hover:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
+    >
+        <span class="text-xs font-semibold uppercase tracking-wider text-slate-600">2. Atrasados sem contato</span>
+        <p class="mt-2 text-2xl font-extrabold {% if queue.overdue_no_contact_count %}text-rose-700{% else %}text-emerald-700{% endif %}">
+            {{ queue.overdue_no_contact_count }}
+        </p>
+        <p class="mt-1 text-xs text-slate-600">Títulos vencidos sem retorno há mais de 3 dias</p>
+    </a>
+
+    <a
+        href="?tab=due_today{% if search %}&search={{ search|urlencode }}{% endif %}"
+        class="min-w-0 rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs transition hover:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
+    >
+        <span class="text-xs font-semibold uppercase tracking-wider text-slate-600">3. Vencem hoje</span>
+        <p class="mt-2 text-2xl font-extrabold {% if queue.due_today_count %}text-amber-800{% else %}text-slate-900{% endif %}">
+            {{ queue.due_today_count }}
+        </p>
+        <p class="mt-1 text-xs text-slate-600">Lembrete no dia do vencimento</p>
+    </a>
+
+    <a
+        href="?tab=preventive{% if search %}&search={{ search|urlencode }}{% endif %}"
+        class="min-w-0 rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs transition hover:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
+    >
+        <span class="text-xs font-semibold uppercase tracking-wider text-slate-600">4. Preventivo (próximos 2 dias)</span>
+        <p class="mt-2 text-2xl font-extrabold text-sky-800">{{ queue.preventive_d2_count }}</p>
+        <p class="mt-1 text-xs text-slate-600">Vencem amanhã ou em 2 dias</p>
+    </a>
+</section>
+
+<!-- Abas e Busca -->
+<div class="space-y-4">
+    <nav aria-label="Filtros da fila de cobrança" class="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-2.5">
+        <a href="?tab=all{% if search %}&search={{ search|urlencode }}{% endif %}" {% if tab == 'all' %}aria-current="page"{% endif %} class="inline-flex min-h-[40px] sm:min-h-[36px] items-center rounded-xl px-3.5 py-1.5 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 {% if tab == 'all' %}bg-abyss-900 text-white{% else %}text-slate-600 hover:bg-slate-100{% endif %}">
+            Prioridade do dia ({{ queue.total_actionable_count }})
+        </a>
+        <a href="?tab=promises{% if search %}&search={{ search|urlencode }}{% endif %}" {% if tab == 'promises' %}aria-current="page"{% endif %} class="inline-flex min-h-[40px] sm:min-h-[36px] items-center rounded-xl px-3.5 py-1.5 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-600 {% if tab == 'promises' %}bg-rose-700 text-white{% else %}bg-rose-50 text-rose-800 hover:bg-rose-100{% endif %}">
+            Promessas ({{ queue.promises_due_or_broken|length }})
+        </a>
+        <a href="?tab=overdue{% if search %}&search={{ search|urlencode }}{% endif %}" {% if tab == 'overdue' %}aria-current="page"{% endif %} class="inline-flex min-h-[40px] sm:min-h-[36px] items-center rounded-xl px-3.5 py-1.5 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-600 {% if tab == 'overdue' %}bg-rose-700 text-white{% else %}text-slate-600 hover:bg-slate-100{% endif %}">
+            Atrasados sem contato ({{ queue.overdue_no_contact_count }})
+        </a>
+        <a href="?tab=due_today{% if search %}&search={{ search|urlencode }}{% endif %}" {% if tab == 'due_today' %}aria-current="page"{% endif %} class="inline-flex min-h-[40px] sm:min-h-[36px] items-center rounded-xl px-3.5 py-1.5 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600 {% if tab == 'due_today' %}bg-amber-700 text-white{% else %}bg-amber-50 text-amber-900 hover:bg-amber-100{% endif %}">
+            Vencem hoje ({{ queue.due_today_count }})
+        </a>
+        <a href="?tab=preventive{% if search %}&search={{ search|urlencode }}{% endif %}" {% if tab == 'preventive' %}aria-current="page"{% endif %} class="inline-flex min-h-[40px] sm:min-h-[36px] items-center rounded-xl px-3.5 py-1.5 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-600 {% if tab == 'preventive' %}bg-sky-700 text-white{% else %}text-slate-600 hover:bg-slate-100{% endif %}">
+            Preventivo ({{ queue.preventive_d2_count }})
+        </a>
+        <a href="?tab=scheduled{% if search %}&search={{ search|urlencode }}{% endif %}" {% if tab == 'scheduled' %}aria-current="page"{% endif %} class="inline-flex min-h-[40px] sm:min-h-[36px] items-center rounded-xl px-3.5 py-1.5 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-600 {% if tab == 'scheduled' %}bg-sky-700 text-white{% else %}text-slate-600 hover:bg-slate-100{% endif %}">
+            Agendadas ({{ queue.scheduled_promises_count }})
+        </a>
+        <a href="?tab=history{% if search %}&search={{ search|urlencode }}{% endif %}" {% if tab == 'history' %}aria-current="page"{% endif %} class="inline-flex min-h-[40px] sm:min-h-[36px] items-center rounded-xl px-3.5 py-1.5 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 {% if tab == 'history' %}bg-abyss-900 text-white{% else %}text-slate-600 hover:bg-slate-100{% endif %}">
+            Histórico geral
+        </a>
+    </nav>
+
+    <div class="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs">
+        <form method="get" class="flex flex-wrap items-center gap-3">
+            <input type="hidden" name="tab" value="{{ tab }}" />
+            <label for="collection-search-input" class="sr-only">Buscar na fila de cobrança por cliente, promissória, borderô ou anotação</label>
+            <input
+                id="collection-search-input"
+                type="search"
+                name="search"
+                value="{{ search }}"
+                placeholder="Filtrar por cliente, nota promissória (NP), borderô (BRD) ou anotação..."
+                class="flex-1 min-w-[200px] rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
+            />
+            <button type="submit" class="inline-flex min-h-[40px] items-center rounded-xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white transition hover:bg-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-600 focus-visible:ring-offset-1">
+                Filtrar
+            </button>
+            {% if search %}
+            <a href="?tab={{ tab }}" class="inline-flex min-h-[40px] items-center rounded-xl border border-slate-200 px-3.5 py-2 text-sm text-slate-600 transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400">
+                Limpar
+            </a>
+            {% endif %}
+        </form>
+    </div>
+</div>
+
+{% if tab == 'history' %}
+<section class="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-xs">
+    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-5 sm:px-6 py-4">
+        <div>
+            <h2 class="text-base font-bold text-slate-900">Histórico Geral de Cobranças</h2>
+            <p class="text-xs text-slate-500">Todos os envios via WhatsApp, ligações, régua automática e promessas registradas na carteira</p>
+        </div>
+    </div>
+    {% include 'loans/partials/collection_timeline_items.html' with interactions=history_interactions show_debtor=True empty_message="Nenhuma interação de cobrança registrada nesta carteira ainda." %}
+</section>
+{% include 'components/pagination.html' %}
+
+{% elif tab == 'scheduled' %}
+<section class="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-xs">
+    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-5 sm:px-6 py-4">
+        <div>
+            <h2 class="text-base font-bold text-slate-900">Promessas Agendadas (Futuras)</h2>
+            <p class="text-xs text-slate-500">Acordos verbais com data prometida posterior a hoje ({{ today|date:"d/m/Y" }})</p>
+        </div>
+        <span class="rounded-full bg-sky-100 px-2.5 py-0.5 text-xs font-bold text-sky-900">{{ queue.scheduled_promises_count }}</span>
+    </div>
+    {% include 'loans/partials/collection_timeline_items.html' with interactions=queue.scheduled_promises show_debtor=True empty_message="Nenhuma promessa futura agendada no momento." %}
+</section>
+
+{% else %}
+    {% if tab == 'all' and queue.total_actionable_count == 0 %}
+        {% include 'components/empty_state.html' with title='Fila de cobrança do dia zerada!' description='Não há promessas pendentes para hoje ou quebradas, títulos atrasados sem contato há mais de 3 dias, vencimentos de hoje ou lembretes preventivos.' %}
+    {% endif %}
+
+    <!-- Prioridade 1: Promessas vencendo hoje ou quebradas -->
+    {% if tab == 'all' and queue.promises_due_or_broken or tab == 'promises' %}
+    <section class="overflow-hidden rounded-2xl border border-rose-200/90 bg-white shadow-xs">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-rose-100 bg-rose-50/60 px-5 sm:px-6 py-3.5">
+            <div class="min-w-0">
+                <h2 class="text-sm font-extrabold text-rose-950">Prioridade 1 — Promessas de Pagamento (Quebradas / Hoje)</h2>
+                <p class="text-xs text-rose-900/90">Clientes que combinaram data de pagamento vencida ou para hoje ({{ today|date:"d/m/Y" }})</p>
+            </div>
+            <span class="rounded-full bg-rose-700 px-2.5 py-0.5 text-xs font-bold text-white">{{ queue.promises_due_or_broken|length }}</span>
+        </div>
+
+        {% if queue.promises_due_or_broken %}
+        <div class="divide-y divide-slate-100">
+            {% for ptp in queue.promises_due_or_broken %}
+            <article class="px-4 sm:px-6 py-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <div class="min-w-0 space-y-1">
+                    <div class="flex flex-wrap items-center gap-2">
+                        {% if ptp.promise_state == 'broken' %}
+                        <span class="rounded-full bg-rose-100 px-2.5 py-0.5 text-[11px] font-bold text-rose-800">
+                            Quebrada há {{ ptp.promise_days_overdue }}d
+                        </span>
+                        {% else %}
+                        <span class="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-bold text-amber-900">
+                            Prometido para hoje
+                        </span>
+                        {% endif %}
+                        <a href="{% url 'customers:client_detail' ptp.debtor_id %}" class="text-sm font-bold text-slate-900 hover:text-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 rounded">
+                            {{ ptp.debtor.name }}
+                        </a>
+                        {% if ptp.payment %}
+                        <a href="{% url 'loan-detail' ptp.payment.loan_id %}" class="rounded bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-700 hover:text-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600">
+                            {{ ptp.payment.display_code }}
+                        </a>
+                        {% endif %}
+                    </div>
+                    <p class="text-xs text-slate-700">
+                        Data prometida: <strong>{{ ptp.promised_date|date:"d/m/Y" }}</strong>
+                        {% if ptp.promised_amount %} • Prometido: <strong class="text-emerald-800">{{ ptp.promised_amount|brl }}</strong>{% endif %}
+                        {% if ptp.payment %} • Saldo em aberto: <strong>{{ ptp.payment.remaining_amount|brl }}</strong>{% endif %}
+                    </p>
+                    {% if ptp.notes %}
+                    <p class="text-xs text-slate-600 break-words">{{ ptp.notes }}</p>
+                    {% endif %}
+                </div>
+
+                <div class="flex flex-wrap items-center gap-1.5 lg:shrink-0">
+                    {% if ptp.payment and ptp.payment.is_open %}
+                    <a
+                        href="{% url 'promissory-settle' ptp.payment.pk %}"
+                        hx-get="{% url 'promissory-settle' ptp.payment.pk %}?modal=1&next={{ request.get_full_path|urlencode }}"
+                        hx-target="#quick-settle-modal-host"
+                        hx-swap="innerHTML"
+                        aria-label="Baixar parcela {{ ptp.payment.display_code }} de {{ ptp.debtor.name }} (encerra a promessa automaticamente)"
+                        title="Registrar recebimento financeiro (encerra a promessa automaticamente)"
+                        class="inline-flex min-h-[40px] sm:min-h-[36px] items-center rounded-xl bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 focus-visible:ring-offset-1"
+                    >
+                        Baixar
+                    </a>
+                    {% if ptp.debtor.whatsapp %}
+                    <a
+                        href="{% url 'promissory-whatsapp' ptp.payment.pk %}"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        aria-label="Cobrar {{ ptp.debtor.name }} no WhatsApp referente a {{ ptp.payment.display_code }}"
+                        class="inline-flex min-h-[40px] sm:min-h-[36px] items-center rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-900 transition hover:bg-emerald-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
+                    >
+                        WhatsApp
+                    </a>
+                    {% endif %}
+                    {% elif ptp.debtor.whatsapp_link %}
+                    <a
+                        href="{{ ptp.debtor.whatsapp_link }}"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        aria-label="Abrir WhatsApp de {{ ptp.debtor.name }}"
+                        class="inline-flex min-h-[40px] sm:min-h-[36px] items-center rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-900 transition hover:bg-emerald-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
+                    >
+                        WhatsApp
+                    </a>
+                    {% endif %}
+
+                    <a
+                        href="{% url 'collection-interaction-create' %}?debtor={{ ptp.debtor_id }}{% if ptp.payment_id %}&payment={{ ptp.payment_id }}{% endif %}&reschedule=1&next={{ request.get_full_path|urlencode }}"
+                        hx-get="{% url 'collection-interaction-create' %}?modal=1&debtor={{ ptp.debtor_id }}{% if ptp.payment_id %}&payment={{ ptp.payment_id }}{% endif %}&reschedule=1&next={{ request.get_full_path|urlencode }}"
+                        hx-target="#collection-modal-host"
+                        hx-swap="innerHTML"
+                        aria-label="Reagendar promessa ou registrar contato para {{ ptp.debtor.name }}"
+                        class="inline-flex min-h-[40px] sm:min-h-[36px] items-center rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400"
+                    >
+                        Reagendar / Contato
+                    </a>
+
+                    {% if not ptp.payment %}
+                    <form
+                        method="post"
+                        action="{% url 'collection-promise-resolve' ptp.pk %}"
+                        x-data="{ busy: false }"
+                        @submit="if (busy) { $event.preventDefault(); return; } busy = true"
+                        @pageshow.window="busy = false"
+                    >
+                        {% csrf_token %}
+                        <input type="hidden" name="resolution" value="fulfilled" />
+                        <input type="hidden" name="next" value="{{ request.get_full_path }}" />
+                        <button
+                            type="submit"
+                            :disabled="busy"
+                            aria-label="Marcar promessa geral de {{ ptp.debtor.name }} como cumprida"
+                            title="Encerra o lembrete da promessa geral sem alterar parcelas financeiras"
+                            class="inline-flex min-h-[40px] sm:min-h-[36px] items-center rounded-xl border border-emerald-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-emerald-800 transition hover:bg-emerald-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 disabled:opacity-60"
+                        >
+                            Marcar cumprida
+                        </button>
+                    </form>
+                    {% endif %}
+
+                    <form
+                        method="post"
+                        action="{% url 'collection-promise-resolve' ptp.pk %}"
+                        x-data="{ busy: false }"
+                        @submit="if (busy) { $event.preventDefault(); return; } busy = true"
+                        @pageshow.window="busy = false"
+                    >
+                        {% csrf_token %}
+                        <input type="hidden" name="resolution" value="cancelled" />
+                        <input type="hidden" name="next" value="{{ request.get_full_path }}" />
+                        <button
+                            type="submit"
+                            :disabled="busy"
+                            aria-label="Cancelar promessa de pagamento de {{ ptp.debtor.name }}"
+                            class="inline-flex min-h-[40px] sm:min-h-[36px] items-center rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 disabled:opacity-60"
+                        >
+                            Cancelar promessa
+                        </button>
+                    </form>
+                </div>
+            </article>
+            {% endfor %}
+        </div>
+        {% else %}
+        <p class="px-6 py-8 text-center text-sm text-slate-500">Nenhuma promessa vencendo hoje ou quebrada.</p>
+        {% endif %}
+    </section>
+    {% endif %}
+
+    <!-- Prioridade 2: Atrasados sem contato há > 3 dias -->
+    {% if tab == 'all' and queue.overdue_no_contact or tab == 'overdue' %}
+    <section class="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-xs">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50/80 px-5 sm:px-6 py-3.5">
+            <div class="min-w-0">
+                <h2 class="text-sm font-extrabold text-slate-900">Prioridade 2 — Atrasados sem contato há mais de 3 dias</h2>
+                <p class="text-xs text-slate-600">Promissórias vencidas que não têm promessa aberta e estão sem registro de cobrança recente</p>
+            </div>
+            <span class="rounded-full bg-rose-100 px-2.5 py-0.5 text-xs font-bold text-rose-800">{{ queue.overdue_no_contact_count }}</span>
+        </div>
+
+        {% if queue.overdue_no_contact %}
+        <div class="divide-y divide-slate-100">
+            {% for payment in queue.overdue_no_contact %}
+            {% include 'loans/partials/collection_queue_payment_row.html' with payment=payment priority_variant='rose' %}
+            {% endfor %}
+        </div>
+        {% else %}
+        <p class="px-6 py-8 text-center text-sm text-slate-500">Nenhum título atrasado sem contato nos últimos 3 dias.</p>
+        {% endif %}
+    </section>
+    {% endif %}
+
+    <!-- Prioridade 3: Vencem hoje -->
+    {% if tab == 'all' and queue.due_today or tab == 'due_today' %}
+    <section class="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-xs">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-amber-50/50 px-5 sm:px-6 py-3.5">
+            <div class="min-w-0">
+                <h2 class="text-sm font-extrabold text-slate-900">Prioridade 3 — Vencimentos de Hoje</h2>
+                <p class="text-xs text-slate-600">Envie lembrete com PIX Copia e Cola para maximizar a pontualidade</p>
+            </div>
+            <span class="rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-bold text-amber-900">{{ queue.due_today_count }}</span>
+        </div>
+
+        {% if queue.due_today %}
+        <div class="divide-y divide-slate-100">
+            {% for payment in queue.due_today %}
+            {% include 'loans/partials/collection_queue_payment_row.html' with payment=payment priority_variant='amber' %}
+            {% endfor %}
+        </div>
+        {% else %}
+        <p class="px-6 py-8 text-center text-sm text-slate-500">Nenhuma nota promissória vencendo hoje sem promessa registrada.</p>
+        {% endif %}
+    </section>
+    {% endif %}
+
+    <!-- Prioridade 4: Preventivo (próximos 2 dias) -->
+    {% if tab == 'all' and queue.preventive_d2 or tab == 'preventive' %}
+    <section class="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-xs">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-sky-50/50 px-5 sm:px-6 py-3.5">
+            <div class="min-w-0">
+                <h2 class="text-sm font-extrabold text-slate-900">Prioridade 4 — Lembrete Preventivo (Próximos 2 dias)</h2>
+                <p class="text-xs text-slate-600">Antecipe o contato para parcelas com vencimento amanhã ou em 2 dias</p>
+            </div>
+            <span class="rounded-full bg-sky-100 px-2.5 py-0.5 text-xs font-bold text-sky-900">{{ queue.preventive_d2_count }}</span>
+        </div>
+
+        {% if queue.preventive_d2 %}
+        <div class="divide-y divide-slate-100">
+            {% for payment in queue.preventive_d2 %}
+            {% include 'loans/partials/collection_queue_payment_row.html' with payment=payment priority_variant='sky' %}
+            {% endfor %}
+        </div>
+        {% else %}
+        <p class="px-6 py-8 text-center text-sm text-slate-500">Nenhum vencimento preventivo nos próximos 2 dias.</p>
+        {% endif %}
+    </section>
+    {% endif %}
+{% endif %}
+
+<!-- Containers dos Modais HTMX -->
+<div id="collection-modal-host"></div>
+<div id="quick-settle-modal-host"></div>
+{% endblock %}

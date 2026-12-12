@@ -35,13 +35,29 @@ from .forms import (
     BorderoEarlyPayoffForm,
     BorderoForm,
     BorderoRenegotiationForm,
+    CollectionInteractionForm,
+    CollectionTemplateForm,
     PromissoryBatchSettleForm,
     PromissorySettleForm,
     ProposalRejectForm,
     parse_brl_decimal_str,
 )
-from .models import Loan, LoanPayment, LoanPaymentQuerySet, PaymentTransaction
+from .models import (
+    CollectionInteraction,
+    CollectionTemplate,
+    Loan,
+    LoanPayment,
+    LoanPaymentQuerySet,
+    PaymentTransaction,
+)
 from .services.calculator import BorderoCalculatorService, add_months
+from .services.collections import (
+    DEFAULT_COLLECTION_TEMPLATES,
+    PLACEHOLDER_HELP,
+    CollectionQueueService,
+    CollectionService,
+    CollectionTemplateService,
+)
 from .services.operations import (
     approve_proposal,
     calculate_renegotiation_summary,
@@ -59,7 +75,7 @@ from .services.payments import (
     calculate_early_payoff_quote,
     ensure_overdue_synced,
 )
-from .services.pix import PixChargeService
+from .services.pix import PixChargeService, format_pix_key_display
 from .templatetags.currency_tags import format_brl, format_brl_compact
 from .utils.currency_words import currency_to_words_ptbr, date_to_words_ptbr
 from .validators import ALLOWED_PROOF_CONTENT_TYPES
@@ -590,12 +606,24 @@ class LoanDetailView(CompanyScopedQuerysetMixin, DetailView):
     context_object_name = 'loan'
 
     def get_queryset(self):
-        return super().get_queryset().select_related(
-            'debtor',
-            'reviewed_by',
-            'cancelled_by',
-            'parent_loan',
-            'renegotiated_by',
+        return (
+            super()
+            .get_queryset()
+            .select_related(
+                'debtor',
+                'reviewed_by',
+                'cancelled_by',
+                'parent_loan',
+                'renegotiated_by',
+            )
+            .annotate(
+                has_collection_interactions=Exists(
+                    CollectionInteraction.objects.filter(
+                        company_id=OuterRef('company_id'),
+                        payment__loan_id=OuterRef('pk'),
+                    )
+                )
+            )
         )
 
     def get_context_data(self, **kwargs):
@@ -689,6 +717,23 @@ class LoanDetailView(CompanyScopedQuerysetMixin, DetailView):
                     .first()
                 )
         context['recent_receipt_tx'] = recent_tx
+
+        if getattr(loan, 'has_collection_interactions', False):
+            collection_interactions = list(
+                CollectionInteraction.objects.filter(
+                    company_id=loan.company_id,
+                    payment__loan=loan,
+                )
+                .select_related('payment', 'created_by')
+                .order_by('-created_at', '-id')[:30]
+            )
+            for ci in collection_interactions:
+                if ci.payment_id:
+                    ci.payment.loan = loan
+                ci.debtor = loan.debtor
+        else:
+            collection_interactions = []
+        context['collection_interactions'] = collection_interactions
         return context
 
 
@@ -936,8 +981,15 @@ class LoanDeleteView(CompanyScopedQuerysetMixin, DeleteView):
             return redirect('loan-detail', pk=self.object.pk)
         code = self.object.display_code
         company_id = self.object.company_id
+        with transaction.atomic():
+            payment_ids = list(self.object.payments.values_list('pk', flat=True))
+            if payment_ids:
+                CollectionService.close_open_promises_for_payments(
+                    payment_ids,
+                    resolution=CollectionInteraction.RESOLUTION_CANCELLED,
+                )
+            response = super().form_valid(form)
         messages.success(self.request, f'{code} excluído com sucesso.')
-        response = super().form_valid(form)
         invalidate_company_caches(company_id)
         return response
 
@@ -2186,6 +2238,11 @@ def promissory_whatsapp_redirect(request, pk):
             f'O cliente "{payment.loan.debtor.name}" não possui WhatsApp cadastrado.',
         )
         return redirect('loan-detail', pk=payment.loan_id)
+    CollectionService.record_whatsapp_click(
+        company=company,
+        payment=payment,
+        user=request.user,
+    )
     return HttpResponseRedirect(wa_url)
 
 
@@ -2686,5 +2743,512 @@ def global_search(request):
             'loans': loans,
             'promissories': promissories,
             'total_results': total_results,
+        },
+    )
+
+
+# ---------------------------------------------------------------------------
+# CRM de Cobrança: Central do Dia, Timeline, Promessas (PTP) e Templates
+# ---------------------------------------------------------------------------
+
+
+@company_required
+def collection_center(request):
+    """Central de Cobrança do Dia: fila priorizada de promessas, atrasos, D0 e D-2."""
+    company = resolve_current_company(request)
+    ensure_overdue_synced(company)
+    today = timezone.localdate()
+
+    valid_tabs = {'all', 'promises', 'overdue', 'due_today', 'preventive', 'scheduled', 'history'}
+    raw_tab = (request.GET.get('tab') or 'all').strip()
+    tab = raw_tab if raw_tab in valid_tabs else 'all'
+    search = (request.GET.get('search') or '').strip()
+
+    queue = CollectionQueueService.build_daily_queue(
+        company,
+        reference_date=today,
+        search=search,
+    )
+
+    history_page_obj = None
+    if tab == 'history':
+        history_qs = (
+            CollectionInteraction.objects.filter(company=company)
+            .select_related('debtor', 'payment', 'payment__loan', 'created_by')
+            .order_by('-created_at', '-id')
+        )
+        if search:
+            history_qs = history_qs.filter(
+                Q(debtor__name__icontains=search)
+                | Q(payment__promissory_code__icontains=search)
+                | Q(payment__loan__code__icontains=search)
+                | Q(notes__icontains=search)
+            )
+        history_page_obj = PrecountedPaginator(history_qs, 25).get_page(request.GET.get('page'))
+
+    return render(
+        request,
+        'loans/collection_center.html',
+        {
+            'company': company,
+            'queue': queue,
+            'tab': tab,
+            'search': search,
+            'today': today,
+            'history_interactions': history_page_obj,
+            'page_obj': history_page_obj,
+            'is_paginated': bool(history_page_obj and history_page_obj.has_other_pages()),
+        },
+    )
+
+
+def _collection_template_sample_context(company, category: str) -> dict[str, str]:
+    today = timezone.localdate()
+    if category == CollectionTemplate.CATEGORY_OVERDUE:
+        sample_due = today - timedelta(days=5)
+        days_late = '5'
+        encargos = '• Encargos estimados por atraso: R$ 11,83'
+    elif category == CollectionTemplate.CATEGORY_DUE_TODAY:
+        sample_due = today
+        days_late = '0'
+        encargos = ''
+    else:
+        sample_due = today + timedelta(days=2)
+        days_late = '0'
+        encargos = ''
+
+    pix_sample = (
+        f'Pagamento via PIX (R$ 550,00):\n'
+        f'• Chave ({company.get_pix_key_type_display() or "PIX"}): '
+        f'{format_pix_key_display(company.pix_key_type, company.pix_key)}\n'
+        '• PIX Copia e Cola:\n00020126...EXEMPLO-EMV...6304ABCD'
+        if company.has_pix_configured
+        else ''
+    )
+    return {
+        'cliente': 'Maria Clara Silva',
+        'valor': 'R$ 550,00',
+        'vencimento': sample_due.strftime('%d/%m/%Y'),
+        'parcela': '2 de 4',
+        'bordero': 'BRD-2026-0012',
+        'dias_atraso': days_late,
+        'encargos': encargos,
+        'pix': pix_sample,
+        'link': 'https://djangiota.local/promissoria/exemplo-token-seguro/',
+    }
+
+
+@company_required
+def collection_templates_manage(request):
+    """Configuração de templates de mensagens de cobrança por carteira."""
+    company = resolve_current_company(request)
+    valid_categories = {code for code, _ in CollectionTemplate.CATEGORY_CHOICES}
+    bound_forms: dict[str, CollectionTemplateForm] = {}
+
+    if request.method == 'POST':
+        action = (request.POST.get('action') or 'save').strip()
+        category = (request.POST.get('category') or '').strip()
+        if category not in valid_categories:
+            messages.error(request, 'Estágio de template inválido.')
+            return redirect('collection-templates')
+
+        if action == 'reset':
+            deleted_count, _ = CollectionTemplate.objects.filter(
+                company=company,
+                category=category,
+            ).delete()
+            if deleted_count:
+                messages.info(
+                    request,
+                    'Template restaurado para o texto padrão do sistema.',
+                )
+            else:
+                messages.info(request, 'Este estágio já está utilizando o texto padrão.')
+            return redirect('collection-templates')
+
+        form = CollectionTemplateForm(request.POST, auto_id=f'id_{category}_%s')
+        if form.is_valid():
+            cd = form.cleaned_data
+            CollectionTemplate.objects.update_or_create(
+                company=company,
+                category=cd['category'],
+                defaults={
+                    'title': cd['title'],
+                    'body': cd['body'],
+                    'is_active': bool(cd.get('is_active')),
+                    'updated_by': request.user,
+                },
+            )
+            status_word = 'ativado' if cd.get('is_active') else 'salvo como inativo (usando padrão)'
+            messages.success(
+                request,
+                f'Modelo "{cd["title"]}" {status_word} com sucesso.',
+            )
+            return redirect('collection-templates')
+        bound_forms[category] = form
+
+    templates_data = CollectionTemplateService.get_templates_for_company(company)
+    cards = []
+    for item in templates_data:
+        cat = item['category']
+        form = bound_forms.get(cat) or CollectionTemplateForm(
+            initial={
+                'category': cat,
+                'title': item['title'],
+                'body': item['body'],
+                'is_active': item['is_active'] if item['is_customized'] else True,
+            },
+            auto_id=f'id_{cat}_%s',
+        )
+        preview_body = (
+            form.data.get('body') if form.is_bound else item['body']
+        ) or DEFAULT_COLLECTION_TEMPLATES[cat]['body']
+        sample_ctx = _collection_template_sample_context(company, cat)
+        cards.append(
+            {
+                **item,
+                'form': form,
+                'sample_ctx': sample_ctx,
+                'sample_ctx_script_id': f'tpl-sample-ctx-{cat}',
+                'sample_preview': CollectionTemplateService.render_template_body(
+                    preview_body, sample_ctx
+                ),
+            }
+        )
+
+    return render(
+        request,
+        'loans/collection_templates.html',
+        {
+            'company': company,
+            'template_cards': cards,
+            'placeholder_help': PLACEHOLDER_HELP,
+        },
+    )
+
+
+@company_required
+def collection_interaction_create(request):
+    """Registra interação de cobrança ou Promessa de Pagamento (HTMX modal ou página)."""
+    company = resolve_current_company(request)
+    is_modal = request.GET.get('modal') == '1' or request.POST.get('modal') == '1' or (
+        request.headers.get('HX-Request') == 'true'
+    )
+    modal_view = (request.POST.get('modal_view') or request.GET.get('modal_view') or '').strip()
+    is_reschedule = (
+        request.GET.get('reschedule') == '1' or request.POST.get('reschedule') == '1'
+    )
+
+    raw_payment_id = (
+        request.POST.get('fixed_payment_id')
+        or request.GET.get('payment')
+        or ''
+    ).strip()
+    raw_loan_id = (
+        request.POST.get('fixed_loan_id')
+        or request.GET.get('loan')
+        or ''
+    ).strip()
+    raw_debtor_id = (
+        request.POST.get('fixed_debtor_id')
+        or request.GET.get('debtor')
+        or ''
+    ).strip()
+
+    fixed_payment = None
+    fixed_loan = None
+    fixed_debtor = None
+
+    if raw_payment_id.isdigit():
+        fixed_payment = get_object_or_404(
+            LoanPayment.objects.select_related('loan', 'loan__debtor'),
+            pk=int(raw_payment_id),
+            loan__company=company,
+        )
+        fixed_loan = fixed_payment.loan
+        fixed_debtor = fixed_payment.loan.debtor
+    elif raw_loan_id.isdigit():
+        fixed_loan = get_object_or_404(
+            Loan.objects.select_related('debtor'),
+            pk=int(raw_loan_id),
+            company=company,
+        )
+        fixed_debtor = fixed_loan.debtor
+    elif raw_debtor_id.isdigit():
+        fixed_debtor = get_object_or_404(
+            Debtor,
+            pk=int(raw_debtor_id),
+            company=company,
+        )
+
+    default_fallback = (
+        reverse('loan-detail', args=(fixed_loan.pk,))
+        if fixed_loan is not None
+        else (
+            reverse('customers:client_detail', args=(fixed_debtor.pk,))
+            if fixed_debtor is not None
+            else reverse('collection-center')
+        )
+    )
+    redirect_url = _safe_redirect_url(
+        request,
+        request.POST.get('next') or request.GET.get('next'),
+        default_fallback,
+    )
+
+    today = timezone.localdate()
+    default_outcome = (request.GET.get('outcome') or '').strip()
+    valid_outcomes = {code for code, _ in CollectionInteraction.OUTCOME_CHOICES}
+    if default_outcome not in valid_outcomes:
+        if fixed_payment is not None and not fixed_payment.is_open:
+            default_outcome = CollectionInteraction.OUTCOME_OTHER
+        else:
+            default_outcome = CollectionInteraction.OUTCOME_PROMISED
+
+    initial = {
+        'channel': CollectionInteraction.CHANNEL_WHATSAPP,
+        'outcome': default_outcome,
+        'promised_date': (today + timedelta(days=2)).isoformat(),
+    }
+    if fixed_debtor is not None:
+        initial['debtor'] = fixed_debtor.pk
+    if fixed_payment is not None:
+        initial['payment'] = fixed_payment.pk
+        if fixed_payment.is_open and fixed_payment.remaining_amount > Decimal('0.00'):
+            initial['promised_amount'] = fixed_payment.remaining_amount
+    elif fixed_loan is not None:
+        first_open = (
+            fixed_loan.payments.open_for_active_loans().order_by('installment_number').first()
+        )
+        if first_open is not None:
+            initial['payment'] = first_open.pk
+            if first_open.remaining_amount > Decimal('0.00'):
+                initial['promised_amount'] = first_open.remaining_amount
+
+    if request.method == 'POST':
+        post_data = request.POST.copy()
+        if fixed_debtor is not None:
+            post_data['debtor'] = str(fixed_debtor.pk)
+        if fixed_payment is not None:
+            post_data['payment'] = str(fixed_payment.pk)
+        form = CollectionInteractionForm(
+            post_data,
+            company=company,
+            debtor=fixed_debtor,
+            payment=fixed_payment,
+            loan=fixed_loan,
+        )
+        if form.is_valid():
+            cd = form.cleaned_data
+            try:
+                interaction = CollectionService.record_interaction(
+                    company=company,
+                    debtor=cd['debtor'],
+                    payment=cd.get('payment'),
+                    channel=cd['channel'],
+                    outcome=cd['outcome'],
+                    promised_date=cd.get('promised_date'),
+                    promised_amount=cd.get('promised_amount'),
+                    notes=cd.get('notes', ''),
+                    reminder_stage=CollectionInteraction.STAGE_MANUAL,
+                    user=request.user,
+                )
+            except ValidationError as exc:
+                form.add_error(None, exc.message if hasattr(exc, 'message') else str(exc))
+            else:
+                if interaction.is_promise:
+                    amt_txt = (
+                        f' de {format_brl(interaction.promised_amount)}'
+                        if interaction.promised_amount
+                        else ''
+                    )
+                    messages.success(
+                        request,
+                        f'Promessa de pagamento{amt_txt} para '
+                        f'{interaction.promised_date.strftime("%d/%m/%Y")} registrada para '
+                        f'{interaction.debtor.name}.',
+                    )
+                else:
+                    messages.success(
+                        request,
+                        f'Contato ({interaction.get_channel_display()} — '
+                        f'{interaction.get_outcome_display()}) registrado para '
+                        f'{interaction.debtor.name}.',
+                    )
+                if is_modal:
+                    return HttpResponse(status=204, headers={'HX-Redirect': redirect_url})
+                return redirect(redirect_url)
+    else:
+        form = CollectionInteractionForm(
+            initial=initial,
+            company=company,
+            debtor=fixed_debtor,
+            payment=fixed_payment,
+            loan=fixed_loan,
+        )
+
+    selected_outcome = (
+        form.data.get('outcome')
+        if form.is_bound
+        else initial['outcome']
+    ) or CollectionInteraction.OUTCOME_PROMISED
+    selected_debtor_id = (
+        str(fixed_debtor.pk)
+        if fixed_debtor is not None
+        else str((form.data.get('debtor') if form.is_bound else initial.get('debtor')) or '')
+    )
+
+    # Preserva o modal completo de timeline caso haja erro de validação ao enviar por lá
+    if is_modal and modal_view == 'timeline' and fixed_payment is not None:
+        interactions = list(
+            CollectionInteraction.objects.filter(company=company, payment=fixed_payment)
+            .select_related('created_by')
+            .order_by('-created_at', '-id')[:25]
+        )
+        for ci in interactions:
+            ci.payment = fixed_payment
+            ci.debtor = fixed_debtor
+        return render(
+            request,
+            'loans/partials/promissory_timeline_modal.html',
+            {
+                'payment': fixed_payment,
+                'loan': fixed_loan,
+                'debtor': fixed_debtor,
+                'interactions': interactions,
+                'form': form,
+                'next_url': redirect_url,
+                'selected_outcome': selected_outcome,
+                'selected_debtor_id': selected_debtor_id,
+                'is_reschedule': is_reschedule,
+            },
+        )
+
+    template_name = (
+        'loans/partials/collection_interaction_modal.html'
+        if is_modal
+        else 'loans/collection_interaction_form.html'
+    )
+
+    return render(
+        request,
+        template_name,
+        {
+            'form': form,
+            'fixed_debtor': fixed_debtor,
+            'fixed_payment': fixed_payment,
+            'fixed_loan': fixed_loan,
+            'next_url': redirect_url,
+            'is_modal': is_modal,
+            'selected_outcome': selected_outcome,
+            'selected_debtor_id': selected_debtor_id,
+            'is_reschedule': is_reschedule,
+        },
+    )
+
+
+@company_required
+@require_POST
+def collection_promise_resolve(request, pk):
+    """Marca uma Promessa de Pagamento aberta como cumprida ou encerrada/cancelada."""
+    company = resolve_current_company(request)
+    interaction = get_object_or_404(
+        CollectionInteraction.objects.select_related('debtor'),
+        pk=pk,
+        company=company,
+    )
+    redirect_url = _safe_redirect_url(
+        request,
+        request.POST.get('next'),
+        reverse('collection-center'),
+    )
+    resolution = (request.POST.get('resolution') or '').strip()
+    try:
+        CollectionService.resolve_promise(
+            company=company,
+            interaction=interaction,
+            resolution=resolution,
+            user=request.user,
+        )
+    except ValidationError as exc:
+        messages.error(request, exc.message if hasattr(exc, 'message') else str(exc))
+    else:
+        label = (
+            'marcada como cumprida'
+            if resolution == CollectionInteraction.RESOLUTION_FULFILLED
+            else 'cancelada'
+        )
+        messages.success(
+            request,
+            f'Promessa de pagamento de {interaction.debtor.name} {label}.',
+        )
+    return redirect(redirect_url)
+
+
+@company_required
+@require_GET
+def promissory_collection_timeline(request, pk):
+    """Timeline de cobrança de uma Nota Promissória + formulário rápido (modal HTMX ou página)."""
+    company = resolve_current_company(request)
+    payment = get_object_or_404(
+        LoanPayment.objects.select_related('loan', 'loan__debtor'),
+        pk=pk,
+        loan__company=company,
+    )
+    interactions = list(
+        CollectionInteraction.objects.filter(company=company, payment=payment)
+        .select_related('created_by')
+        .order_by('-created_at', '-id')[:25]
+    )
+    for ci in interactions:
+        ci.payment = payment
+        ci.debtor = payment.loan.debtor
+
+    today = timezone.localdate()
+    is_htmx = request.headers.get('HX-Request') == 'true'
+    next_url = _safe_redirect_url(
+        request,
+        request.GET.get('next'),
+        reverse('loan-detail', args=(payment.loan_id,)),
+    )
+    default_outcome = (
+        CollectionInteraction.OUTCOME_PROMISED
+        if payment.is_open
+        else CollectionInteraction.OUTCOME_OTHER
+    )
+    initial = {
+        'debtor': payment.loan.debtor_id,
+        'payment': payment.pk,
+        'channel': CollectionInteraction.CHANNEL_WHATSAPP,
+        'outcome': default_outcome,
+        'promised_date': (today + timedelta(days=2)).isoformat(),
+    }
+    if payment.is_open and payment.remaining_amount > Decimal('0.00'):
+        initial['promised_amount'] = payment.remaining_amount
+
+    form = CollectionInteractionForm(
+        initial=initial,
+        company=company,
+        debtor=payment.loan.debtor,
+        payment=payment,
+        loan=payment.loan,
+    )
+    template_name = (
+        'loans/partials/promissory_timeline_modal.html'
+        if is_htmx
+        else 'loans/promissory_timeline.html'
+    )
+    return render(
+        request,
+        template_name,
+        {
+            'payment': payment,
+            'loan': payment.loan,
+            'debtor': payment.loan.debtor,
+            'interactions': interactions,
+            'form': form,
+            'next_url': next_url,
+            'selected_outcome': default_outcome,
+            'selected_debtor_id': str(payment.loan.debtor_id),
         },
     )

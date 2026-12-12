@@ -1,0 +1,79 @@
+{% if form.non_field_errors %}
+<div role="alert" class="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-900 space-y-1">
+    {% for err in form.non_field_errors %}
+    <p>{{ err }}</p>
+    {% endfor %}
+</div>
+{% endif %}
+
+{% if is_reschedule %}
+<div class="rounded-xl border border-sky-200 bg-sky-50 px-4 py-2.5 text-xs text-sky-900">
+    Ao salvar uma nova promessa de pagamento para este título, a promessa aberta anterior será substituída automaticamente.
+</div>
+{% endif %}
+
+{% if fixed_debtor %}
+    <input type="hidden" name="fixed_debtor_id" value="{{ fixed_debtor.pk }}" />
+    <input type="hidden" name="debtor" value="{{ fixed_debtor.pk }}" />
+{% endif %}
+{% if fixed_loan %}
+    <input type="hidden" name="fixed_loan_id" value="{{ fixed_loan.pk }}" />
+{% endif %}
+{% if fixed_payment %}
+    <input type="hidden" name="fixed_payment_id" value="{{ fixed_payment.pk }}" />
+    <input type="hidden" name="payment" value="{{ fixed_payment.pk }}" />
+{% endif %}
+{% if is_reschedule %}
+    <input type="hidden" name="reschedule" value="1" />
+{% endif %}
+
+<div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+    {% if not fixed_debtor %}
+    <div class="sm:col-span-2 min-w-0">
+        {% include 'components/form_field.html' with field=form.debtor %}
+    </div>
+    {% endif %}
+
+    {% if not fixed_payment %}
+    <div class="sm:col-span-2 min-w-0">
+        {% include 'components/form_field.html' with field=form.payment %}
+    </div>
+    {% endif %}
+
+    {% include 'components/form_field.html' with field=form.channel %}
+    {% include 'components/form_field.html' with field=form.outcome %}
+</div>
+
+<fieldset
+    x-show="outcome === 'promised_to_pay'"
+    x-cloak
+    :disabled="outcome !== 'promised_to_pay'"
+    class="min-w-0 rounded-xl border border-amber-200 bg-amber-50/70 p-4 space-y-3"
+>
+    <legend class="px-1 text-xs font-bold uppercase tracking-wider text-amber-900">
+        Detalhes da Promessa de Pagamento
+    </legend>
+    <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div class="min-w-0 space-y-1.5">
+            <label for="{{ form.promised_date.id_for_label }}" class="block text-sm font-semibold text-slate-700">
+                {{ form.promised_date.label }} <span class="text-rose-600">*</span>
+            </label>
+            {{ form.promised_date }}
+            {% if form.promised_date.errors %}
+            <ul role="alert" class="space-y-0.5 text-xs font-medium text-rose-600">
+                {% for error in form.promised_date.errors %}
+                <li>{{ error }}</li>
+                {% endfor %}
+            </ul>
+            {% endif %}
+        </div>
+        {% include 'components/form_field.html' with field=form.promised_amount %}
+    </div>
+    <p class="text-[11px] text-amber-900">
+        Promessas abertas aparecem na fila prioritária da Central de Cobrança e no Radar do Tubarão no dia combinado ou em caso de atraso.
+    </p>
+</fieldset>
+
+<div class="min-w-0">
+    {% include 'components/form_field.html' with field=form.notes %}
+</div>

@@ -289,10 +289,27 @@
                                             Baixar
                                         </a>
                                         {% if loan.debtor.whatsapp %}
-                                        <a href="{% url 'promissory-whatsapp' payment.pk %}" target="_blank" rel="noopener noreferrer" class="rounded-lg border border-emerald-200 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-50">
-                                            Cobrar WA
+                                        <a
+                                            href="{% url 'promissory-whatsapp' payment.pk %}"
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            aria-label="Cobrar {{ loan.debtor.name }} no WhatsApp referente a {{ payment.display_code }}"
+                                            class="inline-flex min-h-[40px] sm:min-h-[32px] items-center rounded-lg border border-emerald-200 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
+                                        >
+                                            WhatsApp
                                         </a>
                                         {% endif %}
+                                        <a
+                                            href="{% url 'promissory-collection-timeline' payment.pk %}?next={{ request.get_full_path|urlencode }}"
+                                            hx-get="{% url 'promissory-collection-timeline' payment.pk %}?next={{ request.get_full_path|urlencode }}"
+                                            hx-target="#collection-modal-host"
+                                            hx-swap="innerHTML"
+                                            aria-label="Histórico de cobranças e promessa para {{ payment.display_code }}"
+                                            class="inline-flex min-h-[40px] sm:min-h-[32px] items-center rounded-lg border border-amber-200 bg-amber-50/70 px-2.5 py-1.5 text-xs font-semibold text-amber-900 transition hover:bg-amber-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600"
+                                            title="Histórico de cobranças e promessa de pagamento"
+                                        >
+                                            Contato
+                                        </a>
                                     {% endif %}
                                     {% if payment.status != 'cancelled' %}
                                     <button
@@ -476,6 +493,26 @@
             </p>
             {% endif %}
         </section>
+
+        <!-- Timeline de Cobrança & Promessas de Pagamento -->
+        <section class="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-xs">
+            <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-5 sm:px-6 py-4">
+                <div>
+                    <h2 class="text-base font-bold text-slate-900">Timeline de Cobrança &amp; Promessas</h2>
+                    <p class="text-xs text-slate-500">Contatos realizados, alertas WhatsApp e promessas de pagamento das parcelas deste borderô</p>
+                </div>
+                <a
+                    href="{% url 'collection-interaction-create' %}?loan={{ loan.pk }}&next={{ request.get_full_path|urlencode }}"
+                    hx-get="{% url 'collection-interaction-create' %}?modal=1&loan={{ loan.pk }}&next={{ request.get_full_path|urlencode }}"
+                    hx-target="#collection-modal-host"
+                    hx-swap="innerHTML"
+                    class="inline-flex min-h-[40px] sm:min-h-[36px] items-center rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-900 transition hover:bg-emerald-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
+                >
+                    + Registrar contato / promessa
+                </a>
+            </div>
+            {% include 'loans/partials/collection_timeline_items.html' with interactions=collection_interactions %}
+        </section>
     </div>
 
     <!-- Coluna Lateral -->
@@ -628,4 +665,7 @@
         </form>
     </div>
 </div>
+
+<!-- Container do Modal HTMX de CRM de Cobrança -->
+<div id="collection-modal-host"></div>
 {% endblock %}

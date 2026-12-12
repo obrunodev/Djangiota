@@ -1,7 +1,7 @@
 from django.contrib import admin
 from django.utils.html import format_html
 
-from .models import Loan, LoanPayment, PaymentTransaction
+from .models import CollectionInteraction, CollectionTemplate, Loan, LoanPayment, PaymentTransaction
 from .templatetags.currency_tags import format_brl
 
 
@@ -173,3 +173,29 @@ class PaymentTransactionAdmin(admin.ModelAdmin):
     @admin.display(boolean=True, description='Ativo')
     def is_active_display(self, obj):
         return obj.is_active
+
+
+@admin.register(CollectionTemplate)
+class CollectionTemplateAdmin(admin.ModelAdmin):
+    list_display = ('company', 'category', 'title', 'is_active', 'updated_at', 'updated_by')
+    list_filter = ('category', 'is_active', 'company')
+    search_fields = ('title', 'body', 'company__name')
+    readonly_fields = ('updated_at',)
+
+
+@admin.register(CollectionInteraction)
+class CollectionInteractionAdmin(admin.ModelAdmin):
+    list_display = (
+        'debtor',
+        'payment',
+        'channel',
+        'outcome',
+        'promised_date',
+        'promised_amount',
+        'promise_resolution',
+        'created_at',
+    )
+    list_filter = ('channel', 'outcome', 'promise_resolution', 'company')
+    search_fields = ('debtor__name', 'payment__promissory_code', 'notes')
+    readonly_fields = ('created_at',)
+    date_hierarchy = 'created_at'

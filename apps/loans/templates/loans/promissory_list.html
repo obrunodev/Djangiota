@@ -5,9 +5,14 @@
 {% block page_title %}Central de Notas Promissórias{% endblock %}
 
 {% block page_actions %}
-<a href="{% url 'loan-create' %}" class="inline-flex items-center gap-2 rounded-xl bg-abyss-900 px-4 py-2 text-sm font-semibold text-white shadow-xs transition hover:bg-abyss-800">
-    + Emitir borderô
-</a>
+<div class="flex flex-wrap items-center gap-2">
+    <a href="{% url 'collection-center' %}" class="inline-flex min-h-[40px] sm:min-h-[36px] items-center rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-xs transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400">
+        Central de Cobrança
+    </a>
+    <a href="{% url 'loan-create' %}" class="inline-flex min-h-[40px] sm:min-h-[36px] items-center gap-1.5 rounded-xl bg-abyss-900 px-4 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-abyss-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-abyss-800 focus-visible:ring-offset-1">
+        + Emitir borderô
+    </a>
+</div>
 {% endblock %}
 
 {% block content %}
@@ -314,10 +319,26 @@
                         Baixar
                     </a>
                     {% if payment.loan.debtor.whatsapp %}
-                    <a href="{% url 'promissory-whatsapp' payment.pk %}" target="_blank" rel="noopener noreferrer" class="inline-flex min-h-[40px] items-center justify-center rounded-xl border border-emerald-200 px-3 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-50">
-                        Cobrar
+                    <a
+                        href="{% url 'promissory-whatsapp' payment.pk %}"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        aria-label="Cobrar {{ payment.loan.debtor.name }} no WhatsApp referente a {{ payment.display_code }}"
+                        class="inline-flex min-h-[40px] items-center justify-center rounded-xl border border-emerald-200 px-3 py-2 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
+                    >
+                        WhatsApp
                     </a>
                     {% endif %}
+                    <a
+                        href="{% url 'promissory-collection-timeline' payment.pk %}?next={{ request.get_full_path|urlencode }}"
+                        hx-get="{% url 'promissory-collection-timeline' payment.pk %}?next={{ request.get_full_path|urlencode }}"
+                        hx-target="#collection-modal-host"
+                        hx-swap="innerHTML"
+                        aria-label="Histórico de cobranças e promessa para {{ payment.display_code }} ({{ payment.loan.debtor.name }})"
+                        class="inline-flex min-h-[40px] items-center justify-center rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs font-semibold text-amber-900 transition hover:bg-amber-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600"
+                    >
+                        Contato
+                    </a>
                     {% endif %}
                     <a href="{% url 'public-promissory-view' payment.public_token %}" target="_blank" rel="noopener noreferrer" class="inline-flex min-h-[40px] items-center justify-center rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100">
                         Link
@@ -434,10 +455,27 @@
                                     Baixar
                                 </a>
                                 {% if payment.loan.debtor.whatsapp %}
-                                <a href="{% url 'promissory-whatsapp' payment.pk %}" target="_blank" rel="noopener noreferrer" class="rounded-lg border border-emerald-200 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-50">
-                                    Cobrar
+                                <a
+                                    href="{% url 'promissory-whatsapp' payment.pk %}"
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    aria-label="Cobrar {{ payment.loan.debtor.name }} no WhatsApp referente a {{ payment.display_code }}"
+                                    class="rounded-lg border border-emerald-200 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
+                                >
+                                    WhatsApp
                                 </a>
                                 {% endif %}
+                                <a
+                                    href="{% url 'promissory-collection-timeline' payment.pk %}?next={{ request.get_full_path|urlencode }}"
+                                    hx-get="{% url 'promissory-collection-timeline' payment.pk %}?next={{ request.get_full_path|urlencode }}"
+                                    hx-target="#collection-modal-host"
+                                    hx-swap="innerHTML"
+                                    aria-label="Histórico de cobranças e promessa para {{ payment.display_code }} ({{ payment.loan.debtor.name }})"
+                                    class="rounded-lg border border-amber-200 bg-amber-50/70 px-2.5 py-1.5 text-xs font-semibold text-amber-900 transition hover:bg-amber-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600"
+                                    title="Histórico de cobranças e promessa de pagamento"
+                                >
+                                    Contato
+                                </a>
                                 {% endif %}
                                 <a href="{% url 'public-promissory-view' payment.public_token %}" target="_blank" rel="noopener noreferrer" class="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100" title="Abrir via segura do cliente">
                                     Link
@@ -457,6 +495,7 @@
     {% include 'components/empty_state.html' with title='Nenhuma nota promissória nesta visualização' description='Tudo limpo por aqui! Alterne entre as abas acima ou emita um novo borderô.' %}
 {% endif %}
 
-<!-- Container do Modal HTMX de Baixa Rápida -->
+<!-- Container do Modal HTMX de Baixa Rápida e CRM de Cobrança -->
 <div id="quick-settle-modal-host"></div>
+<div id="collection-modal-host"></div>
 {% endblock %}

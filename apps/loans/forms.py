@@ -6,7 +6,7 @@ from django.utils import timezone
 
 from apps.users.forms import INPUT_CSS
 
-from .models import Loan, LoanPayment
+from .models import CollectionInteraction, CollectionTemplate, Loan, LoanPayment
 from .services.calculator import BorderoCalculatorService
 from .validators import validate_proof_file
 
@@ -538,6 +538,255 @@ class BorderoEarlyPayoffForm(forms.Form):
             }
         ),
     )
+
+
+class PaymentByDebtorSelect(forms.Select):
+    """Select que anexa data-debtor-id nas opções de promissória sem queries extras."""
+
+    def create_option(self, name, value, label, selected, index, subindex=None, attrs=None):
+        option = super().create_option(
+            name, value, label, selected, index, subindex=subindex, attrs=attrs
+        )
+        instance = getattr(value, 'instance', None)
+        if instance is not None and getattr(instance, 'loan', None) is not None:
+            option['attrs']['data-debtor-id'] = str(instance.loan.debtor_id)
+        return option
+
+
+class CollectionInteractionForm(forms.Form):
+    """Formulário rápido para registrar contato de cobrança ou Promessa de Pagamento (PTP)."""
+
+    debtor = forms.ModelChoiceField(
+        label='Cliente (Sacado)',
+        queryset=None,
+        widget=forms.Select(
+            attrs={'class': INPUT_CSS, 'x-model': 'selectedDebtor', '@change': 'onDebtorChange()'}
+        ),
+    )
+    payment = forms.ModelChoiceField(
+        label='Nota Promissória (opcional)',
+        queryset=LoanPayment.objects.none(),
+        required=False,
+        empty_label='Contato geral do cliente (sem parcela específica)',
+        widget=PaymentByDebtorSelect(attrs={'class': INPUT_CSS, 'x-ref': 'paymentSelect'}),
+    )
+    channel = forms.ChoiceField(
+        label='Canal de contato',
+        choices=CollectionInteraction.CHANNEL_CHOICES,
+        initial=CollectionInteraction.CHANNEL_WHATSAPP,
+        widget=forms.Select(attrs={'class': INPUT_CSS}),
+    )
+    outcome = forms.ChoiceField(
+        label='Resultado do contato',
+        choices=CollectionInteraction.OUTCOME_CHOICES,
+        initial=CollectionInteraction.OUTCOME_PROMISED,
+        widget=forms.Select(attrs={'class': INPUT_CSS, 'x-model': 'outcome'}),
+    )
+    promised_date = forms.DateField(
+        label='Data prometida',
+        required=False,
+        widget=forms.DateInput(
+            format='%Y-%m-%d',
+            attrs={
+                'type': 'date',
+                'class': INPUT_CSS,
+                ':required': "outcome === 'promised_to_pay'",
+            },
+        ),
+    )
+    promised_amount = BRLDecimalField(
+        label='Valor prometido (R$)',
+        max_digits=10,
+        decimal_places=2,
+        min_value=Decimal('0.01'),
+        required=False,
+        placeholder='Opcional (ex.: 350,00)',
+    )
+    notes = forms.CharField(
+        label='Resumo / Observações do contato',
+        required=False,
+        widget=forms.Textarea(
+            attrs={
+                'class': INPUT_CSS,
+                'rows': 3,
+                'placeholder': 'Ex.: Cliente confirmou PIX na sexta-feira após receber salário...',
+            }
+        ),
+    )
+
+    def __init__(self, *args, company=None, debtor=None, payment=None, loan=None, **kwargs):
+        from apps.customers.models import Debtor
+
+        # Limpa dados residuais de promessa quando o resultado não é promessa de pagamento
+        if args and args[0] is not None:
+            raw_data = args[0]
+            if (raw_data.get('outcome') or '').strip() != CollectionInteraction.OUTCOME_PROMISED:
+                sanitized = raw_data.copy()
+                sanitized['promised_date'] = ''
+                sanitized['promised_amount'] = ''
+                args = (sanitized, *args[1:])
+        elif 'data' in kwargs and kwargs['data'] is not None:
+            raw_data = kwargs['data']
+            if (raw_data.get('outcome') or '').strip() != CollectionInteraction.OUTCOME_PROMISED:
+                sanitized = raw_data.copy()
+                sanitized['promised_date'] = ''
+                sanitized['promised_amount'] = ''
+                kwargs['data'] = sanitized
+
+        self.company = company
+        self.fixed_debtor = debtor
+        self.fixed_payment = payment
+        self.fixed_loan = loan
+        super().__init__(*args, **kwargs)
+
+        if company is not None:
+            self.fields['debtor'].queryset = company.debtors.order_by('name', 'id')
+        else:
+            self.fields['debtor'].queryset = Debtor.objects.none()
+
+        if payment is not None:
+            self.fields['debtor'].initial = payment.loan.debtor_id
+            self.fields['payment'].queryset = LoanPayment.objects.filter(
+                pk=payment.pk, loan__company=company
+            ).select_related('loan')
+            self.fields['payment'].initial = payment.pk
+            if (
+                not self.is_bound
+                and not self.initial.get('promised_amount')
+                and payment.is_open
+                and payment.remaining_amount > Decimal('0.00')
+            ):
+                self.initial['promised_amount'] = payment.remaining_amount
+        elif loan is not None and company is not None:
+            self.fields['debtor'].initial = loan.debtor_id
+            self.fields['payment'].queryset = (
+                loan.payments.exclude(status=LoanPayment.STATUS_CANCELLED)
+                .select_related('loan')
+                .order_by('installment_number')
+            )
+            self.fields['payment'].help_text = (
+                'Deixe em branco apenas para contato geral (visível na Ficha do Cliente).'
+            )
+        elif debtor is not None and company is not None:
+            self.fields['debtor'].initial = debtor.pk
+            self.fields['payment'].queryset = (
+                LoanPayment.objects.filter(loan__company=company, loan__debtor=debtor)
+                .exclude(status=LoanPayment.STATUS_CANCELLED)
+                .select_related('loan')
+                .order_by('due_date', 'id')
+            )
+        elif company is not None:
+            self.fields['payment'].queryset = (
+                LoanPayment.objects.filter(loan__company=company)
+                .open_for_active_loans()
+                .select_related('loan', 'loan__debtor')
+                .order_by('loan__debtor__name', 'due_date', 'id')
+            )
+
+        if debtor is None and payment is None and loan is None:
+            self.fields['payment'].label_from_instance = (
+                lambda obj: (
+                    f'{obj.loan.debtor.name} — {obj.display_code} '
+                    f'(venc. {obj.due_date.strftime("%d/%m/%Y")} • '
+                    f'saldo R$ {LoanPayment._fmt_brl(obj.remaining_amount)})'
+                )
+            )
+        else:
+            self.fields['payment'].label_from_instance = (
+                lambda obj: (
+                    f'{obj.display_code} ({obj.loan.display_code} • '
+                    f'venc. {obj.due_date.strftime("%d/%m/%Y")} • '
+                    f'saldo R$ {LoanPayment._fmt_brl(obj.remaining_amount)})'
+                )
+            )
+
+    def clean(self):
+        cleaned = super().clean()
+        debtor = cleaned.get('debtor')
+        payment = cleaned.get('payment')
+        outcome = cleaned.get('outcome')
+        promised_date = cleaned.get('promised_date')
+
+        if debtor is not None and (self.company is None or debtor.company_id != self.company.pk):
+            self.add_error('debtor', 'Selecione um cliente pertencente à carteira ativa.')
+
+        if payment is not None:
+            if self.company is None or payment.loan.company_id != self.company.pk:
+                self.add_error('payment', 'Esta nota promissória não pertence à carteira ativa.')
+            elif debtor is not None and payment.loan.debtor_id != debtor.pk:
+                self.add_error(
+                    'payment',
+                    'A nota promissória selecionada não pertence ao cliente escolhido.',
+                )
+
+        if outcome == CollectionInteraction.OUTCOME_PROMISED:
+            if not promised_date:
+                self.add_error(
+                    'promised_date',
+                    'Informe a data combinada para a Promessa de Pagamento.',
+                )
+            if payment is not None and (
+                not payment.is_open
+                or payment.loan.status not in {Loan.STATUS_ACTIVE, Loan.STATUS_OVERDUE}
+            ):
+                self.add_error(
+                    'payment',
+                    'Não é possível registrar promessa de pagamento para uma nota '
+                    'promissória já quitada ou cancelada.',
+                )
+        else:
+            cleaned['promised_date'] = None
+            cleaned['promised_amount'] = None
+
+        return cleaned
+
+
+class CollectionTemplateForm(forms.Form):
+    """Formulário de edição de template de mensagem de cobrança por carteira."""
+
+    category = forms.ChoiceField(
+        choices=CollectionTemplate.CATEGORY_CHOICES,
+        widget=forms.HiddenInput(),
+    )
+    title = forms.CharField(
+        label='Título interno',
+        max_length=120,
+        widget=forms.TextInput(attrs={'class': INPUT_CSS}),
+    )
+    body = forms.CharField(
+        label='Texto da mensagem',
+        widget=forms.Textarea(
+            attrs={
+                'class': INPUT_CSS,
+                'rows': 7,
+                'placeholder': 'Olá {cliente}, lembrete referente à parcela {parcela}...',
+            }
+        ),
+    )
+    is_active = forms.BooleanField(
+        label='Ativar modelo personalizado neste estágio (substitui o texto padrão)',
+        required=False,
+        widget=forms.CheckboxInput(
+            attrs={
+                'class': (
+                    'h-4 w-4 rounded border-slate-300 text-emerald-600 '
+                    'focus:ring-emerald-500/30'
+                )
+            }
+        ),
+    )
+
+    def clean_title(self):
+        val = (self.cleaned_data.get('title') or '').strip()
+        if not val:
+            raise forms.ValidationError('Informe um título para este template.')
+        return val
+
+    def clean_body(self):
+        val = (self.cleaned_data.get('body') or '').strip()
+        if not val:
+            raise forms.ValidationError('O texto da mensagem não pode ficar vazio.')
+        return val
 
 
 # Aliases para retrocompatibilidade

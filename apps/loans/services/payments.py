@@ -12,6 +12,7 @@ from django.utils import timezone
 from apps.customers.services.trust_score import TrustScoreService
 from apps.loans.models import Loan, LoanPayment, PaymentTransaction
 from apps.loans.services.calculator import generate_receipt_code
+from apps.loans.services.collections import CollectionService
 from apps.loans.validators import validate_proof_file
 from apps.users.cache import invalidate_company_caches
 from apps.users.models import Company
@@ -522,6 +523,11 @@ class PromissoryPaymentService:
 
                 cls._recalculate_payment_from_ledger(locked_payment, reference_date=pay_date)
                 was_fully_paid = locked_payment.status == LoanPayment.STATUS_PAID
+                if was_fully_paid:
+                    CollectionService.close_open_promises_for_payments(
+                        [locked_payment.pk],
+                        resolution='fulfilled',
+                    )
 
                 loan = sync_bordero_status(locked_loan, reference_date=pay_date)
                 cls._sync_payment_instance(payment, locked_payment, loan)
@@ -785,6 +791,11 @@ class PromissoryPaymentService:
                     else base_note
                 )
                 cls._recalculate_payment_from_ledger(payment_obj, reference_date=ref)
+                if payment_obj.status == LoanPayment.STATUS_PAID:
+                    CollectionService.close_open_promises_for_payments(
+                        [payment_obj.pk],
+                        resolution='fulfilled',
+                    )
                 synced_loan = sync_bordero_status(locked_loan, reference_date=ref)
                 days_late = max(0, (ref - payment_obj.due_date).days)
                 zero_result = SettlementResult(

@@ -1,14 +1,14 @@
 <div class="min-w-0 space-y-1.5">
     <label for="{{ field.id_for_label }}" class="block text-sm font-semibold text-slate-700">
         {{ field.label }}
-        {% if field.field.required %}<span class="text-rose-500">*</span>{% endif %}
+        {% if field.field.required %}<span class="text-rose-600">*</span>{% endif %}
     </label>
     {{ field }}
     {% if help_text or field.help_text %}
     <p class="text-xs text-slate-500">{{ help_text|default:field.help_text }}</p>
     {% endif %}
     {% if field.errors %}
-    <ul class="space-y-0.5 text-xs font-medium text-rose-600">
+    <ul role="alert" class="space-y-0.5 text-xs font-medium text-rose-600">
         {% for error in field.errors %}
         <li>{{ error }}</li>
         {% endfor %}

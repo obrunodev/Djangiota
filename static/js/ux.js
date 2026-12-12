@@ -1012,6 +1012,172 @@
                 trapTabInModal(this.$refs.dialog, event);
             },
         }));
+
+        function filterPaymentSelectByDebtor(selectEl, debtorId) {
+            if (!selectEl) return;
+            const targetDebtor = String(debtorId || '').trim();
+            const options = Array.from(selectEl.options || []);
+            let selectedStillValid = false;
+            for (const opt of options) {
+                if (!opt.value) {
+                    opt.hidden = false;
+                    opt.disabled = false;
+                    if (opt.selected) selectedStillValid = true;
+                    continue;
+                }
+                const optDebtor = opt.getAttribute('data-debtor-id');
+                const matches = !targetDebtor || !optDebtor || optDebtor === targetDebtor;
+                opt.hidden = !matches;
+                opt.disabled = !matches;
+                if (opt.selected && matches) selectedStillValid = true;
+            }
+            if (!selectedStillValid) {
+                selectEl.value = '';
+            }
+        }
+
+        window.Alpine.data(
+            'djangiotaCollectionModal',
+            (initialOutcome = 'promised_to_pay', initialDebtor = '') => ({
+                open: true,
+                submitting: false,
+                networkError: '',
+                outcome: initialOutcome || 'promised_to_pay',
+                selectedDebtor: String(initialDebtor || ''),
+
+                init() {
+                    const host = this.$root.closest('#collection-modal-host');
+                    if (host) {
+                        const active = document.activeElement;
+                        if (active && active !== document.body && !host.contains(active)) {
+                            host.__openerEl = active;
+                        }
+                    }
+                    this.$nextTick(() => {
+                        filterPaymentSelectByDebtor(this.$refs.paymentSelect, this.selectedDebtor);
+                        if (!this.$refs.dialog) return;
+                        const errorField = this.$refs.dialog.querySelector(
+                            'input[aria-invalid="true"], select[aria-invalid="true"], textarea[aria-invalid="true"]'
+                        );
+                        const alertBox = this.$refs.dialog.querySelector('[role="alert"]');
+                        const firstControl = this.$refs.dialog.querySelector(
+                            'form select:not([disabled]), form input:not([type="hidden"]):not([disabled]), form textarea:not([disabled])'
+                        );
+                        const preferred = errorField || firstControl || alertBox || this.$refs.dialog.querySelector('button');
+                        if (preferred && typeof preferred.focus === 'function') {
+                            preferred.focus();
+                        }
+                    });
+                },
+
+                onDebtorChange() {
+                    filterPaymentSelectByDebtor(this.$refs.paymentSelect, this.selectedDebtor);
+                },
+
+                onBeforeRequest() {
+                    this.submitting = true;
+                    this.networkError = '';
+                },
+
+                onAfterRequest(event) {
+                    const xhr = event && event.detail && event.detail.xhr;
+                    const hasRedirect = Boolean(
+                        xhr && typeof xhr.getResponseHeader === 'function' && xhr.getResponseHeader('HX-Redirect')
+                    );
+                    if (!hasRedirect) {
+                        this.submitting = false;
+                    }
+                },
+
+                onHtmxError() {
+                    this.submitting = false;
+                    this.networkError =
+                        'Não foi possível salvar agora. Verifique sua conexão e tente novamente.';
+                },
+
+                onKeydown(event) {
+                    if (!this.open) return;
+                    if (event.key === 'Escape') {
+                        event.preventDefault();
+                        this.close();
+                        return;
+                    }
+                    trapTabInModal(this.$refs.dialog, event);
+                },
+
+                close() {
+                    if (!this.open || this.submitting) return;
+                    this.open = false;
+                    const el = this.$root;
+                    const host = el ? el.closest('#collection-modal-host') : null;
+                    const target = host ? host.__openerEl : null;
+                    if (host) host.__openerEl = null;
+                    setTimeout(() => {
+                        if (el && el.isConnected) el.remove();
+                        if (target && target.isConnected && typeof target.focus === 'function') {
+                            target.focus();
+                        }
+                    }, 150);
+                },
+            })
+        );
+
+        window.Alpine.data(
+            'djangiotaCollectionForm',
+            (initialOutcome = 'promised_to_pay', initialDebtor = '') => ({
+                submitting: false,
+                outcome: initialOutcome || 'promised_to_pay',
+                selectedDebtor: String(initialDebtor || ''),
+
+                init() {
+                    this.$nextTick(() => {
+                        filterPaymentSelectByDebtor(this.$refs.paymentSelect, this.selectedDebtor);
+                    });
+                },
+
+                onDebtorChange() {
+                    filterPaymentSelectByDebtor(this.$refs.paymentSelect, this.selectedDebtor);
+                },
+            })
+        );
+
+        window.Alpine.data('djangiotaTemplateCard', (sampleScriptId) => ({
+            bodyText: '',
+            sampleCtx: {},
+
+            init() {
+                this.sampleCtx = readJsonScript(sampleScriptId, {});
+                if (this.$refs.bodyInput) {
+                    this.bodyText = this.$refs.bodyInput.value || '';
+                }
+            },
+
+            get livePreview() {
+                const ctx = this.sampleCtx || {};
+                const replaced = String(this.bodyText || '').replace(/\{([a-z_]+)\}/g, (match, key) =>
+                    Object.prototype.hasOwnProperty.call(ctx, key) ? ctx[key] : match
+                );
+                return replaced
+                    .split('\n')
+                    .map((line) => line.replace(/[ \t]+$/g, ''))
+                    .join('\n')
+                    .replace(/\n{3,}/g, '\n\n')
+                    .trim();
+            },
+
+            insertToken(token) {
+                const target = this.$refs.bodyInput;
+                if (!target) return;
+                const start = target.selectionStart ?? this.bodyText.length;
+                const end = target.selectionEnd ?? this.bodyText.length;
+                this.bodyText = this.bodyText.slice(0, start) + token + this.bodyText.slice(end);
+                this.$nextTick(() => {
+                    target.focus();
+                    const pos = start + token.length;
+                    target.setSelectionRange(pos, pos);
+                });
+            },
+        }));
     }
 
     document.addEventListener('alpine:init', registerAlpineComponents);

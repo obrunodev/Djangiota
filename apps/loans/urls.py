@@ -62,6 +62,28 @@ urlpatterns = [
         views.promissory_rotate_token,
         name='promissory-rotate-token',
     ),
+    # CRM de Cobrança, Promessas de Pagamento (PTP) e Templates
+    path('cobranca/', views.collection_center, name='collection-center'),
+    path(
+        'cobranca/templates/',
+        views.collection_templates_manage,
+        name='collection-templates',
+    ),
+    path(
+        'cobranca/interacoes/nova/',
+        views.collection_interaction_create,
+        name='collection-interaction-create',
+    ),
+    path(
+        'cobranca/promessas/<int:pk>/resolver/',
+        views.collection_promise_resolve,
+        name='collection-promise-resolve',
+    ),
+    path(
+        'cobranca/promissorias/<int:pk>/timeline/',
+        views.promissory_collection_timeline,
+        name='promissory-collection-timeline',
+    ),
     # Ledger de Recebimentos, Recibos Digitais e Estorno Granular
     path(
         'recibos/<int:pk>/imprimir/',

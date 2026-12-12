@@ -1,0 +1,252 @@
+{% extends "base.html" %}
+
+{% block title %}Modelos de Mensagem de Cobrança — Djangiota{% endblock %}
+{% block page_eyebrow %}Gestão de Cobrança{% endblock %}
+{% block page_title %}Modelos de Mensagem de Cobrança{% endblock %}
+
+{% block page_actions %}
+<a
+    href="{% url 'collection-center' %}"
+    class="inline-flex min-h-[40px] sm:min-h-[36px] items-center rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 shadow-xs transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400"
+>
+    ← Voltar para Central de Cobrança
+</a>
+{% endblock %}
+
+{% block content %}
+<div
+    x-data="{
+        resetOpen: false,
+        resetCategory: '',
+        resetLabel: '',
+        resetBusy: false,
+        openerEl: null,
+        openReset(category, label, el) {
+            this.openerEl = el || document.activeElement;
+            this.resetCategory = category;
+            this.resetLabel = label;
+            this.resetBusy = false;
+            this.resetOpen = true;
+            this.$nextTick(() => {
+                if (this.$refs.resetCancelBtn) this.$refs.resetCancelBtn.focus();
+            });
+        },
+        closeReset() {
+            if (this.resetBusy) return;
+            this.resetOpen = false;
+            const target = this.openerEl;
+            this.openerEl = null;
+            this.$nextTick(() => {
+                if (target && target.isConnected && typeof target.focus === 'function') target.focus();
+            });
+        }
+    }"
+    @keydown.escape.window="if (resetOpen) closeReset()"
+    @pageshow.window="resetBusy = false"
+    class="space-y-6"
+>
+    <!-- Guia de Variáveis -->
+    <section class="rounded-2xl border border-slate-200/80 bg-white p-5 sm:p-6 shadow-xs space-y-3">
+        <div>
+            <h2 class="text-sm font-bold text-slate-900">Como funcionam as variáveis dinâmicas</h2>
+            <p class="mt-0.5 text-xs text-slate-600">
+                Use as variáveis abaixo em qualquer modelo da carteira <strong>{{ company.name }}</strong>. Elas são substituídas automaticamente nos envios pelo WhatsApp e na régua de lembretes, e você pode conferir a prévia ao vivo em cada estágio.
+            </p>
+        </div>
+        <dl class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 text-xs">
+            {% for token, desc in placeholder_help %}
+            <div class="rounded-xl border border-slate-200/80 bg-slate-50/70 px-3 py-2">
+                <dt class="font-mono font-bold text-emerald-800">{{ token }}</dt>
+                <dd class="mt-0.5 text-slate-600">{{ desc }}</dd>
+            </div>
+            {% endfor %}
+        </dl>
+    </section>
+
+    <!-- Cards dos 3 Estágios -->
+    {% for card in template_cards %}
+    {{ card.sample_ctx|json_script:card.sample_ctx_script_id }}
+    <section
+        x-data="djangiotaTemplateCard('{{ card.sample_ctx_script_id }}')"
+        class="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-xs"
+    >
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50/70 px-5 sm:px-6 py-4">
+            <div class="min-w-0">
+                <h2 class="text-base font-bold text-slate-900">{{ card.category_label }}</h2>
+                <p class="text-xs text-slate-500">
+                    {% if card.updated_at %}
+                        Última atualização em {{ card.updated_at|date:"d/m/Y H:i" }}{% if card.updated_by %} por {{ card.updated_by.username }}{% endif %}
+                    {% else %}
+                        Usando o modelo padrão do Djangiota (personalize abaixo se desejar)
+                    {% endif %}
+                </p>
+            </div>
+            <div class="flex items-center gap-2">
+                {% if card.is_customized and card.is_active %}
+                    {% include 'components/badge.html' with text='Personalizado ativo' variant='emerald' %}
+                {% elif card.is_customized %}
+                    {% include 'components/badge.html' with text='Inativo (usando padrão)' variant='slate' %}
+                {% else %}
+                    {% include 'components/badge.html' with text='Padrão do sistema' variant='sky' %}
+                {% endif %}
+            </div>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 p-5 sm:p-6">
+            <div class="min-w-0 lg:col-span-7">
+                <form method="post" class="space-y-4">
+                    {% csrf_token %}
+                    <input type="hidden" name="action" value="save" />
+                    {{ card.form.category }}
+
+                    {% include 'components/form_field.html' with field=card.form.title %}
+
+                    <div class="min-w-0 space-y-2">
+                        <label for="{{ card.form.body.id_for_label }}" class="block text-sm font-semibold text-slate-700">
+                            Texto da mensagem <span class="text-rose-600">*</span>
+                        </label>
+
+                        <!-- Barra compacta de inserção direta neste campo -->
+                        <div class="flex flex-wrap gap-1.5" role="group" aria-label="Inserir variável no texto de {{ card.category_label }}">
+                            {% for token, desc in placeholder_help %}
+                            <button
+                                type="button"
+                                @click="insertToken('{{ token|escapejs }}')"
+                                title="{{ desc }}"
+                                aria-label="Inserir {{ token }}: {{ desc }}"
+                                class="inline-flex min-h-[40px] sm:min-h-[32px] items-center rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 font-mono text-[11px] font-bold text-emerald-800 transition hover:border-emerald-400 hover:bg-emerald-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
+                            >
+                                {{ token }}
+                            </button>
+                            {% endfor %}
+                        </div>
+
+                        <textarea
+                            id="{{ card.form.body.id_for_label }}"
+                            name="body"
+                            rows="7"
+                            required
+                            x-ref="bodyInput"
+                            x-model="bodyText"
+                            placeholder="Olá {cliente}, lembrete referente à parcela {parcela}..."
+                            class="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 shadow-xs placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
+                        >{{ card.form.body.value|default:card.body }}</textarea>
+                        {% if card.form.body.errors %}
+                        <ul role="alert" class="space-y-0.5 text-xs font-medium text-rose-600">
+                            {% for err in card.form.body.errors %}
+                            <li>{{ err }}</li>
+                            {% endfor %}
+                        </ul>
+                        {% endif %}
+                    </div>
+
+                    <label class="inline-flex items-start gap-2.5 text-xs font-medium text-slate-700 cursor-pointer">
+                        <input
+                            type="checkbox"
+                            name="is_active"
+                            value="on"
+                            {% if card.form.is_active.value %}checked{% endif %}
+                            class="mt-0.5 h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500/30"
+                        />
+                        <span>Ativar modelo personalizado neste estágio (substitui o texto padrão do sistema)</span>
+                    </label>
+
+                    <div class="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-4">
+                        <button
+                            type="submit"
+                            class="inline-flex min-h-[40px] sm:min-h-[36px] items-center rounded-xl bg-emerald-700 px-5 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 focus-visible:ring-offset-2"
+                        >
+                            Salvar modelo
+                        </button>
+
+                        {% if card.is_customized %}
+                        <button
+                            type="button"
+                            @click="openReset('{{ card.category|escapejs }}', '{{ card.category_label|escapejs }}', $el)"
+                            class="inline-flex min-h-[40px] sm:min-h-[36px] items-center rounded-xl border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400"
+                        >
+                            Restaurar padrão do sistema
+                        </button>
+                        {% endif %}
+                    </div>
+                </form>
+            </div>
+
+            <div class="min-w-0 lg:col-span-5">
+                <div class="rounded-2xl border border-emerald-200/80 bg-emerald-50/40 p-4 space-y-2.5">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <span class="text-[11px] font-bold uppercase tracking-wider text-emerald-900">Prévia ao vivo (WhatsApp)</span>
+                        <span class="text-[11px] font-medium text-emerald-900">Dados ilustrativos</span>
+                    </div>
+                    <div
+                        class="rounded-xl border border-emerald-200 bg-white p-3.5 text-xs leading-relaxed text-slate-800 whitespace-pre-line break-words shadow-xs"
+                        x-text="livePreview"
+                    >{{ card.sample_preview }}</div>
+                </div>
+            </div>
+        </div>
+    </section>
+    {% endfor %}
+
+    <!-- Modal Acessível de Confirmação de Restauração -->
+    <div
+        x-show="resetOpen"
+        x-cloak
+        class="fixed inset-0 z-50 flex items-center justify-center p-4"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="reset-template-title"
+        aria-describedby="reset-template-desc"
+    >
+        <div x-show="resetOpen" x-transition.opacity @click="closeReset()" class="fixed inset-0 bg-slate-950/60 backdrop-blur-xs"></div>
+        <div x-show="resetOpen" x-transition class="relative z-10 w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl space-y-4">
+            <div class="flex items-start justify-between gap-3">
+                <div>
+                    <h3 id="reset-template-title" class="text-base font-bold text-slate-900">Restaurar texto padrão?</h3>
+                    <p id="reset-template-desc" class="mt-1.5 text-xs leading-relaxed text-slate-600">
+                        O modelo personalizado de <strong class="text-slate-900" x-text="resetLabel"></strong> será removido e o Djangiota voltará a usar a mensagem padrão do sistema.
+                    </p>
+                </div>
+                <button
+                    type="button"
+                    @click="closeReset()"
+                    :disabled="resetBusy"
+                    aria-label="Fechar confirmação"
+                    class="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-slate-500 transition hover:bg-slate-100 hover:text-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400"
+                >
+                    <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" aria-hidden="true">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/>
+                    </svg>
+                </button>
+            </div>
+
+            <form
+                method="post"
+                action="{% url 'collection-templates' %}"
+                @submit="if (resetBusy) { $event.preventDefault(); return; } resetBusy = true"
+                class="flex flex-wrap items-center justify-end gap-2 border-t border-slate-100 pt-3"
+            >
+                {% csrf_token %}
+                <input type="hidden" name="action" value="reset" />
+                <input type="hidden" name="category" :value="resetCategory" />
+                <button
+                    type="button"
+                    x-ref="resetCancelBtn"
+                    @click="closeReset()"
+                    :disabled="resetBusy"
+                    class="inline-flex min-h-[40px] items-center rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400"
+                >
+                    Voltar
+                </button>
+                <button
+                    type="submit"
+                    :disabled="resetBusy"
+                    :aria-busy="resetBusy.toString()"
+                    class="inline-flex min-h-[40px] items-center rounded-xl bg-amber-700 px-4 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-amber-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600 focus-visible:ring-offset-2 disabled:opacity-60"
+                    x-text="resetBusy ? 'Restaurando...' : 'Confirmar restauração'"
+                >Confirmar restauração</button>
+            </form>
+        </div>
+    </div>
+</div>
+{% endblock %}

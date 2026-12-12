@@ -22,7 +22,7 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from django.views.decorators.http import require_POST
 
-from apps.loans.models import Loan, LoanPayment, LoanPaymentQuerySet
+from apps.loans.models import CollectionInteraction, Loan, LoanPayment, LoanPaymentQuerySet
 from apps.users.cache import invalidate_company_caches
 from apps.users.mixins import PrecountedPaginator, company_required, resolve_current_company
 
@@ -218,6 +218,12 @@ def debtor_detail(request, pk):
                 ),
                 Value('', output_field=CharField()),
             ),
+            has_collection_interactions=Exists(
+                CollectionInteraction.objects.filter(
+                    company=company,
+                    debtor_id=OuterRef('pk'),
+                )
+            ),
         ),
         pk=pk,
     )
@@ -256,6 +262,16 @@ def debtor_detail(request, pk):
     overdue_count = debtor.summary_overdue_count or 0
 
     trust_events = list(debtor.trust_events.select_related('loan', 'created_by')[:30])
+    if getattr(debtor, 'has_collection_interactions', False):
+        collection_interactions = list(
+            CollectionInteraction.objects.filter(company=company, debtor=debtor)
+            .select_related('payment', 'payment__loan', 'created_by')
+            .order_by('-created_at', '-id')[:30]
+        )
+        for ci in collection_interactions:
+            ci.debtor = debtor
+    else:
+        collection_interactions = []
     bonus_sample = BonusPolicyService.evaluate_for_debtor(
         company,
         debtor,
@@ -279,6 +295,7 @@ def debtor_detail(request, pk):
             'debtor': debtor,
             'loans': all_loans,
             'trust_events': trust_events,
+            'collection_interactions': collection_interactions,
             'adjust_form': ManualTrustAdjustmentForm(),
             'bonus_sample': bonus_sample,
             'credit_eval': credit_eval,

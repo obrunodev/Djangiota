@@ -18,6 +18,7 @@ from .calculator import (
     generate_bordero_code,
     generate_receipt_code,
 )
+from .collections import CollectionService
 
 TWO_PLACES = Decimal('0.01')
 MAX_MONEY_VALUE = Decimal('99999999.99')
@@ -324,13 +325,24 @@ def cancel_bordero(loan: Loan, *, user, reason: str) -> Loan:
         raise ValidationError('Informe o motivo do cancelamento do borderô.')
 
     now = timezone.now()
-    locked_loan.payments.filter(
-        status__in=[
-            LoanPayment.STATUS_PENDING,
-            LoanPayment.STATUS_OVERDUE,
-            LoanPayment.STATUS_PARTIALLY_PAID,
-        ]
-    ).update(status=LoanPayment.STATUS_CANCELLED, updated_at=now)
+    open_payment_ids = list(
+        locked_loan.payments.filter(
+            status__in=[
+                LoanPayment.STATUS_PENDING,
+                LoanPayment.STATUS_OVERDUE,
+                LoanPayment.STATUS_PARTIALLY_PAID,
+            ]
+        ).values_list('pk', flat=True)
+    )
+    if open_payment_ids:
+        LoanPayment.objects.filter(pk__in=open_payment_ids).update(
+            status=LoanPayment.STATUS_CANCELLED,
+            updated_at=now,
+        )
+        CollectionService.close_open_promises_for_payments(
+            open_payment_ids,
+            resolution='cancelled',
+        )
 
     locked_loan.status = Loan.STATUS_CANCELLED
     locked_loan.cancellation_reason = clean_reason
@@ -419,6 +431,12 @@ def regenerate_unpaid_promissories(
 
     calc = locked_loan.calculate_interest_and_installments()
     locked_loan.save(skip_recalculate=True)
+    old_payment_ids = list(locked_loan.payments.values_list('pk', flat=True))
+    if old_payment_ids:
+        CollectionService.close_open_promises_for_payments(
+            old_payment_ids,
+            resolution='superseded',
+        )
     locked_loan.payments.all().delete()
     _create_promissories_for_loan(locked_loan, calc.schedule)
 
@@ -749,6 +767,11 @@ def renegotiate_bordero(
             status=LoanPayment.STATUS_CANCELLED,
             updated_at=now,
         )
+
+    CollectionService.close_open_promises_for_payments(
+        [p.pk for p in open_payments],
+        resolution='superseded',
+    )
 
     locked_loan.status = Loan.STATUS_RENEGOTIATED
     locked_loan.renegotiated_at = now

@@ -5,11 +5,11 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>{% block title %}Djangiota{% endblock %}</title>
-    <link rel="stylesheet" href="{% static 'css/tailwind.min.css' %}?v=13" />
+    <link rel="stylesheet" href="{% static 'css/tailwind.min.css' %}?v=15" />
     <link rel="stylesheet" href="{% static 'css/app.css' %}?v=2" />
     <link rel="stylesheet" href="{% static 'css/shark.css' %}?v=4" />
     <script src="{% static 'js/vendor/htmx.min.js' %}" defer></script>
-    <script src="{% static 'js/ux.js' %}?v=5" defer></script>
+    <script src="{% static 'js/ux.js' %}?v=7" defer></script>
     <script src="{% static 'js/vendor/alpine.min.js' %}" defer></script>
     {% block extra_head %}{% endblock %}
 </head>
@@ -157,6 +157,17 @@
                     {% if nav_overdue_promissories_count %}
                         <span class="rounded-full bg-rose-500/20 px-2 py-0.5 text-[11px] font-bold text-rose-300 ring-1 ring-rose-500/30">{{ nav_overdue_promissories_count }}</span>
                     {% endif %}
+                </a>
+
+                <a
+                    href="{% url 'collection-center' %}"
+                    {% if url_name == 'collection-center' or url_name == 'collection-templates' or url_name == 'collection-interaction-create' or url_name == 'promissory-collection-timeline' %}aria-current="page"{% endif %}
+                    class="group flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition {% if url_name == 'collection-center' or url_name == 'collection-templates' or url_name == 'collection-interaction-create' or url_name == 'promissory-collection-timeline' %}bg-emerald-500/15 text-emerald-300 font-semibold ring-1 ring-emerald-500/30{% else %}text-slate-300 hover:bg-slate-800/80 hover:text-white{% endif %}"
+                >
+                    <svg class="h-5 w-5 shrink-0 {% if url_name == 'collection-center' or url_name == 'collection-templates' or url_name == 'collection-interaction-create' or url_name == 'promissory-collection-timeline' %}text-emerald-400{% else %}text-slate-400 group-hover:text-white{% endif %}" fill="none" viewBox="0 0 24 24" stroke-width="1.8" stroke="currentColor" aria-hidden="true">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M8.625 9.75a.375.375 0 11-.75 0 .375.375 0 01.75 0zm0 0H8.25m4.125 0a.375.375 0 11-.75 0 .375.375 0 01.75 0zm0 0H12m4.125 0a.375.375 0 11-.75 0 .375.375 0 01.75 0zm0 0h-.375m-13.5 3.01c0 1.6 1.123 2.994 2.707 3.227 1.087.16 2.185.283 3.293.369V21l4.184-4.183a1.14 1.14 0 01.778-.332 48.294 48.294 0 005.83-.498c1.585-.233 2.708-1.626 2.708-3.228V6.741c0-1.602-1.123-2.995-2.707-3.228A48.394 48.394 0 0012 3c-2.392 0-4.744.175-7.043.513C3.373 3.746 2.25 5.14 2.25 6.741v6.018z"/>
+                    </svg>
+                    Cobrança
                 </a>
 
                 <a
@@ -414,6 +425,12 @@
                     <span>Promissórias</span>
                     {% if nav_overdue_promissories_count %}<span class="rounded-full bg-rose-500/20 px-2 py-0.5 text-[11px] font-bold text-rose-300">{{ nav_overdue_promissories_count }}</span>{% endif %}
                 </a>
+                <a
+                    href="{% url 'collection-center' %}"
+                    @click="closeMobileMenu({ restoreFocus: false })"
+                    {% if url_name == 'collection-center' or url_name == 'collection-templates' or url_name == 'collection-interaction-create' or url_name == 'promissory-collection-timeline' %}aria-current="page"{% endif %}
+                    class="block rounded-xl px-3.5 py-2.5 text-sm font-medium {% if url_name == 'collection-center' or url_name == 'collection-templates' or url_name == 'collection-interaction-create' or url_name == 'promissory-collection-timeline' %}bg-emerald-500/15 text-emerald-300 font-semibold ring-1 ring-emerald-500/30{% else %}text-slate-300 hover:bg-slate-800{% endif %}"
+                >Cobrança</a>
                 <a
                     href="{% url 'customers:client_list' %}"
                     @click="closeMobileMenu({ restoreFocus: false })"

@@ -676,75 +676,21 @@ class LoanPayment(models.Model):
     def _fmt_brl(value: Decimal) -> str:
         return f'{value:,.2f}'.replace(',', 'X').replace('.', ',').replace('X', '.')
 
-    def build_whatsapp_collection_url(self, public_url: str = '') -> str:
-        due_str = self.due_date.strftime('%d/%m/%Y')
-        loan_date_str = self.loan.loan_date.strftime('%d/%m/%Y')
-        borrowed_str = self._fmt_brl(self.loan.amount_borrowed)
-        amount_str = self._fmt_brl(self.remaining_amount)
-        parcel_desc = (
-            f'parcela {self.installment_number} de {self.loan.num_installments} '
-            f'do seu empréstimo de R$ {borrowed_str} (feito em {loan_date_str})'
+    def build_whatsapp_collection_url(
+        self,
+        public_url: str = '',
+        *,
+        reference_date=None,
+        template_body: str | None = None,
+    ) -> str:
+        from .services.collections import CollectionTemplateService
+
+        msg = CollectionTemplateService.render_for_payment(
+            self,
+            public_url=public_url,
+            reference_date=reference_date,
+            template_body=template_body,
         )
-        link_block = (
-            '\n\nVocê pode consultar sua Nota Promissória completa neste link seguro:\n'
-            f'{public_url}'
-            if public_url
-            else ''
-        )
-
-        today = timezone.localdate()
-        days_late = self.days_overdue(today)
-
-        pix_block = ''
-        if self.is_open and self.loan.company.has_pix_configured:
-            from .services.pix import PixChargeService
-
-            pix_charge = PixChargeService.for_payment(
-                self,
-                reference_date=today,
-                include_qr=False,
-            )
-            if pix_charge is not None:
-                pix_amt_str = self._fmt_brl(pix_charge.amount)
-                pix_block = (
-                    f'\n\nPagamento via PIX (R$ {pix_amt_str}):\n'
-                    f'• Chave ({pix_charge.key_type_label}): {pix_charge.key_display}\n'
-                    f'• PIX Copia e Cola:\n{pix_charge.payload}'
-                )
-
-        if days_late > 0:
-            suggested_fee = self.pending_suggested_fee(today)
-            fee_note = (
-                f'\n• Encargos estimados por atraso: R$ {self._fmt_brl(suggested_fee)}'
-                if suggested_fee > Decimal('0.00')
-                else ''
-            )
-            msg = (
-                f'Olá {self.loan.debtor.name}, tudo bem?\n\n'
-                f'Lembrete referente à {parcel_desc}.\n'
-                f'• Vencimento: {due_str} ({days_late} dia(s) em atraso)\n'
-                f'• Valor em aberto: R$ {amount_str}'
-                f'{fee_note}'
-                f'{pix_block}'
-                f'{link_block}\n\n'
-                'Podemos combinar a regularização hoje?'
-            )
-        elif self.due_date == today:
-            msg = (
-                f'Olá {self.loan.debtor.name}, tudo bem?\n\n'
-                f'Lembrete amigável da {parcel_desc}, que vence hoje ({due_str}) '
-                f'no valor de R$ {amount_str}.'
-                f'{pix_block}'
-                f'{link_block}'
-            )
-        else:
-            msg = (
-                f'Olá {self.loan.debtor.name}, tudo bem?\n\n'
-                f'Lembrete da {parcel_desc}, com vencimento em {due_str} '
-                f'no valor de R$ {amount_str}.'
-                f'{pix_block}'
-                f'{link_block}'
-            )
         return self.loan.debtor.get_whatsapp_link(msg)
 
     def whatsapp_collection_url(self) -> str:
@@ -919,3 +865,310 @@ class PaymentTransaction(models.Model):
     def __str__(self):
         status = ' [ESTORNADO]' if self.is_reversed else ''
         return f'{self.display_code} — {self.payment.display_code} (R$ {self.amount}){status}'
+
+
+class CollectionTemplate(models.Model):
+    """Template editável de mensagem de cobrança por empresa e estágio do título."""
+
+    CATEGORY_PREVENTIVE = 'preventive'
+    CATEGORY_DUE_TODAY = 'due_today'
+    CATEGORY_OVERDUE = 'overdue'
+
+    CATEGORY_CHOICES = [
+        (CATEGORY_PREVENTIVE, 'Lembrete Preventivo (antes do vencimento)'),
+        (CATEGORY_DUE_TODAY, 'Vencimento Hoje (D0)'),
+        (CATEGORY_OVERDUE, 'Cobrança de Atraso'),
+    ]
+
+    company = models.ForeignKey(
+        'users.Company',
+        on_delete=models.CASCADE,
+        related_name='collection_templates',
+        verbose_name='Empresa / Carteira',
+    )
+    category = models.CharField(
+        'Estágio da régua',
+        max_length=24,
+        choices=CATEGORY_CHOICES,
+    )
+    title = models.CharField(
+        'Título do modelo',
+        max_length=120,
+    )
+    body = models.TextField(
+        'Mensagem',
+        help_text=(
+            'Placeholders disponíveis: {cliente}, {valor}, {vencimento}, {link}, {pix}, '
+            '{parcela}, {bordero}, {dias_atraso}, {encargos}.'
+        ),
+    )
+    is_active = models.BooleanField(
+        'Ativo',
+        default=True,
+        help_text='Desative para usar o modelo padrão do sistema neste estágio.',
+    )
+    updated_at = models.DateTimeField(auto_now=True)
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='updated_collection_templates',
+        verbose_name='Atualizado por',
+    )
+
+    class Meta:
+        ordering = ['category']
+        verbose_name = 'Template de Cobrança'
+        verbose_name_plural = 'Templates de Cobrança'
+        constraints = [
+            models.UniqueConstraint(
+                fields=['company', 'category'],
+                name='unique_collection_template_company_cat',
+            ),
+        ]
+
+    def __str__(self):
+        return f'{self.company.name} — {self.get_category_display()}'
+
+
+class CollectionInteractionQuerySet(models.QuerySet):
+    """QuerySet canônico de interações de cobrança e Promessas de Pagamento (PTP)."""
+
+    def open_promises(self):
+        return self.filter(
+            outcome=CollectionInteraction.OUTCOME_PROMISED,
+            promised_date__isnull=False,
+            promise_resolved_at__isnull=True,
+        ).filter(
+            Q(payment__isnull=True)
+            | Q(
+                payment__status__in=[
+                    LoanPayment.STATUS_PENDING,
+                    LoanPayment.STATUS_OVERDUE,
+                    LoanPayment.STATUS_PARTIALLY_PAID,
+                ],
+                payment__loan__status__in=[Loan.STATUS_ACTIVE, Loan.STATUS_OVERDUE],
+            )
+        )
+
+    def broken_promises(self, reference_date=None):
+        ref = reference_date or timezone.localdate()
+        return self.open_promises().filter(promised_date__lt=ref)
+
+    def due_today_promises(self, reference_date=None):
+        ref = reference_date or timezone.localdate()
+        return self.open_promises().filter(promised_date=ref)
+
+    def due_or_broken_promises(self, reference_date=None):
+        ref = reference_date or timezone.localdate()
+        return self.open_promises().filter(promised_date__lte=ref)
+
+    def scheduled_promises(self, reference_date=None):
+        ref = reference_date or timezone.localdate()
+        return self.open_promises().filter(promised_date__gt=ref)
+
+
+class CollectionInteraction(models.Model):
+    """Histórico auditável de contatos de cobrança e Promessas de Pagamento (PTP)."""
+
+    CHANNEL_WHATSAPP = 'whatsapp'
+    CHANNEL_PHONE = 'phone'
+    CHANNEL_IN_PERSON = 'in_person'
+    CHANNEL_EMAIL = 'email'
+    CHANNEL_OTHER = 'other'
+
+    CHANNEL_CHOICES = [
+        (CHANNEL_WHATSAPP, 'WhatsApp'),
+        (CHANNEL_PHONE, 'Ligação'),
+        (CHANNEL_IN_PERSON, 'Presencial'),
+        (CHANNEL_EMAIL, 'E-mail'),
+        (CHANNEL_OTHER, 'Outro'),
+    ]
+
+    OUTCOME_REMINDER_SENT = 'reminder_sent'
+    OUTCOME_PROMISED = 'promised_to_pay'
+    OUTCOME_NO_ANSWER = 'no_answer'
+    OUTCOME_REFUSED = 'refused_dispute'
+    OUTCOME_OTHER = 'other'
+
+    OUTCOME_CHOICES = [
+        (OUTCOME_REMINDER_SENT, 'Lembrete enviado'),
+        (OUTCOME_PROMISED, 'Prometeu pagar'),
+        (OUTCOME_NO_ANSWER, 'Sem resposta'),
+        (OUTCOME_REFUSED, 'Recusou / Disputa'),
+        (OUTCOME_OTHER, 'Outro registro'),
+    ]
+
+    RESOLUTION_FULFILLED = 'fulfilled'
+    RESOLUTION_SUPERSEDED = 'superseded'
+    RESOLUTION_CANCELLED = 'cancelled'
+
+    RESOLUTION_CHOICES = [
+        (RESOLUTION_FULFILLED, 'Cumprida'),
+        (RESOLUTION_SUPERSEDED, 'Substituída'),
+        (RESOLUTION_CANCELLED, 'Cancelada'),
+    ]
+
+    STAGE_MANUAL = 'manual'
+    STAGE_WHATSAPP_CLICK = 'whatsapp_click'
+    STAGE_D_MINUS_3 = 'd_minus_3'
+    STAGE_D0 = 'd0'
+    STAGE_D_PLUS_3 = 'd_plus_3'
+
+    company = models.ForeignKey(
+        'users.Company',
+        on_delete=models.CASCADE,
+        related_name='collection_interactions',
+        verbose_name='Empresa / Carteira',
+    )
+    debtor = models.ForeignKey(
+        'customers.Debtor',
+        on_delete=models.CASCADE,
+        related_name='collection_interactions',
+        verbose_name='Cliente (Sacado)',
+    )
+    payment = models.ForeignKey(
+        LoanPayment,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='collection_interactions',
+        verbose_name='Nota Promissória',
+    )
+    channel = models.CharField(
+        'Canal de contato',
+        max_length=20,
+        choices=CHANNEL_CHOICES,
+        default=CHANNEL_WHATSAPP,
+    )
+    outcome = models.CharField(
+        'Resultado do contato',
+        max_length=24,
+        choices=OUTCOME_CHOICES,
+        default=OUTCOME_REMINDER_SENT,
+    )
+    promised_date = models.DateField(
+        'Data prometida para pagamento',
+        null=True,
+        blank=True,
+    )
+    promised_amount = models.DecimalField(
+        'Valor prometido (R$)',
+        max_digits=10,
+        decimal_places=2,
+        null=True,
+        blank=True,
+    )
+    promise_resolved_at = models.DateTimeField(
+        'Promessa encerrada em',
+        null=True,
+        blank=True,
+    )
+    promise_resolution = models.CharField(
+        'Resolução da promessa',
+        max_length=16,
+        choices=RESOLUTION_CHOICES,
+        blank=True,
+        default='',
+    )
+    reminder_stage = models.CharField(
+        'Etapa da régua',
+        max_length=20,
+        blank=True,
+        default='',
+    )
+    notes = models.TextField(
+        'Observações',
+        blank=True,
+        default='',
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='collection_interactions',
+        verbose_name='Registrado por',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    objects = CollectionInteractionQuerySet.as_manager()
+
+    class Meta:
+        ordering = ['-created_at', '-id']
+        verbose_name = 'Interação de Cobrança'
+        verbose_name_plural = 'Interações de Cobrança'
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(promised_date__isnull=False) | ~Q(outcome='promised_to_pay'),
+                name='ci_promised_date_required_for_ptp',
+            ),
+        ]
+        indexes = [
+            models.Index(fields=['company', '-created_at'], name='ci_company_created_idx'),
+            models.Index(fields=['company', 'debtor', '-created_at'], name='ci_company_debtor_idx'),
+            models.Index(
+                fields=['company', 'payment', '-created_at'], name='ci_company_payment_idx'
+            ),
+            models.Index(
+                fields=['company', 'outcome', 'promised_date'], name='ci_company_ptp_idx'
+            ),
+        ]
+
+    @property
+    def is_promise(self) -> bool:
+        return self.outcome == self.OUTCOME_PROMISED and self.promised_date is not None
+
+    def get_promise_state(self, reference_date=None) -> str:
+        if not self.is_promise:
+            return ''
+        if self.promise_resolved_at is not None:
+            return self.promise_resolution or self.RESOLUTION_FULFILLED
+        if self.payment_id is not None:
+            if self.payment.status == LoanPayment.STATUS_PAID:
+                return self.RESOLUTION_FULFILLED
+            if self.payment.status == LoanPayment.STATUS_CANCELLED or self.payment.loan.status in {
+                Loan.STATUS_CANCELLED,
+                Loan.STATUS_RENEGOTIATED,
+                Loan.STATUS_REJECTED,
+            }:
+                return self.RESOLUTION_CANCELLED
+        ref = reference_date or timezone.localdate()
+        if self.promised_date < ref:
+            return 'broken'
+        if self.promised_date == ref:
+            return 'due_today'
+        return 'scheduled'
+
+    @property
+    def promise_state(self) -> str:
+        return self.get_promise_state()
+
+    @property
+    def is_open_promise(self) -> bool:
+        return self.promise_state in {'broken', 'due_today', 'scheduled'}
+
+    @property
+    def promise_days_overdue(self) -> int:
+        if self.promise_state != 'broken' or not self.promised_date:
+            return 0
+        return max(0, (timezone.localdate() - self.promised_date).days)
+
+    @property
+    def promise_state_label(self) -> str:
+        labels = {
+            'broken': 'Promessa quebrada',
+            'due_today': 'Promessa hoje',
+            'scheduled': 'Promessa agendada',
+            'fulfilled': 'Promessa cumprida',
+            'superseded': 'Reagendada',
+            'cancelled': 'Encerrada',
+        }
+        return labels.get(self.promise_state, '')
+
+    def __str__(self):
+        return (
+            f'{self.debtor.name} — {self.get_channel_display()} '
+            f'({self.get_outcome_display()})'
+        )
