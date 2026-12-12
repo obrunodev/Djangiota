@@ -15,6 +15,7 @@ urlpatterns = [
     path('pedidos/<int:pk>/analisar/', views.proposal_review, name='proposal-review'),
     # Borderôs
     path('borderos/', views.LoanListView.as_view(), name='loan-list'),
+    path('borderos/exportar-csv/', views.loan_export_csv, name='loan-export-csv'),
     path('borderos/novo/', views.loan_create, name='loan-create'),
     path('borderos/<int:pk>/', views.LoanDetailView.as_view(), name='loan-detail'),
     path('borderos/<int:pk>/editar/', views.LoanUpdateView.as_view(), name='loan-update'),
@@ -44,6 +45,7 @@ urlpatterns = [
     ),
     # Notas Promissórias
     path('promissorias/', views.promissory_list, name='promissory-list'),
+    path('promissorias/exportar-csv/', views.promissory_export_csv, name='promissory-export-csv'),
     path(
         'promissorias/baixar-lote/',
         views.promissory_batch_settle,
@@ -104,6 +106,14 @@ urlpatterns = [
         'recibos/<int:pk>/estornar/',
         views.payment_transaction_reverse,
         name='receipt-reverse',
+    ),
+    # Relatórios Gerenciais (Aging, DRE) e Calendário de Vencimentos
+    path('relatorios/', views.reports_center, name='reports-center'),
+    path('calendario/', views.due_calendar, name='due-calendar'),
+    path(
+        'calendario/dia/<str:day_iso>/',
+        views.calendar_day_detail,
+        name='calendar-day-detail',
     ),
     # Rota legada mantida por compatibilidade
     path('loans/<int:loan_id>/payment/', views.loan_payment_create, name='loan-payment-create'),

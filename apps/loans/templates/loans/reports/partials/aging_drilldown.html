@@ -1,0 +1,89 @@
+{% load currency_tags %}
+{% if selected_aging %}
+<div class="rounded-2xl border border-rose-200 bg-white shadow-xs overflow-hidden">
+    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-rose-100 bg-rose-50/70 px-5 py-3.5">
+        <div class="min-w-0">
+            <h3 class="text-sm font-extrabold text-rose-950">
+                Títulos na faixa: {{ aging_drilldown_label }} ({{ aging_drilldown_items|length }}{% if aging_drilldown_items|length == 50 %}+{% endif %})
+            </h3>
+            <p class="text-xs text-rose-900">Exibindo os títulos em atraso mais antigos desta faixa</p>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+            <a
+                href="{% url 'promissory-export-csv' %}?tab=overdue&aging={{ selected_aging }}"
+                class="inline-flex min-h-[40px] sm:min-h-[34px] items-center rounded-xl border border-rose-300 bg-white px-3 py-1.5 text-xs font-semibold text-rose-900 transition hover:bg-rose-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-600"
+            >
+                Exportar faixa (CSV)
+            </a>
+            <a
+                href="{% url 'promissory-list' %}?tab=overdue&aging={{ selected_aging }}"
+                class="inline-flex min-h-[40px] sm:min-h-[34px] items-center rounded-xl bg-rose-700 px-3 py-1.5 text-xs font-bold text-white shadow-xs transition hover:bg-rose-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-600"
+            >
+                Abrir em Promissórias →
+            </a>
+            <button
+                type="button"
+                @click="selectedAging = ''; document.getElementById('aging-drilldown-panel').innerHTML = ''"
+                aria-label="Fechar listagem da faixa {{ aging_drilldown_label }}"
+                class="inline-flex h-10 w-10 sm:h-8 sm:w-8 items-center justify-center rounded-xl text-rose-800 transition hover:bg-rose-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-600"
+            >
+                <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" aria-hidden="true">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/>
+                </svg>
+            </button>
+        </div>
+    </div>
+
+    {% if aging_drilldown_items %}
+    <div class="divide-y divide-slate-100">
+        {% for payment in aging_drilldown_items %}
+        <article class="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div class="min-w-0 space-y-0.5">
+                <div class="flex flex-wrap items-center gap-2">
+                    <a href="{% url 'customers:client_detail' payment.loan.debtor_id %}" class="text-sm font-bold text-slate-900 hover:text-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 rounded">
+                        {{ payment.loan.debtor.name }}
+                    </a>
+                    <a href="{% url 'loan-detail' payment.loan_id %}" class="rounded bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-700 hover:text-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600">
+                        {{ payment.display_code }}
+                    </a>
+                    <span class="rounded-full bg-rose-100 px-2 py-0.5 text-[11px] font-bold text-rose-800">
+                        {{ payment.days_overdue }}d em atraso
+                    </span>
+                </div>
+                <p class="text-xs text-slate-600">
+                    Borderô {{ payment.loan.display_code }} • Vencimento {{ payment.due_date|date:"d/m/Y" }} • Saldo: <strong class="text-slate-900">{{ payment.remaining_amount|brl }}</strong>
+                </p>
+            </div>
+            <div class="flex flex-wrap items-center gap-1.5 sm:shrink-0">
+                <a
+                    href="{% url 'promissory-settle' payment.pk %}?next={{ next_url|default:request.get_full_path|urlencode }}"
+                    hx-get="{% url 'promissory-settle' payment.pk %}?modal=1&next={{ next_url|default:request.get_full_path|urlencode }}"
+                    hx-target="#quick-settle-modal-host"
+                    hx-swap="innerHTML"
+                    aria-label="Baixar nota promissória {{ payment.display_code }} de {{ payment.loan.debtor.name }}"
+                    class="inline-flex min-h-[40px] sm:min-h-[34px] items-center rounded-xl bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white transition hover:bg-emerald-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
+                >
+                    Baixar
+                </a>
+                {% if payment.loan.debtor.whatsapp %}
+                <a
+                    href="{% url 'promissory-whatsapp' payment.pk %}"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    aria-label="Cobrar {{ payment.loan.debtor.name }} no WhatsApp referente a {{ payment.display_code }}"
+                    class="inline-flex min-h-[40px] sm:min-h-[34px] items-center rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-900 transition hover:bg-emerald-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
+                >
+                    WhatsApp
+                </a>
+                {% endif %}
+            </div>
+        </article>
+        {% endfor %}
+    </div>
+    {% else %}
+    <p class="px-5 py-6 text-center text-sm text-slate-500">
+        Nenhum título em aberto na faixa {{ aging_drilldown_label }}.
+    </p>
+    {% endif %}
+</div>
+{% endif %}

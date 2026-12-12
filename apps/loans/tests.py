@@ -4646,3 +4646,419 @@ class CollectionCrmFeatureTest(TestCase):
         self.assertContains(tpl_resp, 'id="id_preventive_title"')
         self.assertContains(tpl_resp, 'id="id_due_today_title"')
         self.assertContains(tpl_resp, 'id="id_overdue_title"')
+
+
+class ReportsAndCalendarFeatureTest(TestCase):
+    """Testes para FEAT-06 (#37): Aging, DRE, exportações CSV streaming e Calendário."""
+
+    def setUp(self):
+        cache.clear()
+        self.addCleanup(cache.clear)
+        self.user_a = User.objects.create_user(username='rep_a', password='password123')
+        self.user_b = User.objects.create_user(username='rep_b', password='password123')
+        self.company_a = Company.objects.create(name='Carteira Relatórios A')
+        self.company_b = Company.objects.create(name='Carteira Relatórios B')
+        CompanyMembership.objects.create(user=self.user_a, company=self.company_a, role='owner')
+        CompanyMembership.objects.create(user=self.user_b, company=self.company_b, role='owner')
+
+        self.debtor_a1 = Debtor.objects.create(
+            company=self.company_a,
+            name='Helena Rentável',
+            whatsapp='11999990001',
+            trust_score=820,
+        )
+        self.debtor_a2 = Debtor.objects.create(
+            company=self.company_a,
+            name='=HYPERLINK("http://evil.local")',
+            whatsapp='11999990002',
+            trust_score=480,
+        )
+        self.debtor_b = Debtor.objects.create(
+            company=self.company_b,
+            name='Segredo Empresa B',
+            whatsapp='11999990003',
+            trust_score=700,
+        )
+
+    def test_aging_report_buckets_single_query_drilldown_and_isolation(self):
+        from apps.loans.services.reports import PortfolioReportService
+
+        today = timezone.localdate()
+
+        # 1 título atrasado em cada faixa (1-7d, 8-30d, 31-60d, 60+d) + 1 a vencer + 1 emp B
+        for days_back, amount in (
+            (3, Decimal('100.00')),
+            (15, Decimal('200.00')),
+            (45, Decimal('300.00')),
+            (90, Decimal('400.00')),
+        ):
+            emit_bordero_directly(
+                company=self.company_a,
+                debtor=self.debtor_a1,
+                user=self.user_a,
+                amount_borrowed=amount,
+                interest_rate=Decimal('0.00'),
+                num_installments=1,
+                loan_date=today - timedelta(days=days_back + 30),
+                first_payment_date=today - timedelta(days=days_back),
+            )
+        # 1 título a vencer (+10d -> compõe saldo aberto de R$ 1.500,00)
+        emit_bordero_directly(
+            company=self.company_a,
+            debtor=self.debtor_a1,
+            user=self.user_a,
+            amount_borrowed=Decimal('500.00'),
+            interest_rate=Decimal('0.00'),
+            num_installments=1,
+            loan_date=today - timedelta(days=10),
+            first_payment_date=today + timedelta(days=10),
+        )
+        # Título atrasado da Empresa B NÃO pode entrar na Empresa A
+        emit_bordero_directly(
+            company=self.company_b,
+            debtor=self.debtor_b,
+            user=self.user_b,
+            amount_borrowed=Decimal('9000.00'),
+            interest_rate=Decimal('0.00'),
+            num_installments=1,
+            loan_date=today - timedelta(days=120),
+            first_payment_date=today - timedelta(days=75),
+        )
+
+        # 1 única query SQL para todo o Aging!
+        with self.assertNumQueries(1):
+            aging = PortfolioReportService.build_aging_report(self.company_a, reference_date=today)
+
+        self.assertEqual(aging.total_overdue_count, 4)
+        self.assertEqual(aging.total_overdue_amount, Decimal('1000.00'))
+        self.assertEqual(aging.total_open_portfolio, Decimal('1500.00'))
+        self.assertEqual(aging.default_rate_pct, Decimal('66.7'))
+
+        by_code = {b.code: b for b in aging.buckets}
+        self.assertEqual(by_code['1_7'].total_amount, Decimal('100.00'))
+        self.assertEqual(by_code['1_7'].share_of_overdue_pct, Decimal('10.0'))
+        self.assertEqual(by_code['8_30'].total_amount, Decimal('200.00'))
+        self.assertEqual(by_code['31_60'].total_amount, Decimal('300.00'))
+        self.assertEqual(by_code['60_plus'].total_amount, Decimal('400.00'))
+        self.assertEqual(by_code['60_plus'].share_of_overdue_pct, Decimal('40.0'))
+
+        # Views: Central de Relatórios + drill-down HTMX + Promissórias filtradas por aging
+        self.client.login(username='rep_a', password='password123')
+        rep_resp = self.client.get(reverse('reports-center'))
+        self.assertEqual(rep_resp.status_code, 200)
+        self.assertContains(rep_resp, 'Aging de Inadimplência')
+        self.assertNotContains(rep_resp, 'Segredo Empresa B')
+
+        # Drill-down HTMX curto-circuita sem rodar Aging/DRE completos (<= 1 query de negócio)
+        with CaptureQueriesContext(connection) as hx_ctx:
+            hx_resp = self.client.get(
+                f"{reverse('reports-center')}?partial=aging&aging=60_plus",
+                HTTP_HX_REQUEST='true',
+            )
+        self.assertEqual(hx_resp.status_code, 200)
+        self.assertContains(hx_resp, 'Acima de 60 dias')
+        self.assertContains(hx_resp, 'R$ 400,00')
+        self.assertNotContains(hx_resp, 'R$ 100,00')
+        dre_tx_queries = [
+            q['sql'] for q in hx_ctx.captured_queries if 'paymenttransaction' in q['sql'].lower()
+        ]
+        self.assertEqual(dre_tx_queries, [])
+
+        prom_resp = self.client.get(f"{reverse('promissory-list')}?tab=overdue&aging=8_30")
+        self.assertEqual(prom_resp.status_code, 200)
+        self.assertEqual(len(prom_resp.context['promissories']), 1)
+        self.assertEqual(prom_resp.context['promissories'][0].amount, Decimal('200.00'))
+
+    def test_dre_report_realized_cash_revenue_ranking_and_isolation(self):
+        from apps.loans.services.operations import renegotiate_bordero
+        from apps.loans.services.reports import PortfolioReportService
+
+        today = timezone.localdate()
+        start = today - timedelta(days=20)
+        end = today
+
+        # 1) Borderô novo (R$ 1.000 + 20% fixo = R$ 1.200; 2x R$ 600 -> juros R$ 100/parcela)
+        loan_a = emit_bordero_directly(
+            company=self.company_a,
+            debtor=self.debtor_a1,
+            user=self.user_a,
+            amount_borrowed=Decimal('1000.00'),
+            interest_rate=Decimal('20.00'),
+            interest_type=Loan.INTEREST_FIXED_PERCENT,
+            num_installments=2,
+            loan_date=today - timedelta(days=10),
+            first_payment_date=today - timedelta(days=5),
+        )
+        np1, np2 = list(loan_a.payments.order_by('installment_number'))
+        # Quita np1 com R$ 30 de multa e R$ 10 de desconto -> recebido = 600 + 30 - 10 = R$ 620
+        res1 = PromissoryPaymentService.settle(
+            payment=np1,
+            received_amount=Decimal('620.00'),
+            paid_date=today - timedelta(days=2),
+            late_fee_amount=Decimal('30.00'),
+            discount_amount=Decimal('10.00'),
+            user=self.user_a,
+        )
+        # Baixa + estorno em np2 -> NÃO pode entrar no DRE
+        res2 = PromissoryPaymentService.settle(
+            payment=np2,
+            received_amount=Decimal('200.00'),
+            paid_date=today - timedelta(days=1),
+            user=self.user_a,
+        )
+        PromissoryPaymentService.reverse_transaction(tx=res2.transaction, user=self.user_a)
+
+        # 2) Renegociação no período NÃO infla new_principal_loaned
+        loan_old = emit_bordero_directly(
+            company=self.company_a,
+            debtor=self.debtor_a2,
+            user=self.user_a,
+            amount_borrowed=Decimal('500.00'),
+            interest_rate=Decimal('0.00'),
+            num_installments=1,
+            loan_date=today - timedelta(days=60),
+            first_payment_date=today - timedelta(days=30),
+        )
+        renegotiate_bordero(
+            loan_old,
+            user=self.user_a,
+            loan_date=today - timedelta(days=1),
+            charges_amount=Decimal('0.00'),
+            discount_amount=Decimal('0.00'),
+            entry_amount=Decimal('0.00'),
+            interest_rate=Decimal('10.00'),
+            num_installments=2,
+            first_payment_date=today + timedelta(days=29),
+        )
+
+        # 3) Recebimento na Empresa B NÃO pode vazar
+        loan_b = emit_bordero_directly(
+            company=self.company_b,
+            debtor=self.debtor_b,
+            user=self.user_b,
+            amount_borrowed=Decimal('5000.00'),
+            interest_rate=Decimal('50.00'),
+            interest_type=Loan.INTEREST_FIXED_PERCENT,
+            num_installments=1,
+            loan_date=today - timedelta(days=5),
+            first_payment_date=today,
+        )
+        PromissoryPaymentService.settle(
+            payment=loan_b.payments.first(),
+            received_amount=Decimal('7500.00'),
+            paid_date=today,
+            user=self.user_b,
+        )
+
+        with CaptureQueriesContext(connection) as dre_ctx:
+            dre = PortfolioReportService.build_dre_report(
+                self.company_a, start_date=start, end_date=end
+            )
+        self.assertLessEqual(len(dre_ctx), 4)
+        self.assertEqual(dre.new_principal_loaned, Decimal('1000.00'))
+        self.assertEqual(dre.new_loans_count, 1)
+        self.assertEqual(dre.renegotiated_principal, Decimal('500.00'))
+        self.assertEqual(dre.renegotiated_loans_count, 1)
+        self.assertEqual(dre.total_received, Decimal('620.00'))
+        self.assertEqual(dre.transactions_count, 1)
+        self.assertEqual(dre.late_fees_received, Decimal('30.00'))
+        self.assertEqual(dre.discounts_granted, Decimal('10.00'))
+        # Identidade contábil exata sem dupla dedução de desconto:
+        # Parcela 600 (500 principal + 100 juros), +30 multa -10 desconto -> recebido = 620
+        # Juros brutos = 100, Multa = 30, Bruta = 130, Desconto = 10, Líquida = 120, Principal = 500
+        self.assertEqual(dre.realized_interest, Decimal('100.00'))
+        self.assertEqual(dre.gross_revenue, Decimal('130.00'))
+        self.assertEqual(dre.net_revenue, Decimal('120.00'))
+        self.assertEqual(dre.realized_principal, Decimal('500.00'))
+        self.assertEqual(dre.realized_principal + dre.net_revenue, dre.total_received)
+        self.assertEqual(len(dre.top_clients), 1)
+        self.assertEqual(dre.top_clients[0].debtor_id, self.debtor_a1.pk)
+        self.assertEqual(dre.top_clients[0].net_revenue, Decimal('120.00'))
+        self.assertIsNotNone(res1.transaction)
+
+        # 4) Quitação antecipada no dia 0 (100% de desconto dos juros futuros) => net_revenue = 0,00
+        company_ep = Company.objects.create(name='Carteira BreakEven')
+        debtor_ep = Debtor.objects.create(company=company_ep, name='Cliente Antecipado')
+        loan_ep = emit_bordero_directly(
+            company=company_ep,
+            debtor=debtor_ep,
+            user=self.user_a,
+            amount_borrowed=Decimal('1000.00'),
+            interest_rate=Decimal('20.00'),
+            interest_type=Loan.INTEREST_FIXED_PERCENT,
+            num_installments=1,
+            loan_date=today,
+            first_payment_date=today + timedelta(days=30),
+        )
+        PromissoryPaymentService.early_payoff(
+            loan=loan_ep,
+            payoff_date=today,
+            payment_method=LoanPayment.METHOD_PIX,
+            user=self.user_a,
+        )
+        dre_ep = PortfolioReportService.build_dre_report(
+            company_ep, start_date=today, end_date=today
+        )
+        self.assertEqual(dre_ep.total_received, Decimal('1000.00'))
+        self.assertEqual(dre_ep.realized_interest, Decimal('200.00'))
+        self.assertEqual(dre_ep.discounts_granted, Decimal('200.00'))
+        self.assertEqual(dre_ep.net_revenue, Decimal('0.00'))
+        self.assertEqual(dre_ep.realized_principal, Decimal('1000.00'))
+
+    def test_csv_exports_bom_filters_formula_injection_and_isolation(self):
+        today = timezone.localdate()
+        loan_a = emit_bordero_directly(
+            company=self.company_a,
+            debtor=self.debtor_a2,
+            user=self.user_a,
+            amount_borrowed=Decimal('850.50'),
+            interest_rate=Decimal('10.00'),
+            interest_type=Loan.INTEREST_FIXED_PERCENT,
+            num_installments=1,
+            loan_date=today - timedelta(days=40),
+            first_payment_date=today - timedelta(days=10),
+            purpose='+SUM(A1:A5) Giro',
+        )
+        emit_bordero_directly(
+            company=self.company_b,
+            debtor=self.debtor_b,
+            user=self.user_b,
+            amount_borrowed=Decimal('9999.00'),
+            interest_rate=Decimal('5.00'),
+            num_installments=1,
+            loan_date=today,
+            first_payment_date=today + timedelta(days=30),
+        )
+
+        self.client.login(username='rep_a', password='password123')
+
+        # 1) Exportação de Clientes (BOM UTF-8, neutraliza =HYPERLINK, isola empresa B)
+        import csv
+        from io import StringIO
+
+        cli_resp = self.client.get(reverse('customers:client_export_csv'))
+        self.assertEqual(cli_resp.status_code, 200)
+        self.assertIn('text/csv', cli_resp['Content-Type'])
+        self.assertEqual(cli_resp['X-Content-Type-Options'], 'nosniff')
+        cli_body = b''.join(cli_resp.streaming_content).decode('utf-8')
+        self.assertTrue(cli_body.startswith('\ufeff'))
+        cli_rows = list(csv.reader(StringIO(cli_body.lstrip('\ufeff')), delimiter=';'))
+        cli_names = [row[0] for row in cli_rows[1:]]
+        self.assertIn('Helena Rentável', cli_names)
+        self.assertIn('\'=HYPERLINK("http://evil.local")', cli_names)
+        self.assertNotIn('Segredo Empresa B', cli_body)
+
+        cli_filtered = self.client.get(
+            f"{reverse('customers:client_export_csv')}?search=Helena"
+        )
+        cli_filtered_body = b''.join(cli_filtered.streaming_content).decode('utf-8')
+        self.assertIn('Helena Rentável', cli_filtered_body)
+        self.assertNotIn('HYPERLINK', cli_filtered_body)
+
+        # 2) Exportação de Borderôs (neutraliza +SUM, formata BR 850,50, isola empresa B)
+        loan_resp = self.client.get(reverse('loan-export-csv'))
+        self.assertEqual(loan_resp.status_code, 200)
+        loan_body = b''.join(loan_resp.streaming_content).decode('utf-8')
+        self.assertTrue(loan_body.startswith('\ufeff'))
+        self.assertIn(loan_a.code, loan_body)
+        self.assertIn('850,50', loan_body)
+        self.assertIn("'+SUM(A1:A5) Giro", loan_body)
+        self.assertNotIn('Segredo Empresa B', loan_body)
+
+        # POST em exportação CSV é rejeitado (405)
+        self.assertEqual(self.client.post(reverse('customers:client_export_csv')).status_code, 405)
+
+        # 3) Exportação de Promissórias respeitando tab + aging (e formato "1 de 1" anti-data Excel)
+        prom_resp = self.client.get(f"{reverse('promissory-export-csv')}?tab=overdue&aging=8_30")
+        self.assertEqual(prom_resp.status_code, 200)
+        prom_body = b''.join(prom_resp.streaming_content).decode('utf-8')
+        self.assertTrue(prom_body.startswith('\ufeff'))
+        self.assertIn(loan_a.payments.first().display_code, prom_body)
+        self.assertIn(';1 de 1;', prom_body)
+        self.assertNotIn('Segredo Empresa B', prom_body)
+
+        prom_other_bucket = self.client.get(
+            f"{reverse('promissory-export-csv')}?tab=overdue&aging=60_plus"
+        )
+        other_body = b''.join(prom_other_bucket.streaming_content).decode('utf-8')
+        self.assertNotIn(loan_a.payments.first().display_code, other_body)
+
+    def test_due_calendar_navigation_htmx_day_detail_and_isolation(self):
+        from apps.loans.services.reports import PortfolioReportService
+
+        today = timezone.localdate()
+        due_day = today.replace(day=15) if today.day != 15 else today.replace(day=14)
+        loan_a = emit_bordero_directly(
+            company=self.company_a,
+            debtor=self.debtor_a1,
+            user=self.user_a,
+            amount_borrowed=Decimal('600.00'),
+            interest_rate=Decimal('0.00'),
+            num_installments=1,
+            loan_date=due_day - timedelta(days=30),
+            first_payment_date=due_day,
+        )
+        np_a = loan_a.payments.first()
+        PromissoryPaymentService.settle(
+            payment=np_a,
+            received_amount=Decimal('250.00'),
+            paid_date=today,
+            user=self.user_a,
+        )
+        emit_bordero_directly(
+            company=self.company_b,
+            debtor=self.debtor_b,
+            user=self.user_b,
+            amount_borrowed=Decimal('4000.00'),
+            interest_rate=Decimal('0.00'),
+            num_installments=1,
+            loan_date=due_day - timedelta(days=30),
+            first_payment_date=due_day,
+        )
+
+        # Calendário mensal executa exatamente 2 queries SQL agregadas
+        with self.assertNumQueries(2):
+            cal = PortfolioReportService.build_calendar_month(
+                self.company_a,
+                year=today.year,
+                month=today.month,
+                reference_date=today,
+            )
+        self.assertEqual(cal.month_expected_total, Decimal('600.00'))
+        self.assertEqual(cal.month_received_total, Decimal('250.00'))
+        self.assertEqual(cal.month_expected_count, 1)
+
+        self.client.login(username='rep_a', password='password123')
+        cal_url = f"{reverse('due-calendar')}?month={today.year:04d}-{today.month:02d}"
+        cal_resp = self.client.get(cal_url)
+        self.assertEqual(cal_resp.status_code, 200)
+        self.assertContains(cal_resp, cal.month_label)
+        self.assertNotContains(cal_resp, 'Segredo Empresa B')
+
+        # Inspeção diária via HTMX lista a promissória do dia
+        day_url = reverse('calendar-day-detail', args=(due_day.isoformat(),))
+        hx_day = self.client.get(day_url, HTTP_HX_REQUEST='true')
+        self.assertEqual(hx_day.status_code, 200)
+        self.assertContains(hx_day, 'Helena Rentável')
+        self.assertContains(hx_day, np_a.display_code)
+        self.assertNotContains(hx_day, 'Segredo Empresa B')
+
+        # Inspeção do dia do recebimento mostra o recibo efetivado
+        hx_rec = self.client.get(
+            reverse('calendar-day-detail', args=(today.isoformat(),)),
+            HTTP_HX_REQUEST='true',
+        )
+        self.assertEqual(hx_rec.status_code, 200)
+        self.assertContains(hx_rec, 'Recebimentos Efetivados no Caixa')
+        self.assertContains(hx_rec, 'R$ 250,00')
+
+        # Acesso direto sem HTMX redireciona para o calendário no mês/dia
+        direct_day = self.client.get(day_url)
+        self.assertEqual(direct_day.status_code, 302)
+        self.assertIn(f'day={due_day.isoformat()}', direct_day['Location'])
+
+        # Data inválida retorna 404
+        self.assertEqual(
+            self.client.get(reverse('calendar-day-detail', args=('2026-99-99',))).status_code,
+            404,
+        )

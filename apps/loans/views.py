@@ -76,6 +76,14 @@ from .services.payments import (
     ensure_overdue_synced,
 )
 from .services.pix import PixChargeService, format_pix_key_display
+from .services.reports import (
+    AGING_BUCKET_SPECS,
+    VALID_AGING_BUCKETS,
+    WEEKDAY_HEADERS_PT,
+    PortfolioReportService,
+    aging_bucket_q,
+    stream_csv_response,
+)
 from .templatetags.currency_tags import format_brl, format_brl_compact
 from .utils.currency_words import currency_to_words_ptbr, date_to_words_ptbr
 from .validators import ALLOWED_PROOF_CONTENT_TYPES
@@ -505,6 +513,35 @@ def proposal_review(request, pk):
 # ---------------------------------------------------------------------------
 
 
+def _build_loan_list_queryset(company, params):
+    queryset = Loan.objects.filter(company=company).select_related('debtor', 'parent_loan')
+
+    status = (params.get('status') or '').strip()
+    if status:
+        queryset = queryset.filter(status=status)
+    else:
+        queryset = queryset.exclude(status=Loan.STATUS_PENDING_APPROVAL)
+
+    origin = (params.get('origin') or '').strip()
+    if origin in {Loan.ORIGIN_NEW, Loan.ORIGIN_RENEGOTIATION}:
+        queryset = queryset.filter(origin_type=origin)
+
+    debtor = (params.get('debtor') or '').strip()
+    if debtor and debtor.isdigit():
+        queryset = queryset.filter(debtor_id=int(debtor))
+
+    search = (params.get('search') or '').strip()
+    if search:
+        queryset = queryset.filter(
+            Q(code__icontains=search)
+            | Q(debtor__name__icontains=search)
+            | Q(purpose__icontains=search)
+            | Q(notes__icontains=search)
+        )
+
+    return queryset
+
+
 class LoanListView(CompanyScopedQuerysetMixin, ListView):
     """Lista os Borderôs formalizados da empresa ativa."""
 
@@ -516,32 +553,7 @@ class LoanListView(CompanyScopedQuerysetMixin, ListView):
     def get_queryset(self):
         company = self.get_current_company()
         ensure_overdue_synced(company)
-        queryset = super().get_queryset().select_related('debtor', 'parent_loan')
-
-        status = self.request.GET.get('status')
-        if status:
-            queryset = queryset.filter(status=status)
-        else:
-            queryset = queryset.exclude(status=Loan.STATUS_PENDING_APPROVAL)
-
-        origin = self.request.GET.get('origin')
-        if origin in {Loan.ORIGIN_NEW, Loan.ORIGIN_RENEGOTIATION}:
-            queryset = queryset.filter(origin_type=origin)
-
-        debtor = self.request.GET.get('debtor')
-        if debtor:
-            queryset = queryset.filter(debtor_id=debtor)
-
-        search = self.request.GET.get('search')
-        if search:
-            queryset = queryset.filter(
-                Q(code__icontains=search)
-                | Q(debtor__name__icontains=search)
-                | Q(purpose__icontains=search)
-                | Q(notes__icontains=search)
-            )
-
-        return queryset
+        return _build_loan_list_queryset(company, self.request.GET)
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
@@ -1420,26 +1432,24 @@ def bordero_early_payoff(request, pk):
 # ---------------------------------------------------------------------------
 
 
-@company_required
-def promissory_list(request):
-    """Central de Contas a Receber: todas as Notas Promissórias da carteira."""
-    company = resolve_current_company(request)
-    ensure_overdue_synced(company)
-    today = timezone.localdate()
+def _build_promissory_list_context(company, params, today):
     in_7_days = today + timedelta(days=7)
-
     base_qs = (
         LoanPayment.objects.filter(loan__company=company)
         .exclude(status=LoanPayment.STATUS_CANCELLED)
         .select_related('loan', 'loan__debtor')
     )
 
-    raw_tab = request.GET.get('tab')
-    search = request.GET.get('search', '').strip()
-    raw_month = request.GET.get('month', '').strip()
+    raw_tab = params.get('tab')
+    search = (params.get('search') or '').strip()
+    raw_month = (params.get('month') or '').strip()
+    raw_aging = (params.get('aging') or '').strip()
+    aging_filter = raw_aging if raw_aging in VALID_AGING_BUCKETS else ''
+    aging_label_map = {code: label for code, label, _ in AGING_BUCKET_SPECS}
+    aging_label = aging_label_map.get(aging_filter, '')
+
     month_filter = ''
     month_label = ''
-
     month_match = MONTH_PARAM_RE.match(raw_month)
     if month_match:
         year_num = int(month_match.group(1))
@@ -1449,7 +1459,7 @@ def promissory_list(request):
                 m_start = date(year_num, month_num, 1)
                 m_end = add_months(m_start, 1)
             except ValueError:
-                m_start = None
+                pass
             else:
                 month_filter = f'{year_num:04d}-{month_num:02d}'
                 month_label = f'{MONTH_NAMES_PT[month_num]}/{year_num}'
@@ -1464,7 +1474,7 @@ def promissory_list(request):
                     | Exists(tx_in_month)
                 )
 
-    tab = raw_tab or ('all' if month_filter else 'open')
+    tab = raw_tab or ('overdue' if aging_filter else ('all' if month_filter else 'open'))
 
     if search:
         base_qs = base_qs.filter(
@@ -1501,38 +1511,65 @@ def promissory_list(request):
         due_date__lte=in_7_days,
     )
 
+    if aging_filter:
+        bucket_q = aging_bucket_q(aging_filter, today)
+        if bucket_q is not None:
+            overdue_q = overdue_q & Q(due_date__lt=today) & bucket_q
+
+    return {
+        'base_qs': base_qs,
+        'tab': tab,
+        'search': search,
+        'month_filter': month_filter,
+        'month_label': month_label,
+        'aging_filter': aging_filter,
+        'aging_label': aging_label,
+        'all_valid_q': all_valid_q,
+        'open_q': open_q,
+        'overdue_q': overdue_q,
+        'due_today_q': due_today_q,
+        'next_7_days_q': next_7_days_q,
+    }
+
+
+def _select_promissory_tab_queryset(ctx: dict):
+    base_qs = ctx['base_qs']
+    tab = ctx['tab']
+    if tab == 'all':
+        return 'all', base_qs.filter(ctx['all_valid_q']).order_by('due_date', 'id')
+    if tab == 'overdue':
+        return 'overdue', base_qs.filter(ctx['overdue_q']).order_by('due_date', 'id')
+    if tab == 'due_today':
+        return 'due_today', base_qs.filter(ctx['due_today_q']).order_by('due_date', 'id')
+    if tab == 'next_7_days':
+        return 'next_7_days', base_qs.filter(ctx['next_7_days_q']).order_by('due_date', 'id')
+    if tab == 'paid':
+        return 'paid', base_qs.filter(status=LoanPayment.STATUS_PAID).order_by('-paid_date', '-id')
+    return 'open', base_qs.filter(ctx['open_q']).order_by('due_date', 'id')
+
+
+@company_required
+def promissory_list(request):
+    """Central de Contas a Receber: todas as Notas Promissórias da carteira."""
+    company = resolve_current_company(request)
+    ensure_overdue_synced(company)
+    today = timezone.localdate()
+
+    pctx = _build_promissory_list_context(company, request.GET, today)
+    base_qs = pctx['base_qs']
     counts = base_qs.aggregate(
-        all=Count('id', filter=all_valid_q),
-        open=Count('id', filter=open_q),
-        overdue=Count('id', filter=overdue_q),
-        due_today=Count('id', filter=due_today_q),
-        next_7_days=Count('id', filter=next_7_days_q),
+        all=Count('id', filter=pctx['all_valid_q']),
+        open=Count('id', filter=pctx['open_q']),
+        overdue=Count('id', filter=pctx['overdue_q']),
+        due_today=Count('id', filter=pctx['due_today_q']),
+        next_7_days=Count('id', filter=pctx['next_7_days_q']),
         paid=Count('id', filter=Q(status=LoanPayment.STATUS_PAID)),
     )
-    if not search and not month_filter:
+    if not pctx['search'] and not pctx['month_filter'] and not pctx['aging_filter']:
         request._nav_overdue_promissories_count = counts['overdue'] or 0
 
-    if tab == 'all':
-        promissories_qs = base_qs.filter(all_valid_q).order_by('due_date', 'id')
-        tab_total = counts['all'] or 0
-    elif tab == 'overdue':
-        promissories_qs = base_qs.filter(overdue_q).order_by('due_date', 'id')
-        tab_total = counts['overdue'] or 0
-    elif tab == 'due_today':
-        promissories_qs = base_qs.filter(due_today_q).order_by('due_date', 'id')
-        tab_total = counts['due_today'] or 0
-    elif tab == 'next_7_days':
-        promissories_qs = base_qs.filter(next_7_days_q).order_by('due_date', 'id')
-        tab_total = counts['next_7_days'] or 0
-    elif tab == 'paid':
-        promissories_qs = base_qs.filter(status=LoanPayment.STATUS_PAID).order_by(
-            '-paid_date', '-id'
-        )
-        tab_total = counts['paid'] or 0
-    else:
-        tab = 'open'
-        promissories_qs = base_qs.filter(open_q).order_by('due_date', 'id')
-        tab_total = counts['open'] or 0
+    tab, promissories_qs = _select_promissory_tab_queryset(pctx)
+    tab_total = counts.get(tab) or 0
 
     page_obj = PrecountedPaginator(
         promissories_qs, 25, total_count=tab_total
@@ -1559,9 +1596,11 @@ def promissory_list(request):
             'page_obj': page_obj,
             'is_paginated': page_obj.has_other_pages(),
             'tab': tab,
-            'search': search,
-            'month_filter': month_filter,
-            'month_label': month_label,
+            'search': pctx['search'],
+            'month_filter': pctx['month_filter'],
+            'month_label': pctx['month_label'],
+            'aging_filter': pctx['aging_filter'],
+            'aging_label': pctx['aging_label'],
             'counts': counts,
             'today': today,
             'today_iso': today.isoformat(),
@@ -3252,3 +3291,320 @@ def promissory_collection_timeline(request, pk):
             'selected_debtor_id': str(payment.loan.debtor_id),
         },
     )
+
+
+# ---------------------------------------------------------------------------
+# Relatórios Gerenciais (Aging, DRE), Exportação CSV e Calendário de Vencimentos
+# ---------------------------------------------------------------------------
+
+
+@company_required
+@require_GET
+def loan_export_csv(request):
+    """Exporta Borderôs da carteira ativa em CSV UTF-8 (BOM) respeitando filtros ativos."""
+    company = resolve_current_company(request)
+    ensure_overdue_synced(company)
+    today = timezone.localdate()
+    loans_qs = _build_loan_list_queryset(company, request.GET)
+
+    headers = [
+        'Código',
+        'Origem',
+        'Cliente',
+        'CPF/CNPJ',
+        'Emissão',
+        'Vencimento Final',
+        'Principal (R$)',
+        'Total de Juros (R$)',
+        'Total Borderô (R$)',
+        'Taxa Efetiva (%)',
+        'Modalidade',
+        'Parcelas',
+        'Status',
+        'Finalidade',
+    ]
+
+    def _rows():
+        for loan in loans_qs.iterator(chunk_size=500):
+            yield [
+                loan.display_code,
+                loan.get_origin_type_display(),
+                loan.debtor.name,
+                loan.debtor.formatted_document or '',
+                loan.loan_date.strftime('%d/%m/%Y'),
+                loan.due_date.strftime('%d/%m/%Y'),
+                loan.amount_borrowed,
+                loan.total_interest,
+                loan.final_amount,
+                loan.effective_interest_rate,
+                loan.get_interest_type_display(),
+                loan.num_installments,
+                loan.get_status_display(),
+                loan.purpose or '',
+            ]
+
+    return stream_csv_response(f'borderos-{today.strftime("%Y%m%d")}.csv', headers, _rows())
+
+
+@company_required
+@require_GET
+def promissory_export_csv(request):
+    """Exporta Notas Promissórias da carteira ativa em CSV UTF-8 (BOM) respeitando filtros."""
+    company = resolve_current_company(request)
+    ensure_overdue_synced(company)
+    today = timezone.localdate()
+    pctx = _build_promissory_list_context(company, request.GET, today)
+    _, promissories_qs = _select_promissory_tab_queryset(pctx)
+
+    headers = [
+        'Código NP',
+        'Borderô',
+        'Cliente',
+        'Parcela',
+        'Vencimento',
+        'Dias em Atraso',
+        'Valor Nominal (R$)',
+        'Multa/Mora (R$)',
+        'Desconto (R$)',
+        'Valor Pago (R$)',
+        'Saldo em Aberto (R$)',
+        'Data Pagamento',
+        'Forma',
+        'Status',
+    ]
+
+    def _rows():
+        for p in promissories_qs.iterator(chunk_size=500):
+            yield [
+                p.display_code,
+                p.loan.display_code,
+                p.loan.debtor.name,
+                f'{p.installment_number} de {p.loan.num_installments}',
+                p.due_date.strftime('%d/%m/%Y'),
+                p.days_overdue(today),
+                p.amount,
+                p.late_fee_amount,
+                p.discount_amount,
+                p.paid_amount if p.paid_amount is not None else Decimal('0.00'),
+                p.remaining_amount,
+                p.paid_date.strftime('%d/%m/%Y') if p.paid_date else '',
+                p.get_payment_method_display() if p.payment_method else '',
+                p.get_status_display(),
+            ]
+
+    return stream_csv_response(f'promissorias-{today.strftime("%Y%m%d")}.csv', headers, _rows())
+
+
+def _resolve_dre_period(params, today: date) -> tuple[date, date, str]:
+    preset = (params.get('preset') or '').strip()
+    raw_start = (params.get('start_date') or '').strip()
+    raw_end = (params.get('end_date') or '').strip()
+
+    if preset == 'last_30':
+        return today - timedelta(days=29), today, 'last_30'
+    if preset == 'last_90':
+        return today - timedelta(days=89), today, 'last_90'
+    if preset == 'year':
+        return date(today.year, 1, 1), today, 'year'
+    if preset == 'month':
+        return today.replace(day=1), today, 'month'
+
+    if raw_start and raw_end:
+        try:
+            s = date.fromisoformat(raw_start)
+            e = date.fromisoformat(raw_end)
+            if 1900 <= s.year <= 2100 and 1900 <= e.year <= 2100:
+                if e < s:
+                    s, e = e, s
+                return s, e, 'custom'
+        except ValueError:
+            pass
+
+    return today.replace(day=1), today, 'month'
+
+
+@company_required
+@require_GET
+def reports_center(request):
+    """Central de Relatórios Gerenciais: Aging de Inadimplência e DRE / Rentabilidade."""
+    company = resolve_current_company(request)
+    ensure_overdue_synced(company)
+    today = timezone.localdate()
+
+    raw_aging = (request.GET.get('aging') or '').strip()
+    selected_aging = raw_aging if raw_aging in VALID_AGING_BUCKETS else ''
+
+    aging_drilldown_items = []
+    aging_drilldown_label = ''
+    if selected_aging:
+        bucket_q = aging_bucket_q(selected_aging, today)
+        label_map = {code: label for code, label, _ in AGING_BUCKET_SPECS}
+        aging_drilldown_label = label_map.get(selected_aging, '')
+        if bucket_q is not None:
+            aging_drilldown_items = list(
+                LoanPayment.objects.filter(loan__company=company)
+                .open_for_active_loans()
+                .filter(Q(due_date__lt=today) & bucket_q)
+                .select_related('loan', 'loan__debtor')
+                .order_by('due_date', 'id')[:50]
+            )
+
+    # Curto-circuito HTMX para drill-down de Aging: evita recalcular Aging + DRE completos
+    if request.headers.get('HX-Request') == 'true' and request.GET.get('partial') == 'aging':
+        return render(
+            request,
+            'loans/reports/partials/aging_drilldown.html',
+            {
+                'today': today,
+                'selected_aging': selected_aging,
+                'aging_drilldown_items': aging_drilldown_items,
+                'aging_drilldown_label': aging_drilldown_label,
+                'next_url': reverse('reports-center'),
+            },
+        )
+
+    start_date, end_date, active_preset = _resolve_dre_period(request.GET, today)
+    aging = PortfolioReportService.build_aging_report(company, reference_date=today)
+    dre = PortfolioReportService.build_dre_report(
+        company,
+        start_date=start_date,
+        end_date=end_date,
+        open_portfolio_fallback=aging.total_open_portfolio,
+    )
+
+    context = {
+        'company': company,
+        'today': today,
+        'aging': aging,
+        'dre': dre,
+        'start_date': start_date,
+        'end_date': end_date,
+        'start_date_iso': start_date.isoformat(),
+        'end_date_iso': end_date.isoformat(),
+        'active_preset': active_preset,
+        'selected_aging': selected_aging,
+        'aging_drilldown_items': aging_drilldown_items,
+        'aging_drilldown_label': aging_drilldown_label,
+        'next_url': request.get_full_path(),
+    }
+    return render(request, 'loans/reports/reports_center.html', context)
+
+
+def _load_calendar_day_context(company, target_day: date, today: date) -> dict:
+    promissories = list(
+        LoanPayment.objects.filter(loan__company=company, due_date=target_day)
+        .exclude(status=LoanPayment.STATUS_CANCELLED)
+        .exclude(
+            loan__status__in=[
+                Loan.STATUS_PENDING_APPROVAL,
+                Loan.STATUS_REJECTED,
+                Loan.STATUS_CANCELLED,
+            ]
+        )
+        .select_related('loan', 'loan__debtor')
+        .order_by('loan__debtor__name', 'installment_number', 'id')
+    )
+    receipts = list(
+        PaymentTransaction.objects.filter(
+            company=company,
+            reversed_at__isnull=True,
+            paid_at=target_day,
+        )
+        .select_related('payment', 'payment__loan', 'payment__loan__debtor', 'recorded_by')
+        .order_by('-created_at', '-id')
+    )
+    expected_total = sum((p.amount for p in promissories), Decimal('0.00')).quantize(
+        Decimal('0.01'), rounding=ROUND_HALF_UP
+    )
+    open_total = sum(
+        (p.remaining_amount for p in promissories if p.is_open), Decimal('0.00')
+    ).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+    received_total = sum((tx.amount for tx in receipts), Decimal('0.00')).quantize(
+        Decimal('0.01'), rounding=ROUND_HALF_UP
+    )
+    return {
+        'selected_day': target_day,
+        'selected_day_iso': target_day.isoformat(),
+        'today': today,
+        'day_promissories': promissories,
+        'day_receipts': receipts,
+        'day_expected_total': expected_total,
+        'day_open_total': open_total,
+        'day_received_total': received_total,
+    }
+
+
+@company_required
+@require_GET
+def due_calendar(request):
+    """Calendário Visual de Vencimentos e Recebimentos por mês com inspeção diária (HTMX)."""
+    company = resolve_current_company(request)
+    ensure_overdue_synced(company)
+    today = timezone.localdate()
+
+    raw_month = (request.GET.get('month') or '').strip()
+    year, month = today.year, today.month
+    match = MONTH_PARAM_RE.match(raw_month)
+    if match:
+        y_num, m_num = int(match.group(1)), int(match.group(2))
+        if 1900 <= y_num <= 2100:
+            year, month = y_num, m_num
+
+    cal = PortfolioReportService.build_calendar_month(
+        company,
+        year=year,
+        month=month,
+        reference_date=today,
+    )
+
+    selected_day = None
+    raw_day = (request.GET.get('day') or '').strip()
+    if raw_day:
+        try:
+            candidate = date.fromisoformat(raw_day)
+            if candidate.year == year and candidate.month == month:
+                selected_day = candidate
+        except ValueError:
+            pass
+
+    if selected_day is None:
+        if today.year == year and today.month == month:
+            selected_day = today
+        elif cal.active_days:
+            selected_day = cal.active_days[0].day_date
+        else:
+            selected_day = date(year, month, 1)
+
+    day_ctx = _load_calendar_day_context(company, selected_day, today)
+
+    return render(
+        request,
+        'loans/reports/due_calendar.html',
+        {
+            'company': company,
+            'cal': cal,
+            'weekday_headers': WEEKDAY_HEADERS_PT,
+            **day_ctx,
+        },
+    )
+
+
+@company_required
+@require_GET
+def calendar_day_detail(request, day_iso: str):
+    """Partial HTMX com os vencimentos e recebimentos de um dia específico do calendário."""
+    company = resolve_current_company(request)
+    today = timezone.localdate()
+    try:
+        target_day = date.fromisoformat(day_iso)
+        if not (1900 <= target_day.year <= 2100):
+            raise ValueError('Ano fora do intervalo permitido.')
+    except ValueError as exc:
+        raise Http404('Data inválida.') from exc
+
+    if request.headers.get('HX-Request') != 'true':
+        month_str = f'{target_day.year:04d}-{target_day.month:02d}'
+        return redirect(f"{reverse('due-calendar')}?month={month_str}&day={target_day.isoformat()}")
+
+    day_ctx = _load_calendar_day_context(company, target_day, today)
+    return render(request, 'loans/reports/partials/calendar_day_panel.html', day_ctx)

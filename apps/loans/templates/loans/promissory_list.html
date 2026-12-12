@@ -6,6 +6,12 @@
 
 {% block page_actions %}
 <div class="flex flex-wrap items-center gap-2">
+    <a
+        href="{% url 'promissory-export-csv' %}{% if request.GET.urlencode %}?{{ request.GET.urlencode }}{% endif %}"
+        class="inline-flex min-h-[40px] sm:min-h-[36px] items-center rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-xs transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400"
+    >
+        Exportar CSV
+    </a>
     <a href="{% url 'collection-center' %}" class="inline-flex min-h-[40px] sm:min-h-[36px] items-center rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-xs transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400">
         Central de Cobrança
     </a>
@@ -40,10 +46,21 @@
     <a href="?tab=paid{% if month_filter %}&month={{ month_filter }}{% endif %}{% if search %}&search={{ search|urlencode }}{% endif %}" class="rounded-xl px-3.5 py-2 text-xs font-semibold transition {% if tab == 'paid' %}bg-emerald-600 text-white{% else %}text-slate-600 hover:bg-slate-100{% endif %}">
         Quitadas ({{ counts.paid }})
     </a>
+    {% if aging_filter and tab == 'overdue' %}
+    <a
+        href="?tab={{ tab }}{% if month_filter %}&month={{ month_filter }}{% endif %}{% if search %}&search={{ search|urlencode }}{% endif %}"
+        class="inline-flex min-h-[40px] sm:min-h-[32px] items-center gap-1.5 rounded-full border border-rose-300 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-900 transition hover:bg-rose-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
+        title="Remover filtro de faixa de atraso"
+        aria-label="Remover filtro de faixa de atraso {{ aging_label }}"
+    >
+        <span>Atraso: {{ aging_label }}</span>
+        <span aria-hidden="true" class="font-bold text-rose-700">×</span>
+    </a>
+    {% endif %}
     {% if month_filter %}
     <a
-        href="?tab={% if tab == 'all' %}open{% else %}{{ tab }}{% endif %}{% if search %}&search={{ search|urlencode }}{% endif %}"
-        class="sm:ml-auto inline-flex items-center gap-1.5 rounded-full border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-900 transition hover:bg-emerald-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+        href="?tab={% if tab == 'all' %}open{% else %}{{ tab }}{% endif %}{% if aging_filter and tab == 'overdue' %}&aging={{ aging_filter }}{% endif %}{% if search %}&search={{ search|urlencode }}{% endif %}"
+        class="sm:ml-auto inline-flex min-h-[40px] sm:min-h-[32px] items-center gap-1.5 rounded-full border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-900 transition hover:bg-emerald-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
         title="Remover filtro de período"
         aria-label="Remover filtro de período {{ month_label }}"
     >
@@ -60,6 +77,9 @@
         {% if month_filter %}
         <input type="hidden" name="month" value="{{ month_filter }}" />
         {% endif %}
+        {% if aging_filter %}
+        <input type="hidden" name="aging" value="{{ aging_filter }}" />
+        {% endif %}
         <input
             type="text"
             name="search"
@@ -71,7 +91,7 @@
             Buscar
         </button>
         {% if search %}
-            <a href="?tab={{ tab }}{% if month_filter %}&month={{ month_filter }}{% endif %}" class="rounded-xl border border-slate-200 px-3 py-2.5 text-sm text-slate-600 hover:bg-slate-50">Limpar</a>
+            <a href="?tab={{ tab }}{% if month_filter %}&month={{ month_filter }}{% endif %}{% if aging_filter %}&aging={{ aging_filter }}{% endif %}" class="rounded-xl border border-slate-200 px-3 py-2.5 text-sm text-slate-600 hover:bg-slate-50">Limpar</a>
         {% endif %}
     </form>
 </div>

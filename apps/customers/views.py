@@ -20,9 +20,10 @@ from django.db.models.functions import Coalesce
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
-from django.views.decorators.http import require_POST
+from django.views.decorators.http import require_GET, require_POST
 
 from apps.loans.models import CollectionInteraction, Loan, LoanPayment, LoanPaymentQuerySet
+from apps.loans.services.reports import stream_csv_response
 from apps.users.cache import invalidate_company_caches
 from apps.users.mixins import PrecountedPaginator, company_required, resolve_current_company
 
@@ -40,11 +41,7 @@ from .services.trust_score import TrustScoreService
 from .validators import normalize_digits
 
 
-@company_required
-def debtor_list(request):
-    company = resolve_current_company(request)
-    today = timezone.localdate()
-
+def _build_debtor_list_queryset(company, params, today):
     loans_subquery = (
         Loan.objects.filter(company=company, debtor_id=OuterRef('pk'))
         .values('debtor_id')
@@ -69,7 +66,7 @@ def debtor_list(request):
     ).order_by('name', 'id')
 
     has_filters = False
-    search = request.GET.get('search', '').strip()
+    search = (params.get('search') or '').strip()
     if search:
         has_filters = True
         digits = normalize_digits(search)
@@ -78,14 +75,16 @@ def debtor_list(request):
             query |= Q(document__icontains=digits)
         debtors = debtors.filter(query)
 
-    trust_tier = request.GET.get('trust_tier', '').strip()
+    trust_tier = (params.get('trust_tier') or '').strip()
     valid_tiers = {code for code, _ in Debtor.TRUST_TIER_CHOICES}
     if trust_tier in valid_tiers:
         has_filters = True
         debtors = debtors.filter(trust_tier=trust_tier)
+    else:
+        trust_tier = ''
 
     # Compatibilidade com filtro legado trust_level
-    trust_level = request.GET.get('trust_level', '').strip()
+    trust_level = (params.get('trust_level') or '').strip()
     if trust_level in {
         Debtor.TRUST_LEVEL_LOW,
         Debtor.TRUST_LEVEL_MEDIUM,
@@ -94,7 +93,7 @@ def debtor_list(request):
         has_filters = True
         debtors = debtors.filter(trust_level=trust_level)
 
-    status_filter = request.GET.get('status', '').strip()
+    status_filter = (params.get('status') or '').strip()
     if status_filter == 'active':
         has_filters = True
         debtors = debtors.filter(is_blocked=False)
@@ -110,6 +109,22 @@ def debtor_list(request):
                 ).overdue(today)
             )
         )
+    else:
+        status_filter = ''
+
+    return debtors, {
+        'has_filters': has_filters,
+        'search': search,
+        'trust_tier': trust_tier,
+        'status_filter': status_filter,
+    }
+
+
+@company_required
+def debtor_list(request):
+    company = resolve_current_company(request)
+    today = timezone.localdate()
+    debtors, flt = _build_debtor_list_queryset(company, request.GET, today)
 
     summary = company.debtors.aggregate(
         total_debtors=Count('id'),
@@ -121,7 +136,7 @@ def debtor_list(request):
     page_obj = PrecountedPaginator(
         debtors,
         25,
-        total_count=total_debtors if not has_filters else None,
+        total_count=total_debtors if not flt['has_filters'] else None,
     ).get_page(request.GET.get('page'))
 
     return render(
@@ -135,11 +150,55 @@ def debtor_list(request):
             'total_debtors': total_debtors,
             'blocked_count': blocked_count,
             'tier_choices': Debtor.TRUST_TIER_CHOICES,
-            'search': search,
-            'selected_trust_tier': trust_tier,
-            'selected_status': status_filter,
+            'search': flt['search'],
+            'selected_trust_tier': flt['trust_tier'],
+            'selected_status': flt['status_filter'],
         },
     )
+
+
+@company_required
+@require_GET
+def debtor_export_csv(request):
+    """Exporta clientes da carteira ativa em CSV UTF-8 (BOM) respeitando filtros ativos."""
+    company = resolve_current_company(request)
+    today = timezone.localdate()
+    debtors_qs, _ = _build_debtor_list_queryset(company, request.GET, today)
+
+    headers = [
+        'Nome',
+        'CPF/CNPJ',
+        'WhatsApp',
+        'E-mail',
+        'Score',
+        'Faixa de Confiança',
+        'Limite Individual (R$)',
+        'Situação',
+        'Borderôs',
+        'Promissórias em Atraso',
+        'Cadastrado em',
+    ]
+
+    def _rows():
+        for debtor in debtors_qs.iterator(chunk_size=500):
+            yield [
+                debtor.name,
+                debtor.formatted_document or '',
+                debtor.whatsapp or '',
+                debtor.email or '',
+                debtor.trust_score,
+                debtor.get_trust_tier_display(),
+                debtor.credit_limit if debtor.credit_limit is not None else '',
+                'Bloqueado' if debtor.is_blocked else 'Ativo',
+                debtor.loans_count,
+                debtor.overdue_payments_count,
+                timezone.localtime(debtor.created_at).strftime('%d/%m/%Y')
+                if debtor.created_at
+                else '',
+            ]
+
+    filename = f'clientes-{today.strftime("%Y%m%d")}.csv'
+    return stream_csv_response(filename, headers, _rows())
 
 
 @company_required

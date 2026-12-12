@@ -1,0 +1,212 @@
+{% extends "base.html" %}
+{% load currency_tags %}
+
+{% block title %}Calendário de Vencimentos — Djangiota{% endblock %}
+{% block page_eyebrow %}Previsibilidade de Caixa{% endblock %}
+{% block page_title %}Calendário de Vencimentos{% endblock %}
+
+{% block page_actions %}
+<div class="flex flex-wrap items-center gap-2">
+    <a
+        href="{% url 'reports-center' %}"
+        class="inline-flex min-h-[40px] sm:min-h-[36px] items-center rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-xs transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400"
+    >
+        Relatórios (Aging &amp; DRE)
+    </a>
+    <a
+        href="{% url 'promissory-export-csv' %}?month={{ cal.month_param }}&tab=all"
+        class="inline-flex min-h-[40px] sm:min-h-[36px] items-center rounded-xl bg-abyss-900 px-4 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-abyss-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-abyss-800"
+    >
+        Exportar mês (CSV)
+    </a>
+</div>
+{% endblock %}
+
+{% block content %}
+<div x-data="{ selectedDayIso: '{{ selected_day_iso }}' }" class="space-y-6">
+    <!-- Barra de Navegação Mensal + KPIs -->
+    <div class="rounded-2xl border border-slate-200/80 bg-white p-4 sm:p-5 shadow-xs space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+            <div class="flex w-full sm:w-auto items-center justify-between sm:justify-start gap-2">
+                <a
+                    href="?month={{ cal.prev_month_param }}"
+                    aria-label="Mês anterior"
+                    class="inline-flex min-h-[40px] sm:min-h-[36px] min-w-[40px] items-center justify-center gap-1 whitespace-nowrap rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
+                >
+                    <span aria-hidden="true">←</span>
+                    <span class="hidden sm:inline">Anterior</span>
+                </a>
+                <h2 class="px-1 sm:px-2 text-center text-base sm:text-lg font-extrabold text-slate-900">{{ cal.month_label }}</h2>
+                <a
+                    href="?month={{ cal.next_month_param }}"
+                    aria-label="Próximo mês"
+                    class="inline-flex min-h-[40px] sm:min-h-[36px] min-w-[40px] items-center justify-center gap-1 whitespace-nowrap rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
+                >
+                    <span class="hidden sm:inline">Próximo</span>
+                    <span aria-hidden="true">→</span>
+                </a>
+            </div>
+            <div class="flex items-center gap-3">
+                <span id="calendar-day-spinner" class="htmx-indicator text-xs font-semibold text-emerald-700">Carregando dia...</span>
+                <a
+                    href="{% url 'due-calendar' %}"
+                    class="inline-flex min-h-[40px] sm:min-h-[36px] items-center whitespace-nowrap rounded-xl border border-emerald-300 bg-emerald-50 px-3.5 py-1.5 text-xs font-bold text-emerald-900 transition hover:bg-emerald-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
+                >
+                    Ir para hoje
+                </a>
+            </div>
+        </div>
+
+        <div class="grid grid-cols-1 gap-3 border-t border-slate-100 pt-4 sm:grid-cols-3">
+            <div class="rounded-xl bg-slate-50/90 px-4 py-3">
+                <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Previsto no mês</span>
+                <p class="mt-1 text-lg font-extrabold tabular-nums text-slate-900">{{ cal.month_expected_total|brl }}</p>
+                <p class="text-[11px] text-slate-600">{{ cal.month_expected_count }} promissória{{ cal.month_expected_count|pluralize }}</p>
+            </div>
+            <div class="rounded-xl bg-emerald-50/70 px-4 py-3">
+                <span class="text-[11px] font-semibold uppercase tracking-wider text-emerald-800">Recebido no mês (caixa)</span>
+                <p class="mt-1 text-lg font-extrabold tabular-nums text-emerald-700">{{ cal.month_received_total|brl }}</p>
+                <p class="text-[11px] text-emerald-900">Entradas efetivadas por data real</p>
+            </div>
+            <div class="rounded-xl {% if cal.month_overdue_count %}bg-rose-50/70{% else %}bg-amber-50/60{% endif %} px-4 py-3">
+                <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-600">Ainda em aberto no mês</span>
+                <p class="mt-1 text-lg font-extrabold tabular-nums {% if cal.month_overdue_count %}text-rose-700{% else %}text-amber-800{% endif %}">
+                    {{ cal.month_open_total|brl }}
+                </p>
+                <p class="text-[11px] text-slate-600">{{ cal.month_overdue_count }} vencida{{ cal.month_overdue_count|pluralize }} neste mês</p>
+            </div>
+        </div>
+    </div>
+
+    <!-- Grade do Calendário -->
+    <section aria-label="Grade mensal de vencimentos" class="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-xs">
+        <!-- Cabeçalho dos Dias da Semana -->
+        <div class="grid grid-cols-7 border-b border-slate-200 bg-slate-50/80 text-center text-[11px] font-bold uppercase tracking-wider text-slate-600">
+            {% for wd in weekday_headers %}
+            <div class="py-2.5">{{ wd }}</div>
+            {% endfor %}
+        </div>
+
+        <!-- Versão Mobile Compacta (< 768px) — zero overflow em 360px -->
+        <div class="md:hidden divide-y divide-slate-100">
+            {% for week in cal.weeks %}
+            <div class="grid grid-cols-7 divide-x divide-slate-100">
+                {% for cell in week %}
+                {% with d_iso=cell.day_date|date:"Y-m-d" %}
+                {% if cell.in_month %}
+                <a
+                    href="?month={{ cal.month_param }}&day={{ d_iso }}"
+                    hx-get="{% url 'calendar-day-detail' d_iso %}"
+                    hx-target="#calendar-day-panel"
+                    hx-swap="innerHTML"
+                    hx-indicator="#calendar-day-spinner"
+                    @click="selectedDayIso = '{{ d_iso }}'"
+                    {% if selected_day_iso == d_iso %}aria-current="date"{% endif %}
+                    :aria-current="selectedDayIso === '{{ d_iso }}' ? 'date' : null"
+                    :class="selectedDayIso === '{{ d_iso }}' ? 'bg-emerald-50 ring-2 ring-inset ring-emerald-600' : ''"
+                    aria-label="Dia {{ cell.day_date|date:'d/m/Y' }}: {{ cell.expected_count }} vencimento{{ cell.expected_count|pluralize }} somando {{ cell.expected_total|brl }}{% if cell.overdue_count > 0 %}, {{ cell.overdue_count }} em atraso{% endif %}, recebido {{ cell.received_total|brl }}"
+                    class="flex min-h-[52px] flex-col items-center justify-center gap-1 p-1 text-center transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-emerald-600"
+                >
+                    <span class="inline-flex h-6 w-6 items-center justify-center rounded-full text-xs font-bold {% if cell.is_today %}bg-abyss-900 text-white{% else %}text-slate-900{% endif %}">
+                        {{ cell.day_date.day }}
+                    </span>
+                    <span class="flex items-center justify-center gap-1 h-2">
+                        {% if cell.overdue_count > 0 %}
+                            <span class="h-1.5 w-1.5 rounded-full bg-rose-700" aria-hidden="true"></span>
+                        {% elif cell.expected_count > 0 %}
+                            <span class="h-1.5 w-1.5 rounded-full bg-amber-700" aria-hidden="true"></span>
+                        {% endif %}
+                        {% if cell.received_count > 0 %}
+                            <span class="h-1.5 w-1.5 rounded-full bg-emerald-700" aria-hidden="true"></span>
+                        {% endif %}
+                    </span>
+                </a>
+                {% else %}
+                <div aria-hidden="true" class="min-h-[52px] bg-slate-100/70 p-1 text-center text-xs text-slate-500 flex items-center justify-center">
+                    {{ cell.day_date.day }}
+                </div>
+                {% endif %}
+                {% endwith %}
+                {% endfor %}
+            </div>
+            {% endfor %}
+        </div>
+
+        <!-- Versão Desktop Detalhada (>= 768px) -->
+        <div class="hidden md:block divide-y divide-slate-200/80">
+            {% for week in cal.weeks %}
+            <div class="grid grid-cols-7 divide-x divide-slate-200/80">
+                {% for cell in week %}
+                {% with d_iso=cell.day_date|date:"Y-m-d" %}
+                {% if cell.in_month %}
+                <a
+                    href="?month={{ cal.month_param }}&day={{ d_iso }}"
+                    hx-get="{% url 'calendar-day-detail' d_iso %}"
+                    hx-target="#calendar-day-panel"
+                    hx-swap="innerHTML"
+                    hx-indicator="#calendar-day-spinner"
+                    @click="selectedDayIso = '{{ d_iso }}'"
+                    {% if selected_day_iso == d_iso %}aria-current="date"{% endif %}
+                    :aria-current="selectedDayIso === '{{ d_iso }}' ? 'date' : null"
+                    :class="selectedDayIso === '{{ d_iso }}' ? 'bg-emerald-50/70 ring-2 ring-inset ring-emerald-600' : 'hover:bg-slate-50/80'"
+                    aria-label="Inspecionar dia {{ cell.day_date|date:'d/m/Y' }}: {{ cell.expected_count }} vencimento{{ cell.expected_count|pluralize }} somando {{ cell.expected_total|brl }}{% if cell.overdue_count > 0 %}, {{ cell.overdue_count }} em atraso{% endif %}, recebido {{ cell.received_total|brl }}"
+                    class="min-w-0 min-h-[96px] xl:min-h-[104px] p-1.5 xl:p-2.5 flex flex-col justify-between gap-1.5 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-emerald-600"
+                >
+                    <div class="flex items-center justify-between gap-1">
+                        <span class="inline-flex h-6 min-w-[24px] items-center justify-center rounded-full px-1.5 text-xs font-bold {% if cell.is_today %}bg-abyss-900 text-white{% else %}text-slate-800{% endif %}">
+                            {{ cell.day_date.day }}
+                        </span>
+                        {% if cell.overdue_count > 0 %}
+                        <span title="{{ cell.overdue_count }} em atraso" class="rounded-full bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-800 whitespace-nowrap">
+                            {{ cell.overdue_count }}<span class="hidden xl:inline"> atras.</span>
+                        </span>
+                        {% elif cell.expected_count > 0 %}
+                        <span title="{{ cell.expected_count }} vencimento{{ cell.expected_count|pluralize }}" class="rounded-full bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold text-slate-700 whitespace-nowrap">
+                            {{ cell.expected_count }}
+                        </span>
+                        {% endif %}
+                    </div>
+
+                    <div class="space-y-0.5 text-[11px] leading-tight tabular-nums">
+                        {% if cell.expected_total > 0 %}
+                        <p class="truncate font-semibold {% if cell.overdue_count > 0 %}text-rose-700{% else %}text-slate-700{% endif %}" title="Previsto: {{ cell.expected_total|brl }}">
+                            <span class="hidden xl:inline">Prev. </span>{{ cell.expected_total|brl_compact }}
+                        </p>
+                        {% endif %}
+                        {% if cell.received_total > 0 %}
+                        <p class="truncate font-bold text-emerald-700" title="Recebido: {{ cell.received_total|brl }}">
+                            <span class="hidden xl:inline">Rec. </span>{{ cell.received_total|brl_compact }}
+                        </p>
+                        {% endif %}
+                    </div>
+                </a>
+                {% else %}
+                <div aria-hidden="true" class="min-w-0 min-h-[96px] xl:min-h-[104px] bg-slate-100/70 p-1.5 xl:p-2.5 text-xs text-slate-500">
+                    {{ cell.day_date.day }}
+                </div>
+                {% endif %}
+                {% endwith %}
+                {% endfor %}
+            </div>
+            {% endfor %}
+        </div>
+
+        <!-- Legenda -->
+        <div class="flex flex-wrap items-center gap-4 border-t border-slate-100 bg-slate-50/60 px-5 py-2.5 text-[11px] text-slate-600">
+            <span class="inline-flex items-center gap-1.5"><span class="h-2 w-2 rounded-full bg-rose-700" aria-hidden="true"></span> Vencimento em atraso</span>
+            <span class="inline-flex items-center gap-1.5"><span class="h-2 w-2 rounded-full bg-amber-700" aria-hidden="true"></span> Vencimento previsto</span>
+            <span class="inline-flex items-center gap-1.5"><span class="h-2 w-2 rounded-full bg-emerald-700" aria-hidden="true"></span> Recebimento no caixa</span>
+            <span class="inline-flex items-center gap-1.5"><span class="inline-block h-3 w-3 rounded-full bg-abyss-900" aria-hidden="true"></span> Hoje</span>
+        </div>
+    </section>
+
+    <!-- Painel do Dia Selecionado (atualizado via HTMX ao clicar no calendário) -->
+    <div id="calendar-day-panel" aria-live="polite">
+        {% include 'loans/reports/partials/calendar_day_panel.html' %}
+    </div>
+</div>
+
+<!-- Containers dos Modais HTMX -->
+<div id="quick-settle-modal-host"></div>
+<div id="collection-modal-host"></div>
+{% endblock %}
