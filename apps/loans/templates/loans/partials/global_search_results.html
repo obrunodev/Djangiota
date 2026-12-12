@@ -1,0 +1,218 @@
+{% load currency_tags %}
+{% if not query %}
+<div class="p-3 space-y-3">
+    <div role="group" aria-labelledby="cmd-group-shortcuts">
+        <p id="cmd-group-shortcuts" class="px-2.5 pb-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-500">Atalhos rápidos</p>
+        <div class="space-y-0.5">
+            <a
+                id="cmd-item-0"
+                href="{% url 'loan-create' %}"
+                data-cmd-item="true"
+                role="option"
+                tabindex="-1"
+                aria-selected="false"
+                class="flex items-center justify-between gap-3 rounded-xl px-3 py-2.5 text-sm text-slate-800 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+            >
+                <span class="flex items-center gap-2.5 min-w-0">
+                    <span class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-abyss-900 text-xs font-bold text-emerald-400">+</span>
+                    <span class="truncate font-semibold">Emitir novo borderô</span>
+                </span>
+                <span class="shrink-0 text-[11px] font-medium text-slate-500">Operação</span>
+            </a>
+            <a
+                id="cmd-item-1"
+                href="{% url 'proposal-create' %}"
+                data-cmd-item="true"
+                role="option"
+                tabindex="-1"
+                aria-selected="false"
+                class="flex items-center justify-between gap-3 rounded-xl px-3 py-2.5 text-sm text-slate-800 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+            >
+                <span class="flex items-center gap-2.5 min-w-0">
+                    <span class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-amber-100 text-xs font-bold text-amber-800">P</span>
+                    <span class="truncate font-semibold">Registrar novo pedido</span>
+                </span>
+                <span class="shrink-0 text-[11px] font-medium text-slate-500">Proposta</span>
+            </a>
+            <a
+                id="cmd-item-2"
+                href="{% url 'promissory-list' %}?tab=overdue"
+                data-cmd-item="true"
+                role="option"
+                tabindex="-1"
+                aria-selected="false"
+                class="flex items-center justify-between gap-3 rounded-xl px-3 py-2.5 text-sm text-slate-800 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+            >
+                <span class="flex items-center gap-2.5 min-w-0">
+                    <span class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-rose-100 text-xs font-bold text-rose-700">!</span>
+                    <span class="truncate font-semibold">Promissórias atrasadas</span>
+                </span>
+                <span class="shrink-0 text-[11px] font-medium text-slate-500">Cobrança</span>
+            </a>
+            <a
+                id="cmd-item-3"
+                href="{% url 'promissory-list' %}"
+                data-cmd-item="true"
+                role="option"
+                tabindex="-1"
+                aria-selected="false"
+                class="flex items-center justify-between gap-3 rounded-xl px-3 py-2.5 text-sm text-slate-800 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+            >
+                <span class="flex items-center gap-2.5 min-w-0">
+                    <span class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-emerald-100 text-xs font-bold text-emerald-800">NP</span>
+                    <span class="truncate font-semibold">Central de Notas Promissórias</span>
+                </span>
+                <span class="shrink-0 text-[11px] font-medium text-slate-500">Recebíveis</span>
+            </a>
+            <a
+                id="cmd-item-4"
+                href="{% url 'customers:client_create' %}"
+                data-cmd-item="true"
+                role="option"
+                tabindex="-1"
+                aria-selected="false"
+                class="flex items-center justify-between gap-3 rounded-xl px-3 py-2.5 text-sm text-slate-800 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+            >
+                <span class="flex items-center gap-2.5 min-w-0">
+                    <span class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-sky-100 text-xs font-bold text-sky-800">C</span>
+                    <span class="truncate font-semibold">Cadastrar novo cliente</span>
+                </span>
+                <span class="shrink-0 text-[11px] font-medium text-slate-500">Sacado</span>
+            </a>
+            <a
+                id="cmd-item-5"
+                href="{% url 'loan-dashboard' %}"
+                data-cmd-item="true"
+                role="option"
+                tabindex="-1"
+                aria-selected="false"
+                class="flex items-center justify-between gap-3 rounded-xl px-3 py-2.5 text-sm text-slate-800 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+            >
+                <span class="flex items-center gap-2.5 min-w-0">
+                    <span class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-xs font-bold text-slate-700">D</span>
+                    <span class="truncate font-semibold">Dashboard Executivo</span>
+                </span>
+                <span class="shrink-0 text-[11px] font-medium text-slate-500">Resumo</span>
+            </a>
+        </div>
+    </div>
+</div>
+{% elif total_results == 0 %}
+<div role="status" class="px-6 py-10 text-center">
+    <p class="text-sm font-semibold text-slate-800">Nenhum resultado para "{{ query }}"</p>
+    <p class="mt-1 text-xs text-slate-500">
+        Tente buscar pelo nome ou CPF/CNPJ do cliente, código do borderô (ex.: BRD-2026-0001) ou nota promissória (ex.: NP-2026-0001).
+    </p>
+</div>
+{% else %}
+<div class="p-3 space-y-4">
+    {% if debtors %}
+    <div role="group" aria-labelledby="cmd-group-debtors">
+        <p id="cmd-group-debtors" class="px-2.5 pb-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-500">
+            Clientes ({{ debtors|length }})
+        </p>
+        <div class="space-y-0.5">
+            {% for debtor in debtors %}
+            <a
+                id="cmd-debtor-{{ debtor.pk }}"
+                href="{% url 'customers:client_detail' debtor.pk %}"
+                data-cmd-item="true"
+                role="option"
+                tabindex="-1"
+                aria-selected="false"
+                class="flex items-center justify-between gap-3 rounded-xl px-3 py-2.5 text-sm text-slate-800 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+            >
+                <div class="flex items-center gap-2.5 min-w-0">
+                    <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg {% if debtor.is_blocked %}bg-rose-100 text-rose-700{% else %}bg-slate-100 text-slate-700{% endif %} text-xs font-bold">
+                        {{ debtor.name|first|upper }}
+                    </span>
+                    <div class="min-w-0">
+                        <p class="truncate font-semibold text-slate-900">{{ debtor.name }}</p>
+                        <p class="truncate text-xs text-slate-500">
+                            {% if debtor.formatted_document %}{{ debtor.formatted_document }}{% else %}Sem documento{% endif %}
+                            {% if debtor.whatsapp %} • {{ debtor.whatsapp }}{% endif %}
+                        </p>
+                    </div>
+                </div>
+                <div class="shrink-0 flex items-center gap-1.5">
+                    {% if debtor.is_blocked %}
+                        <span class="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-bold text-rose-700">Bloqueado</span>
+                    {% endif %}
+                    <span class="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-bold text-slate-700">
+                        {{ debtor.trust_score }} pts
+                    </span>
+                </div>
+            </a>
+            {% endfor %}
+        </div>
+    </div>
+    {% endif %}
+
+    {% if loans %}
+    <div role="group" aria-labelledby="cmd-group-loans">
+        <p id="cmd-group-loans" class="px-2.5 pb-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-500">
+            Borderôs &amp; Pedidos ({{ loans|length }})
+        </p>
+        <div class="space-y-0.5">
+            {% for loan in loans %}
+            <a
+                id="cmd-loan-{{ loan.pk }}"
+                href="{% if loan.status == 'pending_approval' %}{% url 'proposal-review' loan.pk %}{% else %}{% url 'loan-detail' loan.pk %}{% endif %}"
+                data-cmd-item="true"
+                role="option"
+                tabindex="-1"
+                aria-selected="false"
+                class="flex items-center justify-between gap-3 rounded-xl px-3 py-2.5 text-sm text-slate-800 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+            >
+                <div class="min-w-0">
+                    <p class="truncate font-semibold text-slate-900">
+                        {{ loan.display_code }} <span class="font-normal text-slate-500">• {{ loan.debtor.name }}</span>
+                    </p>
+                    <p class="truncate text-xs text-slate-500">
+                        Principal {{ loan.amount_borrowed|brl }} • Final {{ loan.final_amount|brl }} ({{ loan.num_installments }}x)
+                    </p>
+                </div>
+                <span class="shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold {% if loan.status == 'overdue' %}bg-rose-100 text-rose-700{% elif loan.status == 'paid' %}bg-emerald-100 text-emerald-700{% elif loan.status == 'pending_approval' %}bg-amber-100 text-amber-800{% elif loan.status == 'active' %}bg-sky-100 text-sky-800{% else %}bg-slate-100 text-slate-600{% endif %}">
+                    {{ loan.get_status_display }}
+                </span>
+            </a>
+            {% endfor %}
+        </div>
+    </div>
+    {% endif %}
+
+    {% if promissories %}
+    <div role="group" aria-labelledby="cmd-group-promissories">
+        <p id="cmd-group-promissories" class="px-2.5 pb-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-500">
+            Notas Promissórias ({{ promissories|length }})
+        </p>
+        <div class="space-y-0.5">
+            {% for payment in promissories %}
+            <a
+                id="cmd-payment-{{ payment.pk }}"
+                href="{% if payment.is_open %}{% url 'promissory-settle' payment.pk %}{% else %}{% url 'loan-detail' payment.loan_id %}{% endif %}"
+                data-cmd-item="true"
+                role="option"
+                tabindex="-1"
+                aria-selected="false"
+                class="flex items-center justify-between gap-3 rounded-xl px-3 py-2.5 text-sm text-slate-800 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+            >
+                <div class="min-w-0">
+                    <p class="truncate font-semibold text-slate-900">
+                        {{ payment.display_code }} <span class="font-normal text-slate-500">• {{ payment.loan.debtor.name }}</span>
+                    </p>
+                    <p class="truncate text-xs text-slate-500">
+                        Venc. {{ payment.due_date|date:"d/m/Y" }} • {{ payment.amount|brl }}
+                        {% if payment.is_open %} • <span class="font-semibold text-emerald-700">Baixar</span>{% endif %}
+                    </p>
+                </div>
+                <span class="shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold {% if payment.status == 'paid' %}bg-emerald-100 text-emerald-700{% elif payment.is_overdue %}bg-rose-100 text-rose-700{% elif payment.status == 'partially_paid' %}bg-sky-100 text-sky-800{% else %}bg-amber-100 text-amber-800{% endif %}">
+                    {% if payment.status == 'paid' %}Quitada{% elif payment.status == 'partially_paid' %}Parcial{% elif payment.is_overdue %}Vencida{% else %}A Vencer{% endif %}
+                </span>
+            </a>
+            {% endfor %}
+        </div>
+    </div>
+    {% endif %}
+</div>
+{% endif %}

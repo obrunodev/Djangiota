@@ -1,3 +1,5 @@
+import math
+import re
 import secrets
 from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
@@ -13,7 +15,7 @@ from django.urls import reverse, reverse_lazy
 from django.utils import timezone
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.cache import never_cache
-from django.views.decorators.http import require_POST
+from django.views.decorators.http import require_GET, require_POST
 from django.views.generic import DeleteView, DetailView, ListView, UpdateView
 
 from apps.customers.models import CompanyBonusPolicy, Debtor
@@ -49,9 +51,48 @@ from .services.payments import (
     PromissoryPaymentService,
     ensure_overdue_synced,
 )
+from .templatetags.currency_tags import format_brl, format_brl_compact
 from .utils.currency_words import currency_to_words_ptbr, date_to_words_ptbr
 
 MAX_BATCH_SETTLE_ITEMS = 100
+MONTH_PARAM_RE = re.compile(r'^(\d{4})-(0[1-9]|1[0-2])$')
+MONTH_ABBR_PT = (
+    '', 'Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun',
+    'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez',
+)
+MONTH_NAMES_PT = (
+    '', 'Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho',
+    'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro',
+)
+
+
+def _nice_chart_ceiling(raw_max: Decimal) -> Decimal:
+    """Calcula teto limpo divisível por 4 para os ticks do eixo Y do gráfico SVG."""
+    if not raw_max.is_finite() or raw_max <= Decimal('0.00'):
+        return Decimal('1000.00')
+    if raw_max < Decimal('4.00'):
+        return Decimal('4.00')
+    val = float(raw_max)
+    exp = math.floor(math.log10(val))
+    magnitude = Decimal(10) ** exp
+    normalized = raw_max / magnitude
+    candidates = (
+        Decimal('1'),
+        Decimal('1.2'),
+        Decimal('1.6'),
+        Decimal('2'),
+        Decimal('2.4'),
+        Decimal('3.2'),
+        Decimal('4'),
+        Decimal('4.8'),
+        Decimal('6'),
+        Decimal('8'),
+        Decimal('10'),
+    )
+    for factor in candidates:
+        if normalized <= factor:
+            return (factor * magnitude).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+    return (Decimal('10') * magnitude).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
 
 
 def _safe_redirect_url(request, candidate: str | None, fallback_url: str) -> str:
@@ -75,7 +116,7 @@ def _debtor_combobox_options(company) -> list[dict]:
             'trust_tier_label': debtor.get_trust_tier_display(),
             'is_blocked': debtor.is_blocked,
         }
-        for debtor in company.debtors.only(
+        for debtor in Debtor.objects.filter(company=company).only(
             'id', 'name', 'document', 'trust_score', 'trust_tier', 'is_blocked'
         ).order_by('name', 'id')
     ]
@@ -767,8 +808,31 @@ def promissory_list(request):
         .select_related('loan', 'loan__debtor')
     )
 
-    tab = request.GET.get('tab', 'open')
+    raw_tab = request.GET.get('tab')
     search = request.GET.get('search', '').strip()
+    raw_month = request.GET.get('month', '').strip()
+    month_filter = ''
+    month_label = ''
+
+    month_match = MONTH_PARAM_RE.match(raw_month)
+    if month_match:
+        year_num = int(month_match.group(1))
+        month_num = int(month_match.group(2))
+        if 1900 <= year_num <= 2100:
+            try:
+                m_start = date(year_num, month_num, 1)
+                m_end = add_months(m_start, 1)
+            except ValueError:
+                m_start = None
+            else:
+                month_filter = f'{year_num:04d}-{month_num:02d}'
+                month_label = f'{MONTH_NAMES_PT[month_num]}/{year_num}'
+                base_qs = base_qs.filter(
+                    Q(due_date__gte=m_start, due_date__lt=m_end)
+                    | Q(paid_date__gte=m_start, paid_date__lt=m_end, paid_amount__isnull=False)
+                )
+
+    tab = raw_tab or ('all' if month_filter else 'open')
 
     if search:
         base_qs = base_qs.filter(
@@ -778,6 +842,9 @@ def promissory_list(request):
         )
 
     active_loan_q = Q(loan__status__in=[Loan.STATUS_ACTIVE, Loan.STATUS_OVERDUE])
+    all_valid_q = Q(
+        loan__status__in=[Loan.STATUS_ACTIVE, Loan.STATUS_OVERDUE, Loan.STATUS_PAID]
+    ) | Q(status=LoanPayment.STATUS_PAID)
     open_q = active_loan_q & Q(
         status__in=[
             LoanPayment.STATUS_PENDING,
@@ -803,16 +870,20 @@ def promissory_list(request):
     )
 
     counts = base_qs.aggregate(
+        all=Count('id', filter=all_valid_q),
         open=Count('id', filter=open_q),
         overdue=Count('id', filter=overdue_q),
         due_today=Count('id', filter=due_today_q),
         next_7_days=Count('id', filter=next_7_days_q),
         paid=Count('id', filter=Q(status=LoanPayment.STATUS_PAID)),
     )
-    if not search:
+    if not search and not month_filter:
         request._nav_overdue_promissories_count = counts['overdue'] or 0
 
-    if tab == 'overdue':
+    if tab == 'all':
+        promissories_qs = base_qs.filter(all_valid_q).order_by('due_date', 'id')
+        tab_total = counts['all'] or 0
+    elif tab == 'overdue':
         promissories_qs = base_qs.filter(overdue_q).order_by('due_date', 'id')
         tab_total = counts['overdue'] or 0
     elif tab == 'due_today':
@@ -827,6 +898,7 @@ def promissory_list(request):
         )
         tab_total = counts['paid'] or 0
     else:
+        tab = 'open'
         promissories_qs = base_qs.filter(open_q).order_by('due_date', 'id')
         tab_total = counts['open'] or 0
 
@@ -843,6 +915,8 @@ def promissory_list(request):
             'is_paginated': page_obj.has_other_pages(),
             'tab': tab,
             'search': search,
+            'month_filter': month_filter,
+            'month_label': month_label,
             'counts': counts,
             'today': today,
             'today_iso': today.isoformat(),
@@ -978,12 +1052,6 @@ def promissory_batch_settle(request):
 
     skipped_count = len(unique_ids) - settled_count
     if settled_count > 0:
-        formatted_total = (
-            f'{total_received.quantize(two_places, rounding=ROUND_HALF_UP):,.2f}'
-            .replace(',', 'X')
-            .replace('.', ',')
-            .replace('X', '.')
-        )
         noun = (
             'nota promissória quitada' if settled_count == 1 else 'notas promissórias quitadas'
         )
@@ -995,7 +1063,7 @@ def promissory_batch_settle(request):
         messages.success(
             request,
             f'Baixa em lote concluída: {settled_count} {noun} totalizando '
-            f'R$ {formatted_total}{suffix}',
+            f'{format_brl(total_received)}{suffix}',
         )
     else:
         messages.warning(
@@ -1098,8 +1166,8 @@ def promissory_settle(request, pk):
                 else:
                     messages.success(
                         request,
-                        f'Pagamento parcial de R$ {result.amount_received_now:.2f} registrado na '
-                        f'Nota Promissória {payment.display_code}.',
+                        f'Pagamento parcial de {format_brl(result.amount_received_now)} '
+                        f'registrado na Nota Promissória {payment.display_code}.',
                     )
                 if is_modal:
                     return HttpResponse(status=204, headers={'HX-Redirect': redirect_url})
@@ -1536,30 +1604,99 @@ def loan_dashboard(request):
         (month_start.year, month_start.month), Decimal('0.00')
     )
 
-    month_abbr = [
-        '', 'Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun',
-        'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez',
-    ]
     chart_months = []
-    max_chart_val = Decimal('1.00')
-    for offset in range(-3, 3):
+    raw_max_chart_val = Decimal('0.00')
+    promissory_list_url = reverse('promissory-list')
+    for idx, offset in enumerate(range(-3, 3)):
         m_start = add_months(month_start, offset)
         key = (m_start.year, m_start.month)
         expected_m = expected_by_month.get(key, Decimal('0.00'))
         received_m = received_by_month.get(key, Decimal('0.00'))
-        max_chart_val = max(max_chart_val, expected_m, received_m)
+        raw_max_chart_val = max(raw_max_chart_val, expected_m, received_m)
+        month_key = f'{m_start.year:04d}-{m_start.month:02d}'
+        if expected_m > Decimal('0.00'):
+            realization_pct = int(
+                min(
+                    Decimal('999'),
+                    (received_m / expected_m * Decimal('100')).quantize(
+                        Decimal('1'), rounding=ROUND_HALF_UP
+                    ),
+                )
+            )
+        else:
+            realization_pct = 100 if received_m > Decimal('0.00') else 0
+
         chart_months.append(
             {
-                'label': f'{month_abbr[m_start.month]}/{str(m_start.year)[2:]}',
+                'index': idx,
+                'label': f'{MONTH_ABBR_PT[m_start.month]}/{str(m_start.year)[2:]}',
+                'full_label': f'{MONTH_NAMES_PT[m_start.month]}/{m_start.year}',
+                'month_key': month_key,
                 'is_current': offset == 0,
                 'expected': expected_m,
                 'received': received_m,
+                'expected_brl': format_brl(expected_m),
+                'received_brl': format_brl(received_m),
+                'realization_pct': realization_pct,
+                'url': f'{promissory_list_url}?month={month_key}',
             }
         )
 
+    nice_max = _nice_chart_ceiling(raw_max_chart_val)
+    plot_left = 68.0
+    plot_width = 516.0
+    plot_top = 16.0
+    plot_bottom = 176.0
+    plot_height = plot_bottom - plot_top
+    slot_w = plot_width / 6.0
+    bar_w = 22.0
+
+    chart_y_ticks = []
+    for step in range(5):
+        frac = Decimal(step) / Decimal(4)
+        tick_val = (nice_max * frac).quantize(two_places, rounding=ROUND_HALF_UP)
+        tick_y = plot_bottom - (plot_height * float(frac))
+        chart_y_ticks.append(
+            {
+                'y': f'{tick_y:.1f}',
+                'label': format_brl_compact(tick_val),
+                'is_zero': step == 0,
+            }
+        )
+
+    chart_payload = []
     for entry in chart_months:
-        entry['expected_pct'] = int((entry['expected'] / max_chart_val) * 100)
-        entry['received_pct'] = int((entry['received'] / max_chart_val) * 100)
+        exp_ratio = float(entry['expected'] / nice_max) if nice_max > 0 else 0.0
+        rec_ratio = float(entry['received'] / nice_max) if nice_max > 0 else 0.0
+        exp_h = max(3.0, exp_ratio * plot_height) if entry['expected'] > 0 else 2.0
+        rec_h = max(3.0, rec_ratio * plot_height) if entry['received'] > 0 else 2.0
+        slot_x = plot_left + entry['index'] * slot_w
+        center_x = slot_x + slot_w / 2.0
+        entry['expected_pct'] = int(round(exp_ratio * 100))
+        entry['received_pct'] = int(round(rec_ratio * 100))
+        entry['slot_x'] = f'{slot_x:.1f}'
+        entry['slot_w'] = f'{slot_w:.1f}'
+        entry['center_x'] = f'{center_x:.1f}'
+        entry['exp_x'] = f'{center_x - bar_w - 2.0:.1f}'
+        entry['exp_y'] = f'{plot_bottom - exp_h:.1f}'
+        entry['exp_h'] = f'{exp_h:.1f}'
+        entry['rec_x'] = f'{center_x + 2.0:.1f}'
+        entry['rec_y'] = f'{plot_bottom - rec_h:.1f}'
+        entry['rec_h'] = f'{rec_h:.1f}'
+        entry['bar_w'] = f'{bar_w:.1f}'
+        chart_payload.append(
+            {
+                'index': entry['index'],
+                'label': entry['label'],
+                'full_label': entry['full_label'],
+                'month_key': entry['month_key'],
+                'is_current': entry['is_current'],
+                'expected_brl': entry['expected_brl'],
+                'received_brl': entry['received_brl'],
+                'realization_pct': entry['realization_pct'],
+                'url': entry['url'],
+            }
+        )
 
     # 5) Radar de Confiança (sem criar política no banco durante GET)
     top_good_payers = list(
@@ -1601,9 +1738,110 @@ def loan_dashboard(request):
             'overdue_payments': overdue_payments,
             'upcoming_payments': upcoming_payments,
             'chart_months': chart_months,
+            'chart_y_ticks': chart_y_ticks,
+            'chart_payload': chart_payload,
+            'chart_default_index': 3,
             'top_good_payers': top_good_payers,
             'risk_debtors': risk_debtors,
             'bonus_policy': bonus_policy,
             'has_debtors': has_debtors,
+        },
+    )
+
+
+# ---------------------------------------------------------------------------
+# Busca Global / Command Palette (Ctrl+K via HTMX)
+# ---------------------------------------------------------------------------
+
+
+@company_required
+@require_GET
+@never_cache
+def global_search(request):
+    """Pesquisa simultaneamente Clientes, Borderôs e Notas Promissórias da carteira ativa."""
+    company = resolve_current_company(request)
+    query = (request.GET.get('q') or '').strip()[:80]
+    debtors = []
+    loans = []
+    promissories = []
+
+    if query:
+        digits = re.sub(r'\D', '', query)
+        debtor_q = (
+            Q(name__icontains=query)
+            | Q(email__icontains=query)
+            | Q(document__icontains=query)
+            | Q(whatsapp__icontains=query)
+        )
+        if len(digits) >= 3:
+            debtor_q |= Q(document__icontains=digits) | Q(whatsapp__icontains=digits)
+
+        debtors = list(
+            Debtor.objects.filter(company=company)
+            .filter(debtor_q)
+            .only('id', 'name', 'document', 'whatsapp', 'trust_score', 'trust_tier', 'is_blocked')
+            .order_by('name', 'id')[:5]
+        )
+
+        loans = list(
+            Loan.objects.filter(company=company)
+            .select_related('debtor')
+            .filter(
+                Q(code__icontains=query)
+                | Q(debtor__name__icontains=query)
+                | Q(purpose__icontains=query)
+            )
+            .only(
+                'id',
+                'code',
+                'status',
+                'amount_borrowed',
+                'final_amount',
+                'num_installments',
+                'loan_date',
+                'debtor__id',
+                'debtor__name',
+            )
+            .order_by('-loan_date', '-id')[:5]
+        )
+
+        promissories = list(
+            LoanPayment.objects.filter(loan__company=company)
+            .exclude(status=LoanPayment.STATUS_CANCELLED)
+            .select_related('loan', 'loan__debtor')
+            .filter(
+                Q(promissory_code__icontains=query)
+                | Q(loan__code__icontains=query)
+                | Q(loan__debtor__name__icontains=query)
+            )
+            .only(
+                'id',
+                'promissory_code',
+                'installment_number',
+                'due_date',
+                'amount',
+                'paid_amount',
+                'late_fee_amount',
+                'discount_amount',
+                'status',
+                'loan__id',
+                'loan__code',
+                'loan__num_installments',
+                'loan__debtor__id',
+                'loan__debtor__name',
+            )
+            .order_by('due_date', 'id')[:5]
+        )
+
+    total_results = len(debtors) + len(loans) + len(promissories)
+    return render(
+        request,
+        'loans/partials/global_search_results.html',
+        {
+            'query': query,
+            'debtors': debtors,
+            'loans': loans,
+            'promissories': promissories,
+            'total_results': total_results,
         },
     )

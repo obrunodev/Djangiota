@@ -18,9 +18,10 @@ from apps.users.models import Company, CompanyMembership
 
 from .forms import PromissorySettleForm
 from .models import Loan, LoanPayment
-from .services.calculator import BorderoCalculatorService
+from .services.calculator import BorderoCalculatorService, add_months
 from .services.operations import (
     approve_proposal,
+    cancel_bordero,
     create_proposal,
     emit_bordero_directly,
     reject_proposal,
@@ -291,7 +292,7 @@ class BorderoProposalAndPromissoryFlowTest(TestCase):
             },
         )
         self.assertEqual(sim_resp.status_code, 200)
-        self.assertContains(sim_resp, '1100,00' if ',' in sim_resp.content.decode() else '1100.00')
+        self.assertContains(sim_resp, 'R$ 1.100,00')
 
         # Cria borderô enviando valor com máscara monetária BR (1.500,50)
         create_resp = self.client.post(
@@ -1715,3 +1716,302 @@ class BorderoProposalAndPromissoryFlowTest(TestCase):
         self.assertNotIn('return confirm(', detail_html)
         self.assertIn('djangiotaConfirmModal', detail_html)
         self.assertIn('open-confirm-action', detail_html)
+
+
+class UX06PolishTests(TestCase):
+    """Testes para UX-06 (#31): filtro |brl, gráfico SVG + drill-down, mobile e Ctrl+K."""
+
+    def setUp(self):
+        cache.clear()
+        self.addCleanup(cache.clear)
+        self.user_a = User.objects.create_user(username='ux06_a', password='password123')
+        self.company_a = Company.objects.create(name='Carteira UX06 A')
+        CompanyMembership.objects.create(
+            user=self.user_a, company=self.company_a, role='owner'
+        )
+        self.debtor_a = Debtor.objects.create(
+            company=self.company_a,
+            name='Marina Oliveira',
+            document='12345678901',
+            whatsapp='11988887777',
+        )
+
+        self.user_b = User.objects.create_user(username='ux06_b', password='password123')
+        self.company_b = Company.objects.create(name='Carteira UX06 B')
+        CompanyMembership.objects.create(
+            user=self.user_b, company=self.company_b, role='owner'
+        )
+        self.debtor_b = Debtor.objects.create(
+            company=self.company_b,
+            name='Marina Secreta B',
+            document='99988877766',
+        )
+
+        today = date.today()
+        self.loan_a = emit_bordero_directly(
+            company=self.company_a,
+            debtor=self.debtor_a,
+            user=self.user_a,
+            amount_borrowed=Decimal('12500.00'),
+            interest_rate=Decimal('10.00'),
+            interest_type=Loan.INTEREST_FIXED_PERCENT,
+            num_installments=2,
+            loan_date=today,
+            first_payment_date=today + timedelta(days=15),
+            purpose='Capital de giro loja',
+        )
+        self.loan_b = emit_bordero_directly(
+            company=self.company_b,
+            debtor=self.debtor_b,
+            user=self.user_b,
+            amount_borrowed=Decimal('9900.00'),
+            interest_rate=Decimal('5.00'),
+            interest_type=Loan.INTEREST_FIXED_PERCENT,
+            num_installments=1,
+            loan_date=today,
+            first_payment_date=today + timedelta(days=10),
+            purpose='Operacao confidencial B',
+        )
+
+    def test_currency_filters_and_templates_format_brl_with_thousands(self):
+        from apps.loans.templatetags.currency_tags import (
+            brl_compact_filter,
+            brl_filter,
+            brl_number_filter,
+        )
+
+        self.assertEqual(brl_filter(Decimal('12500.00')), 'R$ 12.500,00')
+        self.assertEqual(brl_filter(Decimal('-1234.56')), '-R$ 1.234,56')
+        self.assertEqual(brl_filter(Decimal('-0.001')), 'R$ 0,00')
+        self.assertEqual(brl_filter('1.250,50'), 'R$ 1.250,50')
+        self.assertEqual(brl_filter(None), 'R$ 0,00')
+        self.assertEqual(brl_filter('invalido'), 'R$ 0,00')
+        self.assertEqual(brl_filter(Decimal('NaN')), 'R$ 0,00')
+        self.assertEqual(brl_filter(Decimal('Infinity')), 'R$ 0,00')
+        self.assertEqual(brl_filter(float('nan')), 'R$ 0,00')
+        self.assertEqual(brl_filter(float('inf')), 'R$ 0,00')
+        self.assertEqual(brl_filter('Infinity'), 'R$ 0,00')
+        self.assertEqual(brl_filter('1e30'), 'R$ 0,00')
+        self.assertEqual(brl_filter(True), 'R$ 0,00')
+        self.assertEqual(brl_number_filter(Decimal('12500.50')), '12.500,50')
+        self.assertEqual(brl_number_filter('1e30'), '0,00')
+        self.assertEqual(brl_compact_filter(Decimal('0.00')), 'R$ 0')
+        self.assertEqual(brl_compact_filter(Decimal('500.00')), 'R$ 500')
+        self.assertEqual(brl_compact_filter(Decimal('999.90')), 'R$ 1k')
+        self.assertEqual(brl_compact_filter(Decimal('-999.90')), '-R$ 1k')
+        self.assertEqual(brl_compact_filter(Decimal('12500.00')), 'R$ 12,5k')
+        self.assertEqual(brl_compact_filter(Decimal('10000.00')), 'R$ 10k')
+        self.assertEqual(brl_compact_filter(Decimal('999950.00')), 'R$ 1M')
+        self.assertEqual(brl_compact_filter(Decimal('1500000.00')), 'R$ 1,5M')
+        self.assertEqual(brl_compact_filter(Decimal('NaN')), 'R$ 0')
+        self.assertEqual(brl_compact_filter('1e30'), 'R$ 0')
+
+        self.client.login(username='ux06_a', password='password123')
+        dash_html = self.client.get(reverse('loan-dashboard')).content.decode()
+        self.assertIn('R$ 13.750,00', dash_html)
+        self.assertIn('R$ 1.250,00', dash_html)
+
+        loan_list_html = self.client.get(reverse('loan-list')).content.decode()
+        self.assertIn('R$ 12.500,00', loan_list_html)
+        self.assertIn('R$ 13.750,00', loan_list_html)
+
+        first_np = self.loan_a.payments.order_by('installment_number').first()
+        # POST com 'Infinity' em promissory_settle deve retornar 200 (erro de form), nunca 500
+        inf_resp = self.client.post(
+            reverse('promissory-settle', args=(first_np.pk,)),
+            {
+                'received_amount': 'Infinity',
+                'paid_date': date.today().isoformat(),
+                'late_fee_amount': '0,00',
+                'discount_amount': '0,00',
+                'payment_method': LoanPayment.METHOD_PIX,
+            },
+        )
+        self.assertEqual(inf_resp.status_code, 200)
+        pub_html = self.client.get(
+            reverse('public-promissory-view', args=(first_np.public_token,))
+        ).content.decode()
+        self.assertIn('R$ 12.500,00', pub_html)
+        self.assertIn('R$ 6.875,00', pub_html)
+
+        print_html = self.client.get(
+            reverse('bordero-print', args=(self.loan_a.pk,))
+        ).content.decode()
+        self.assertIn('R$ 12.500,00', print_html)
+        self.assertIn('R$ 13.750,00', print_html)
+
+    def test_dashboard_svg_chart_and_promissory_month_drilldown(self):
+        self.client.login(username='ux06_a', password='password123')
+        today = date.today()
+        prev_month = add_months(today.replace(day=1), -1)
+        prev_month_key = f'{prev_month.year:04d}-{prev_month.month:02d}'
+
+        # Cria título vencido e quitado no mês anterior para validar drill-down histórico
+        past_loan = emit_bordero_directly(
+            company=self.company_a,
+            debtor=self.debtor_a,
+            user=self.user_a,
+            amount_borrowed=Decimal('1000.00'),
+            interest_rate=Decimal('0.00'),
+            interest_type=Loan.INTEREST_FIXED_PERCENT,
+            num_installments=1,
+            loan_date=prev_month,
+            first_payment_date=prev_month + timedelta(days=5),
+        )
+        past_np = past_loan.payments.first()
+        PromissoryPaymentService.settle(
+            payment=past_np,
+            received_amount=past_np.amount,
+            paid_date=prev_month + timedelta(days=5),
+            payment_method=LoanPayment.METHOD_PIX,
+            user=self.user_a,
+        )
+
+        # Cria título vencido fora do mês filtrado para conferir que o badge global não vaza
+        overdue_loan = emit_bordero_directly(
+            company=self.company_a,
+            debtor=self.debtor_a,
+            user=self.user_a,
+            amount_borrowed=Decimal('400.00'),
+            interest_rate=Decimal('0.00'),
+            interest_type=Loan.INTEREST_FIXED_PERCENT,
+            num_installments=1,
+            loan_date=today - timedelta(days=10),
+            first_payment_date=today - timedelta(days=3),
+        )
+        self.assertIsNotNone(overdue_loan.pk)
+
+        dash_resp = self.client.get(reverse('loan-dashboard'))
+        self.assertEqual(dash_resp.status_code, 200)
+        dash_html = dash_resp.content.decode()
+        self.assertIn('dashboard-chart-data', dash_html)
+        self.assertIn('djangiotaCashflowChart', dash_html)
+        self.assertIn(f'?month={prev_month_key}', dash_html)
+        # Coordenadas SVG devem usar ponto decimal mesmo sob LANGUAGE_CODE='pt-br'
+        self.assertNotRegex(dash_html, r'<rect[^>]+(x|y|width|height)="[0-9]+,[0-9]+"')
+        self.assertEqual(len(dash_resp.context['chart_y_ticks']), 5)
+        self.assertEqual(len(dash_resp.context['chart_months']), 6)
+
+        # Drill-down sem ?tab abre automaticamente em tab='all' e exibe o título pago
+        drill_resp = self.client.get(
+            f"{reverse('promissory-list')}?month={prev_month_key}"
+        )
+        self.assertEqual(drill_resp.status_code, 200)
+        self.assertEqual(drill_resp.context['tab'], 'all')
+        self.assertEqual(drill_resp.context['month_filter'], prev_month_key)
+        drill_pks = {p.pk for p in drill_resp.context['promissories']}
+        self.assertIn(past_np.pk, drill_pks)
+        drill_html = drill_resp.content.decode()
+        self.assertIn('Período:', drill_html)
+        self.assertIn('Todas do período', drill_html)
+        # Sidebar mantém contagem global de atrasadas (não zerada pelo mês filtrado)
+        self.assertEqual(drill_resp.context['nav_overdue_promissories_count'], 1)
+
+        # Parâmetros ?month inválidos ou extremos (0000-01 / 9999-12) são ignorados sem erro 500
+        for bad_month in ('2026-99', '0000-01', '9999-12'):
+            bad_resp = self.client.get(f"{reverse('promissory-list')}?month={bad_month}")
+            self.assertEqual(bad_resp.status_code, 200)
+            self.assertEqual(bad_resp.context['month_filter'], '')
+            self.assertEqual(bad_resp.context['tab'], 'open')
+
+    def test_mobile_drawer_active_states_and_stacked_cards(self):
+        self.client.login(username='ux06_a', password='password123')
+        first_np = self.loan_a.payments.order_by('installment_number').first()
+
+        # Sub-rotas destacam drawer mobile + desktop com aria-current="page"
+        detail_html = self.client.get(
+            reverse('loan-detail', args=(self.loan_a.pk,))
+        ).content.decode()
+        self.assertGreaterEqual(detail_html.count('aria-current="page"'), 2)
+
+        settle_html = self.client.get(
+            reverse('promissory-settle', args=(first_np.pk,))
+        ).content.decode()
+        self.assertGreaterEqual(settle_html.count('aria-current="page"'), 2)
+
+        # Listagens possuem cards mobile (sm:hidden) + tabela desktop (hidden sm:block)
+        for url_name in ('promissory-list', 'loan-list', 'customers:client_list'):
+            html = self.client.get(reverse(url_name)).content.decode()
+            self.assertIn('sm:hidden', html)
+            self.assertIn('hidden sm:block', html)
+
+    def test_global_search_command_palette_and_tenant_isolation(self):
+        self.client.login(username='ux06_a', password='password123')
+        search_url = reverse('global-search')
+
+        # 1) Command Palette presente no layout autenticado com empresa ativa
+        dash_html = self.client.get(reverse('loan-dashboard')).content.decode()
+        self.assertIn('djangiotaCommandPalette', dash_html)
+        self.assertIn('open-command-palette', dash_html)
+        self.assertIn(search_url, dash_html)
+
+        # 2) Query vazia retorna atalhos rápidos sem consultar clientes/borderôs/promissórias
+        with CaptureQueriesContext(connection) as ctx:
+            empty_resp = self.client.get(search_url)
+        self.assertEqual(empty_resp.status_code, 200)
+        business_queries = [
+            q['sql']
+            for q in ctx.captured_queries
+            if any(
+                tbl in q['sql']
+                for tbl in ('customers_debtor', 'loans_loan', 'loans_loanpayment')
+            )
+        ]
+        self.assertEqual(len(business_queries), 0)
+        empty_html = empty_resp.content.decode()
+        self.assertIn('Atalhos rápidos', empty_html)
+        self.assertIn('Emitir novo borderô', empty_html)
+
+        # 3) Busca por nome retorna resultados da carteira A em <= 3 queries e NUNCA vaza carteira B
+        with CaptureQueriesContext(connection) as qctx:
+            resp_name = self.client.get(search_url, {'q': 'Marina'}, HTTP_HX_REQUEST='true')
+        self.assertEqual(resp_name.status_code, 200)
+        self.assertIn('no-store', resp_name.headers.get('Cache-Control', ''))
+        search_business_queries = [
+            q['sql']
+            for q in qctx.captured_queries
+            if any(
+                tbl in q['sql']
+                for tbl in ('customers_debtor', 'loans_loan', 'loans_loanpayment')
+            )
+        ]
+        self.assertLessEqual(len(search_business_queries), 3)
+        html_name = resp_name.content.decode()
+        self.assertIn('Marina Oliveira', html_name)
+        self.assertIn(self.loan_a.display_code, html_name)
+        first_np = self.loan_a.payments.order_by('installment_number').first()
+        self.assertIn(first_np.display_code, html_name)
+        self.assertNotIn('Marina Secreta B', html_name)
+        self.assertNotIn(f'cmd-loan-{self.loan_b.pk}', html_name)
+        self.assertNotIn(f'cmd-debtor-{self.debtor_b.pk}', html_name)
+
+        # 4) Busca por CPF formatado localiza cliente
+        resp_doc = self.client.get(search_url, {'q': '123.456.789-01'})
+        self.assertEqual(resp_doc.status_code, 200)
+        self.assertIn('Marina Oliveira', resp_doc.content.decode())
+
+        # 5) Busca por finalidade/cliente exclusivos da carteira B não retorna nada para usuário A
+        resp_cross = self.client.get(search_url, {'q': 'Operacao confidencial B'})
+        self.assertEqual(resp_cross.status_code, 200)
+        self.assertIn('Nenhum resultado', resp_cross.content.decode())
+        self.assertNotIn('Marina Secreta B', resp_cross.content.decode())
+
+        # 6) Promissórias canceladas não aparecem na busca global
+        cancel_loan = emit_bordero_directly(
+            company=self.company_a,
+            debtor=self.debtor_a,
+            user=self.user_a,
+            amount_borrowed=Decimal('300.00'),
+            interest_rate=Decimal('0.00'),
+            interest_type=Loan.INTEREST_FIXED_PERCENT,
+            num_installments=1,
+            loan_date=date.today(),
+            first_payment_date=date.today() + timedelta(days=10),
+        )
+        cancelled_np = cancel_loan.payments.first()
+        cancel_bordero(cancel_loan, user=self.user_a, reason='Cancelado teste')
+        resp_cancelled = self.client.get(search_url, {'q': cancelled_np.display_code})
+        self.assertEqual(resp_cancelled.status_code, 200)
+        cancelled_html = resp_cancelled.content.decode()
+        self.assertIn('Nenhum resultado', cancelled_html)
+        self.assertNotIn(f'cmd-payment-{cancelled_np.pk}', cancelled_html)

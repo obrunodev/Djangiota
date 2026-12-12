@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% load l10n %}
+{% load l10n currency_tags %}
 
 {% block title %}Notas Promissórias — Djangiota{% endblock %}
 {% block page_title %}Central de Notas Promissórias{% endblock %}
@@ -12,40 +12,59 @@
 
 {% block content %}
 <!-- Abas de Contas a Receber -->
-<div class="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-1">
-    <a href="?tab=open{% if search %}&search={{ search|urlencode }}{% endif %}" class="rounded-xl px-3.5 py-2 text-xs font-semibold transition {% if tab == 'open' %}bg-abyss-900 text-white{% else %}text-slate-600 hover:bg-slate-100{% endif %}">
+<div class="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-2">
+    {% if month_filter or tab == 'all' %}
+    <a href="?tab=all{% if month_filter %}&month={{ month_filter }}{% endif %}{% if search %}&search={{ search|urlencode }}{% endif %}" class="rounded-xl px-3.5 py-2 text-xs font-semibold transition {% if tab == 'all' %}bg-abyss-900 text-white{% else %}text-slate-600 hover:bg-slate-100{% endif %}">
+        Todas do período ({{ counts.all }})
+    </a>
+    {% endif %}
+    <a href="?tab=open{% if month_filter %}&month={{ month_filter }}{% endif %}{% if search %}&search={{ search|urlencode }}{% endif %}" class="rounded-xl px-3.5 py-2 text-xs font-semibold transition {% if tab == 'open' %}bg-abyss-900 text-white{% else %}text-slate-600 hover:bg-slate-100{% endif %}">
         Em aberto ({{ counts.open }})
     </a>
-    <a href="?tab=overdue{% if search %}&search={{ search|urlencode }}{% endif %}" class="rounded-xl px-3.5 py-2 text-xs font-semibold transition {% if tab == 'overdue' %}bg-rose-600 text-white{% else %}text-rose-700 bg-rose-50 hover:bg-rose-100{% endif %}">
+    <a href="?tab=overdue{% if month_filter %}&month={{ month_filter }}{% endif %}{% if search %}&search={{ search|urlencode }}{% endif %}" class="rounded-xl px-3.5 py-2 text-xs font-semibold transition {% if tab == 'overdue' %}bg-rose-600 text-white{% else %}text-rose-700 bg-rose-50 hover:bg-rose-100{% endif %}">
         Atrasadas ({{ counts.overdue }})
     </a>
-    <a href="?tab=due_today{% if search %}&search={{ search|urlencode }}{% endif %}" class="rounded-xl px-3.5 py-2 text-xs font-semibold transition {% if tab == 'due_today' %}bg-amber-600 text-white{% else %}text-amber-800 bg-amber-50 hover:bg-amber-100{% endif %}">
+    <a href="?tab=due_today{% if month_filter %}&month={{ month_filter }}{% endif %}{% if search %}&search={{ search|urlencode }}{% endif %}" class="rounded-xl px-3.5 py-2 text-xs font-semibold transition {% if tab == 'due_today' %}bg-amber-700 text-white{% else %}text-amber-800 bg-amber-50 hover:bg-amber-100{% endif %}">
         Vencendo hoje ({{ counts.due_today }})
     </a>
-    <a href="?tab=next_7_days{% if search %}&search={{ search|urlencode }}{% endif %}" class="rounded-xl px-3.5 py-2 text-xs font-semibold transition {% if tab == 'next_7_days' %}bg-sky-600 text-white{% else %}text-slate-600 hover:bg-slate-100{% endif %}">
+    <a href="?tab=next_7_days{% if month_filter %}&month={{ month_filter }}{% endif %}{% if search %}&search={{ search|urlencode }}{% endif %}" class="rounded-xl px-3.5 py-2 text-xs font-semibold transition {% if tab == 'next_7_days' %}bg-sky-600 text-white{% else %}text-slate-600 hover:bg-slate-100{% endif %}">
         Próximos 7 dias ({{ counts.next_7_days }})
     </a>
-    <a href="?tab=paid{% if search %}&search={{ search|urlencode }}{% endif %}" class="rounded-xl px-3.5 py-2 text-xs font-semibold transition {% if tab == 'paid' %}bg-emerald-600 text-white{% else %}text-slate-600 hover:bg-slate-100{% endif %}">
+    <a href="?tab=paid{% if month_filter %}&month={{ month_filter }}{% endif %}{% if search %}&search={{ search|urlencode }}{% endif %}" class="rounded-xl px-3.5 py-2 text-xs font-semibold transition {% if tab == 'paid' %}bg-emerald-600 text-white{% else %}text-slate-600 hover:bg-slate-100{% endif %}">
         Quitadas ({{ counts.paid }})
     </a>
+    {% if month_filter %}
+    <a
+        href="?tab={% if tab == 'all' %}open{% else %}{{ tab }}{% endif %}{% if search %}&search={{ search|urlencode }}{% endif %}"
+        class="sm:ml-auto inline-flex items-center gap-1.5 rounded-full border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-900 transition hover:bg-emerald-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+        title="Remover filtro de período"
+        aria-label="Remover filtro de período {{ month_label }}"
+    >
+        <span>Período: {{ month_label }}</span>
+        <span aria-hidden="true" class="font-bold text-emerald-700">×</span>
+    </a>
+    {% endif %}
 </div>
 
 <!-- Busca -->
 <div class="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs">
     <form method="get" class="flex flex-wrap items-center gap-3">
         <input type="hidden" name="tab" value="{{ tab }}" />
+        {% if month_filter %}
+        <input type="hidden" name="month" value="{{ month_filter }}" />
+        {% endif %}
         <input
             type="text"
             name="search"
             value="{{ search }}"
             placeholder="Buscar por código NP, borderô BRD ou cliente..."
-            class="flex-1 min-w-[220px] rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
+            class="flex-1 min-w-[200px] rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
         />
         <button type="submit" class="rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white hover:bg-slate-800">
             Buscar
         </button>
         {% if search %}
-            <a href="?tab={{ tab }}" class="rounded-xl border border-slate-200 px-3 py-2.5 text-sm text-slate-600 hover:bg-slate-50">Limpar</a>
+            <a href="?tab={{ tab }}{% if month_filter %}&month={{ month_filter }}{% endif %}" class="rounded-xl border border-slate-200 px-3 py-2.5 text-sm text-slate-600 hover:bg-slate-50">Limpar</a>
         {% endif %}
     </form>
 </div>
@@ -200,13 +219,122 @@
     {% endif %}
 
     <div class="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-xs">
-        <div class="overflow-x-auto">
+        <!-- Visão Mobile em Cards (< 640px) -->
+        <div class="sm:hidden divide-y divide-slate-100">
+            {% if tab != 'paid' %}
+            <div x-show="allIds.length > 0" x-cloak class="flex items-center justify-between gap-2 bg-slate-50/90 px-4 py-2.5">
+                <label class="inline-flex min-h-[36px] items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
+                    <input
+                        type="checkbox"
+                        :checked="isAllSelected"
+                        :indeterminate.prop="selectedCount > 0 && !isAllSelected"
+                        @change="toggleAll($event.target.checked)"
+                        class="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500/30"
+                    />
+                    <span>Selecionar todas desta página</span>
+                </label>
+                <span x-show="selectedCount > 0" x-cloak class="text-xs font-bold text-emerald-700" x-text="`${selectedCount} sel.`"></span>
+            </div>
+            {% endif %}
+
+            {% for payment in promissories %}
+            <article
+                class="p-4 space-y-3 transition-colors {% if payment.is_overdue %}bg-rose-50/30{% endif %}"
+                :class="selectedIds.includes('{{ payment.pk }}') ? 'bg-emerald-50/60' : ''"
+            >
+                <div class="flex items-start justify-between gap-2">
+                    <div class="flex items-start gap-2.5 min-w-0">
+                        {% if tab != 'paid' and payment.is_open %}
+                        <label class="-m-2 inline-flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center">
+                            <input
+                                type="checkbox"
+                                value="{{ payment.pk }}"
+                                :checked="selectedIds.includes('{{ payment.pk }}')"
+                                @change="toggleItem('{{ payment.pk }}', $event.target.checked)"
+                                aria-label="Selecionar {{ payment.display_code }}"
+                                class="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500/30"
+                            />
+                        </label>
+                        {% endif %}
+                        <div class="min-w-0">
+                            <p class="truncate text-sm font-bold text-slate-900">{{ payment.display_code }}</p>
+                            <a href="{% url 'customers:client_detail' payment.loan.debtor_id %}" class="block truncate text-xs font-semibold text-slate-700 hover:text-emerald-700">
+                                {{ payment.loan.debtor.name }}
+                            </a>
+                            <a href="{% url 'loan-detail' payment.loan_id %}" class="text-[11px] text-slate-500 hover:text-emerald-700">
+                                Borderô {{ payment.loan.display_code }}
+                            </a>
+                        </div>
+                    </div>
+                    <div class="shrink-0">
+                        {% if payment.status == 'paid' %}
+                            {% include 'components/badge.html' with text='Quitada' variant='emerald' %}
+                        {% elif payment.status == 'partially_paid' %}
+                            {% include 'components/badge.html' with text='Parcial' variant='sky' %}
+                        {% elif payment.is_overdue %}
+                            {% include 'components/badge.html' with text='Vencida' variant='rose' %}
+                        {% else %}
+                            {% include 'components/badge.html' with text='A Vencer' variant='amber' %}
+                        {% endif %}
+                    </div>
+                </div>
+
+                <div class="grid grid-cols-2 gap-2 rounded-xl bg-slate-50/90 px-3 py-2 text-xs">
+                    <div>
+                        <span class="block text-[10px] font-semibold uppercase tracking-wider text-slate-500">Vencimento</span>
+                        <p class="font-semibold text-slate-900">{{ payment.due_date|date:"d/m/Y" }}</p>
+                        {% if payment.days_overdue > 0 %}
+                            <p class="text-[11px] font-bold text-rose-600">{{ payment.days_overdue }}d em atraso</p>
+                        {% elif payment.due_date == today and payment.is_open %}
+                            <p class="text-[11px] font-bold text-amber-700">Vence hoje!</p>
+                        {% endif %}
+                    </div>
+                    <div class="text-right">
+                        <span class="block text-[10px] font-semibold uppercase tracking-wider text-slate-500">Valor</span>
+                        <p class="font-bold text-slate-900">{{ payment.amount|brl }}</p>
+                        {% if payment.status == 'partially_paid' %}
+                            <p class="text-[11px] font-medium text-sky-700">Rest.: {{ payment.remaining_amount|brl }}</p>
+                        {% elif payment.status == 'paid' and payment.paid_amount %}
+                            <p class="text-[11px] font-medium text-emerald-700">Pago: {{ payment.paid_amount|brl }}</p>
+                        {% endif %}
+                    </div>
+                </div>
+
+                <div class="flex flex-wrap items-center gap-2">
+                    {% if payment.is_open %}
+                    <a
+                        href="{% url 'promissory-settle' payment.pk %}"
+                        hx-get="{% url 'promissory-settle' payment.pk %}?modal=1&next={{ request.get_full_path|urlencode }}"
+                        hx-target="#quick-settle-modal-host"
+                        hx-swap="innerHTML"
+                        class="flex-1 inline-flex min-h-[40px] items-center justify-center rounded-xl bg-emerald-600 px-3 py-2 text-xs font-semibold text-white transition hover:bg-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+                    >
+                        Baixar
+                    </a>
+                    {% if payment.loan.debtor.whatsapp %}
+                    <a href="{% url 'promissory-whatsapp' payment.pk %}" target="_blank" rel="noopener noreferrer" class="inline-flex min-h-[40px] items-center justify-center rounded-xl border border-emerald-200 px-3 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-50">
+                        Cobrar
+                    </a>
+                    {% endif %}
+                    {% endif %}
+                    <a href="{% url 'public-promissory-view' payment.public_token %}" target="_blank" rel="noopener noreferrer" class="inline-flex min-h-[40px] items-center justify-center rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100">
+                        Link
+                    </a>
+                </div>
+            </article>
+            {% endfor %}
+        </div>
+
+        <!-- Visão Desktop em Tabela (>= 640px) -->
+        <div class="hidden sm:block overflow-x-auto">
             <table class="min-w-full divide-y divide-slate-200/80 text-sm">
                 <thead class="bg-slate-50/80 text-left text-xs font-semibold uppercase tracking-wider text-slate-500">
                     <tr>
                         {% if tab != 'paid' %}
                         <th class="w-10 pl-5 pr-2 py-3.5">
                             <input
+                                x-show="allIds.length > 0"
+                                x-cloak
                                 type="checkbox"
                                 :checked="isAllSelected"
                                 :indeterminate.prop="selectedCount > 0 && !isAllSelected"
@@ -245,7 +373,8 @@
                                 data-due-date="{{ payment.due_date|date:'Y-m-d' }}"
                                 data-late-fee-percent="{{ payment.loan.late_fee_percent|unlocalize }}"
                                 data-daily-interest-percent="{{ payment.loan.daily_interest_percent|unlocalize }}"
-                                x-model="selectedIds"
+                                :checked="selectedIds.includes('{{ payment.pk }}')"
+                                @change="toggleItem('{{ payment.pk }}', $event.target.checked)"
                                 aria-label="Selecionar {{ payment.display_code }}"
                                 class="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500/30"
                             />
@@ -272,11 +401,11 @@
                             {% endif %}
                         </td>
                         <td class="px-5 py-3.5">
-                            <p class="font-bold text-slate-900">R$ {{ payment.amount|floatformat:2 }}</p>
+                            <p class="font-bold text-slate-900">{{ payment.amount|brl }}</p>
                             {% if payment.status == 'partially_paid' %}
-                                <p class="text-xs text-sky-700">Restante: R$ {{ payment.remaining_amount|floatformat:2 }}</p>
+                                <p class="text-xs text-sky-700">Restante: {{ payment.remaining_amount|brl }}</p>
                             {% elif payment.status == 'paid' and payment.paid_amount %}
-                                <p class="text-xs text-emerald-700">Pago: R$ {{ payment.paid_amount|floatformat:2 }}</p>
+                                <p class="text-xs text-emerald-700">Pago: {{ payment.paid_amount|brl }}</p>
                             {% endif %}
                         </td>
                         <td class="px-5 py-3.5">
@@ -308,7 +437,7 @@
                                 </a>
                                 {% endif %}
                                 {% endif %}
-                                <a href="{% url 'public-promissory-view' payment.public_token %}" target="_blank" class="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100" title="Abrir via segura do cliente">
+                                <a href="{% url 'public-promissory-view' payment.public_token %}" target="_blank" rel="noopener noreferrer" class="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100" title="Abrir via segura do cliente">
                                     Link
                                 </a>
                             </div>

@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% load currency_tags %}
 
 {% block title %}Pedidos Pendentes — Djangiota{% endblock %}
 {% block page_title %}Pedidos de Empréstimo{% endblock %}
@@ -18,7 +19,7 @@
     </div>
     <div class="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs">
         <span class="text-xs font-semibold uppercase tracking-wider text-slate-500">Volume em análise</span>
-        <p class="mt-2 text-2xl font-extrabold text-slate-900">R$ {{ pending_volume|floatformat:2 }}</p>
+        <p class="mt-2 text-2xl font-extrabold text-slate-900">{{ pending_volume|brl }}</p>
     </div>
     <div class="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs">
         <span class="text-xs font-semibold uppercase tracking-wider text-slate-500">Pedidos recusados</span>
@@ -64,10 +65,10 @@
                 </div>
 
                 <p class="text-sm text-slate-700">
-                    Solicitado: <strong>R$ {{ proposal.amount_borrowed|floatformat:2 }}</strong>
+                    Solicitado: <strong>{{ proposal.amount_borrowed|brl }}</strong>
                     • {{ proposal.num_installments }}x ({{ proposal.get_installment_frequency_display }})
                     • Taxa {{ proposal.effective_interest_rate }}%
-                    • Total estimado: <strong>R$ {{ proposal.final_amount|floatformat:2 }}</strong>
+                    • Total estimado: <strong>{{ proposal.final_amount|brl }}</strong>
                 </p>
 
                 {% if proposal.purpose %}

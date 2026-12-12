@@ -5,6 +5,8 @@ from . import views
 urlpatterns = [
     # Dashboard
     path('', views.loan_dashboard, name='loan-dashboard'),
+    # Busca Global (Command Palette Ctrl+K)
+    path('busca-global/', views.global_search, name='global-search'),
     # Simulador ao vivo (HTMX)
     path('simular/', views.loan_simulate, name='loan-simulate'),
     # Pedidos de Empréstimo (Propostas Pendentes)

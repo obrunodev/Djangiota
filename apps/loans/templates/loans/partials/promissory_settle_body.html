@@ -1,3 +1,4 @@
+{% load currency_tags %}
 {{ settle_config|json_script:"settle-config-data" }}
 <div
     x-data="djangiotaSettleForm('settle-config-data')"
@@ -28,19 +29,19 @@
         </div>
 
         <div class="mt-3 grid gap-2 sm:grid-cols-3 text-slate-700 text-xs sm:text-sm">
-            <p><span class="text-slate-500">Nominal:</span> <strong>R$ {{ payment.amount|floatformat:2 }}</strong></p>
+            <p><span class="text-slate-500">Nominal:</span> <strong>{{ payment.amount|brl }}</strong></p>
             <p><span class="text-slate-500">Vencimento:</span> <strong>{{ payment.due_date|date:"d/m/Y" }}</strong></p>
-            <p><span class="text-slate-500">Já pago:</span> <strong>R$ {{ payment.paid_amount|default:"0.00"|floatformat:2 }}</strong></p>
+            <p><span class="text-slate-500">Já pago:</span> <strong>{{ payment.paid_amount|default:"0.00"|brl }}</strong></p>
         </div>
 
         {% if payment.late_fee_amount > 0 %}
         <p class="mt-2 text-xs text-rose-800">
-            Encargos já registrados e inclusos no saldo restante: <strong>R$ {{ payment.late_fee_amount|floatformat:2 }}</strong>. Você pode ajustar ou zerar abaixo.
+            Encargos já registrados e inclusos no saldo restante: <strong>{{ payment.late_fee_amount|brl }}</strong>. Você pode ajustar ou zerar abaixo.
         </p>
         {% else %}
         <p x-show="suggestedFee > 0" {% if not suggested_fee %}x-cloak{% endif %} class="mt-2 text-xs text-rose-800">
             Multa ({{ loan.late_fee_percent }}%) + mora diária ({{ loan.daily_interest_percent }}%/dia) sugeridas:
-            <strong x-text="fmt(suggestedFee)">R$ {{ suggested_fee|floatformat:2 }}</strong>. Você pode ajustar ou zerar abaixo.
+            <strong x-text="fmt(suggestedFee)">{{ suggested_fee|brl }}</strong>. Você pode ajustar ou zerar abaixo.
         </p>
         {% endif %}
 
@@ -48,7 +49,7 @@
         <div aria-live="polite" class="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/80 bg-white/85 px-3.5 py-2.5 text-xs">
             <div>
                 <span class="text-slate-600">Líquido para quitação:</span>
-                <strong class="ml-1 text-sm font-extrabold text-slate-900" x-text="fmt(netTotal)">R$ {{ form.received_amount.value|default:"0,00" }}</strong>
+                <strong class="ml-1 text-sm font-extrabold text-slate-900" x-text="fmt(netTotal)">{{ form.received_amount.value|brl }}</strong>
             </div>
             <div>
                 <template x-if="isPartialPreview">

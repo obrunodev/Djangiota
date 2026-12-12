@@ -406,6 +406,17 @@
                 this.selectedIds = checked ? [...this.allIds] : [];
             },
 
+            toggleItem(id, checked) {
+                const key = String(id);
+                if (checked) {
+                    if (!this.selectedIds.includes(key)) {
+                        this.selectedIds = [...this.selectedIds, key];
+                    }
+                } else {
+                    this.selectedIds = this.selectedIds.filter((item) => String(item) !== key);
+                }
+            },
+
             clearSelection() {
                 this.selectedIds = [];
                 this.confirmOpen = false;
@@ -716,6 +727,289 @@
                     return;
                 }
                 trapTabInModal(this.$refs.confirmDialog, event);
+            },
+        }));
+
+        window.Alpine.data('djangiotaAppShell', () => ({
+            mobileMenuOpen: false,
+            drawerOpenerEl: null,
+
+            openMobileMenu() {
+                if (this.mobileMenuOpen) return;
+                this.drawerOpenerEl = document.activeElement;
+                this.mobileMenuOpen = true;
+                this.$nextTick(() => {
+                    if (this.$refs.mobileDrawerClose) {
+                        this.$refs.mobileDrawerClose.focus();
+                    }
+                });
+            },
+
+            closeMobileMenu({ restoreFocus = true } = {}) {
+                if (!this.mobileMenuOpen) return;
+                this.mobileMenuOpen = false;
+                const target = restoreFocus ? this.drawerOpenerEl : null;
+                this.drawerOpenerEl = null;
+                if (target && target.isConnected && typeof target.focus === 'function') {
+                    this.$nextTick(() => target.focus());
+                }
+            },
+
+            onMobileDrawerKeydown(event) {
+                if (!this.mobileMenuOpen) return;
+                if (event.key === 'Escape') {
+                    event.preventDefault();
+                    this.closeMobileMenu();
+                    return;
+                }
+                trapTabInModal(this.$refs.mobileDrawerPanel, event);
+            },
+        }));
+
+        window.Alpine.data('djangiotaCashflowChart', (configId, defaultIndex) => ({
+            months: [],
+            activeIndex: Number.isInteger(defaultIndex) ? defaultIndex : 3,
+            touchPending: false,
+            touchStartActive: -1,
+
+            init() {
+                this.months = readJsonScript(configId, []);
+                if (this.activeIndex < 0 || this.activeIndex >= this.months.length) {
+                    this.activeIndex = Math.max(0, this.months.length - 1);
+                }
+            },
+
+            get active() {
+                return this.months[this.activeIndex] || null;
+            },
+
+            select(idx) {
+                if (idx >= 0 && idx < this.months.length) {
+                    this.activeIndex = idx;
+                }
+            },
+
+            onMonthPointerDown(idx, event) {
+                if (event && event.pointerType === 'touch') {
+                    this.touchPending = true;
+                    this.touchStartActive = this.activeIndex;
+                } else {
+                    this.touchPending = false;
+                }
+            },
+
+            onMonthPointerEnter(idx, event) {
+                if (event && event.pointerType === 'mouse') {
+                    this.touchPending = false;
+                    this.select(idx);
+                }
+            },
+
+            onMonthFocus(idx) {
+                if (!this.touchPending) {
+                    this.select(idx);
+                }
+            },
+
+            onMonthClick(idx, event) {
+                const isTouch = this.touchPending || (event && event.pointerType === 'touch');
+                const wasDifferent = this.touchStartActive !== idx;
+                this.touchPending = false;
+                this.touchStartActive = -1;
+                if (isTouch && wasDifferent) {
+                    event.preventDefault();
+                    this.select(idx);
+                }
+            },
+        }));
+
+        window.Alpine.data('djangiotaCommandPalette', () => ({
+            open: false,
+            query: '',
+            lastSwappedQuery: '',
+            activeIndex: 0,
+            activeDescendantId: null,
+            openerEl: null,
+            defaultHtml: '',
+
+            init() {
+                if (this.$refs.results) {
+                    this.defaultHtml = this.$refs.results.innerHTML;
+                }
+            },
+
+            openPalette() {
+                if (this.open) return;
+                this.openerEl = document.activeElement;
+                this.open = true;
+                this.query = '';
+                this.lastSwappedQuery = '';
+                this.activeIndex = 0;
+                if (this.$refs.results && this.defaultHtml) {
+                    this.$refs.results.innerHTML = this.defaultHtml;
+                }
+                this.$nextTick(() => {
+                    if (this.$refs.searchInput) {
+                        this.$refs.searchInput.value = '';
+                        this.$refs.searchInput.focus();
+                    }
+                    this.syncHighlight();
+                });
+            },
+
+            closePalette() {
+                if (!this.open) return;
+                this.open = false;
+                if (window.htmx && this.$refs.searchInput) {
+                    window.htmx.trigger(this.$refs.searchInput, 'htmx:abort');
+                }
+                const target = this.openerEl;
+                this.openerEl = null;
+                if (target && target.isConnected && typeof target.focus === 'function') {
+                    this.$nextTick(() => target.focus());
+                }
+            },
+
+            togglePalette() {
+                if (this.open) {
+                    this.closePalette();
+                } else {
+                    this.openPalette();
+                }
+            },
+
+            getItems() {
+                if (!this.$refs.results) return [];
+                return Array.from(this.$refs.results.querySelectorAll('[data-cmd-item]'));
+            },
+
+            syncHighlight() {
+                const items = this.getItems();
+                if (!items.length) {
+                    this.activeIndex = 0;
+                    this.activeDescendantId = null;
+                    return;
+                }
+                if (this.activeIndex < 0) this.activeIndex = items.length - 1;
+                if (this.activeIndex >= items.length) this.activeIndex = 0;
+
+                items.forEach((el, idx) => {
+                    const isActive = idx === this.activeIndex;
+                    el.setAttribute('aria-selected', isActive ? 'true' : 'false');
+                    el.classList.toggle('bg-emerald-50', isActive);
+                    el.classList.toggle('text-emerald-950', isActive);
+                    el.classList.toggle('ring-1', isActive);
+                    el.classList.toggle('ring-emerald-200', isActive);
+                    if (isActive) {
+                        this.activeDescendantId = el.id || null;
+                    }
+                });
+            },
+
+            onResultsMouseover(event) {
+                const item = event.target && event.target.closest
+                    ? event.target.closest('[data-cmd-item]')
+                    : null;
+                if (!item) return;
+                const items = this.getItems();
+                const idx = items.indexOf(item);
+                if (idx >= 0 && idx !== this.activeIndex) {
+                    this.activeIndex = idx;
+                    this.syncHighlight();
+                }
+            },
+
+            moveHighlight(step) {
+                const items = this.getItems();
+                if (!items.length) return;
+                this.activeIndex = (this.activeIndex + step + items.length) % items.length;
+                this.syncHighlight();
+                const current = items[this.activeIndex];
+                if (current && typeof current.scrollIntoView === 'function') {
+                    current.scrollIntoView({ block: 'nearest' });
+                }
+            },
+
+            activateSelected() {
+                const items = this.getItems();
+                const current = items[this.activeIndex];
+                if (!current || !current.href) return;
+                try {
+                    const targetUrl = new URL(current.href, window.location.origin);
+                    if (targetUrl.origin === window.location.origin) {
+                        window.location.assign(targetUrl.href);
+                    }
+                } catch {
+                    // Ignora URL malformada
+                }
+            },
+
+            onBeforeSwap(event) {
+                if (!event || !event.detail) return;
+                if (!this.open) {
+                    event.detail.shouldSwap = false;
+                    return;
+                }
+                const params = event.detail.requestConfig && event.detail.requestConfig.parameters;
+                if (params && Object.prototype.hasOwnProperty.call(params, 'q')) {
+                    const sentQ = String(params.q || '').trim();
+                    if (sentQ !== this.query.trim()) {
+                        event.detail.shouldSwap = false;
+                    }
+                }
+            },
+
+            onResultsSwap() {
+                if (!this.open) return;
+                this.lastSwappedQuery = this.query.trim();
+                this.activeIndex = 0;
+                this.$nextTick(() => this.syncHighlight());
+            },
+
+            onWindowKeydown(event) {
+                if (
+                    (event.ctrlKey || event.metaKey) &&
+                    !event.altKey &&
+                    String(event.key || '').toLowerCase() === 'k'
+                ) {
+                    event.preventDefault();
+                    this.togglePalette();
+                    return;
+                }
+                if (!this.open) return;
+                if (event.key === 'Escape') {
+                    event.preventDefault();
+                    this.closePalette();
+                    return;
+                }
+                if (event.key === 'ArrowDown') {
+                    event.preventDefault();
+                    this.moveHighlight(1);
+                    return;
+                }
+                if (event.key === 'ArrowUp') {
+                    event.preventDefault();
+                    this.moveHighlight(-1);
+                    return;
+                }
+                if (
+                    event.key === 'Enter' &&
+                    document.activeElement === this.$refs.searchInput
+                ) {
+                    event.preventDefault();
+                    if (this.query.trim() !== this.lastSwappedQuery) {
+                        if (window.htmx && this.$refs.searchInput) {
+                            window.htmx.trigger(this.$refs.searchInput, 'search');
+                        }
+                        return;
+                    }
+                    const items = this.getItems();
+                    if (items[this.activeIndex]) {
+                        this.activateSelected();
+                    }
+                    return;
+                }
+                trapTabInModal(this.$refs.dialog, event);
             },
         }));
     }

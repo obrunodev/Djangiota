@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% load currency_tags %}
 
 {% block title %}Excluir {{ loan.display_code }} — Djangiota{% endblock %}
 {% block page_title %}Confirmar exclusão{% endblock %}
@@ -26,7 +27,7 @@
         </div>
 
         <div class="mt-4 rounded-xl bg-slate-50 p-4 text-sm text-slate-700 space-y-1">
-            <p><span class="text-slate-500">Valor principal:</span> <strong>R$ {{ loan.amount_borrowed|floatformat:2 }}</strong></p>
+            <p><span class="text-slate-500">Valor principal:</span> <strong>{{ loan.amount_borrowed|brl }}</strong></p>
             <p><span class="text-slate-500">Promissórias vinculadas:</span> {{ promissories_count }}</p>
             <p><span class="text-slate-500">Status atual:</span> {{ loan.get_status_display }}</p>
         </div>

@@ -1,4 +1,5 @@
 {% extends "base_print.html" %}
+{% load currency_tags %}
 
 {% block title %}{{ document_title }} — {{ company.name }}{% endblock %}
 {% block toolbar_title %}{{ document_title }}{% endblock %}
@@ -25,7 +26,7 @@
                 </div>
                 <div class="rounded border-2 border-slate-900 bg-slate-50 px-3 py-1.5">
                     <span class="block text-[10px] uppercase text-slate-600 font-semibold">Valor</span>
-                    <strong class="text-base">R$ {{ payment.amount|floatformat:2 }}</strong>
+                    <strong class="text-base">{{ payment.amount|brl }}</strong>
                 </div>
             </div>
         </div>
@@ -36,7 +37,7 @@
                 Aos <strong>{{ entry.due_date_words }}</strong>, pagarei por esta única via de
                 <strong>NOTA PROMISSÓRIA</strong> a <strong>{{ company.name }}</strong>, ou à sua ordem,
                 a quantia de <strong class="uppercase">{{ entry.amount_words }}</strong>
-                (<strong>R$ {{ payment.amount|floatformat:2 }}</strong>), em moeda corrente deste país,
+                (<strong>{{ payment.amount|brl }}</strong>), em moeda corrente deste país,
                 referente à parcela <strong>{{ payment.installment_number }}/{{ loan.num_installments }}</strong>
                 do Borderô <strong>{{ loan.display_code }}</strong>.
             </p>

@@ -1,4 +1,5 @@
 {% extends "base_print.html" %}
+{% load currency_tags %}
 
 {% block title %}Borderô {{ loan.display_code }} — {{ company.name }}{% endblock %}
 {% block toolbar_title %}Borderô de Operação {{ loan.display_code }}{% endblock %}
@@ -42,7 +43,7 @@
         <div class="grid grid-cols-4 gap-3 text-center">
             <div class="rounded-lg border border-slate-200 p-3">
                 <p class="text-[11px] uppercase text-slate-500">Capital Principal</p>
-                <p class="mt-1 text-base font-extrabold text-slate-900">R$ {{ loan.amount_borrowed|floatformat:2 }}</p>
+                <p class="mt-1 text-base font-extrabold text-slate-900">{{ loan.amount_borrowed|brl }}</p>
             </div>
             <div class="rounded-lg border border-slate-200 p-3">
                 <p class="text-[11px] uppercase text-slate-500">Taxa Efetiva</p>
@@ -53,11 +54,11 @@
             </div>
             <div class="rounded-lg border border-slate-200 p-3">
                 <p class="text-[11px] uppercase text-slate-500">Encargos / Juros</p>
-                <p class="mt-1 text-base font-extrabold text-slate-900">R$ {{ loan.total_interest|floatformat:2 }}</p>
+                <p class="mt-1 text-base font-extrabold text-slate-900">{{ loan.total_interest|brl }}</p>
             </div>
             <div class="rounded-lg border-2 border-slate-900 p-3">
                 <p class="text-[11px] uppercase text-slate-600 font-semibold">Total do Borderô</p>
-                <p class="mt-1 text-base font-extrabold text-slate-900">R$ {{ loan.final_amount|floatformat:2 }}</p>
+                <p class="mt-1 text-base font-extrabold text-slate-900">{{ loan.final_amount|brl }}</p>
             </div>
         </div>
         <p class="mt-2.5 text-xs text-slate-600">
@@ -85,7 +86,7 @@
                     <td class="border border-slate-300 px-3 py-2 font-bold">{{ payment.display_code }}</td>
                     <td class="border border-slate-300 px-3 py-2">{{ payment.installment_number }}/{{ loan.num_installments }}</td>
                     <td class="border border-slate-300 px-3 py-2">{{ payment.due_date|date:"d/m/Y" }}</td>
-                    <td class="border border-slate-300 px-3 py-2 text-right font-semibold">R$ {{ payment.amount|floatformat:2 }}</td>
+                    <td class="border border-slate-300 px-3 py-2 text-right font-semibold">{{ payment.amount|brl }}</td>
                     <td class="border border-slate-300 px-3 py-2">{{ payment.get_status_display }}</td>
                 </tr>
                 {% endfor %}

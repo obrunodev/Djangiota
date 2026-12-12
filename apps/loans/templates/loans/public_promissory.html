@@ -1,4 +1,4 @@
-{% load static %}
+{% load static currency_tags %}
 <!DOCTYPE html>
 <html lang="pt-br" class="h-full antialiased">
 <head>
@@ -6,7 +6,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="robots" content="noindex, nofollow, noarchive" />
     <title>Nota Promissória — {{ company.name }}</title>
-    <link rel="stylesheet" href="{% static 'css/tailwind.min.css' %}?v=1" />
+    <link rel="stylesheet" href="{% static 'css/tailwind.min.css' %}?v=5" />
     <style>
         @page {
             size: A4 portrait;
@@ -78,7 +78,7 @@
                     <p class="text-xs font-semibold uppercase tracking-wider text-slate-400">Referente a</p>
                     <p class="mt-1 text-base font-bold text-slate-900">
                         Parcela {{ payment.installment_number }} de {{ loan.num_installments }}
-                        <span class="font-medium text-slate-600">do empréstimo de R$ {{ loan.amount_borrowed|floatformat:2 }}</span>
+                        <span class="font-medium text-slate-600">do empréstimo de {{ loan.amount_borrowed|brl }}</span>
                     </p>
                     <p class="text-xs text-slate-500 mt-0.5">
                         Operação realizada em {{ loan.loan_date|date:"d/m/Y" }} • Sacado: <strong>{{ debtor.name }}</strong>
@@ -89,7 +89,7 @@
                 <div class="rounded-xl border border-emerald-200 bg-emerald-50/70 p-4 flex flex-wrap items-center justify-between gap-3">
                     <div>
                         <p class="text-xs font-semibold uppercase tracking-wider text-emerald-700">Valor quitado</p>
-                        <p class="mt-0.5 text-2xl font-black text-emerald-900">R$ {{ payment.paid_amount|default:payment.amount|floatformat:2 }}</p>
+                        <p class="mt-0.5 text-2xl font-black text-emerald-900">{{ payment.paid_amount|default:payment.amount|brl }}</p>
                     </div>
                     <div class="text-right text-xs text-emerald-800">
                         {% if payment.paid_date %}<p>Data: <strong>{{ payment.paid_date|date:"d/m/Y" }}</strong></p>{% endif %}
@@ -102,9 +102,9 @@
                         <p class="text-xs font-semibold uppercase tracking-wider text-slate-500">
                             {% if payment.status == 'partially_paid' or payment.late_fee_amount > 0 or payment.discount_amount > 0 %}Saldo restante{% else %}Valor da parcela{% endif %}
                         </p>
-                        <p class="mt-1 text-2xl font-black text-slate-900">R$ {{ payment.remaining_amount|floatformat:2 }}</p>
+                        <p class="mt-1 text-2xl font-black text-slate-900">{{ payment.remaining_amount|brl }}</p>
                         {% if payment.paid_amount %}
-                            <p class="mt-1 text-xs text-emerald-700 font-medium">Já pago: R$ {{ payment.paid_amount|floatformat:2 }}</p>
+                            <p class="mt-1 text-xs text-emerald-700 font-medium">Já pago: {{ payment.paid_amount|brl }}</p>
                         {% endif %}
                     </div>
 
@@ -115,11 +115,11 @@
                         </p>
                         {% if suggested_fee > 0 %}
                             <p class="mt-1 text-xs text-rose-700 font-medium">
-                                Encargos estimados: + R$ {{ suggested_fee|floatformat:2 }} (Total est.: R$ {{ estimated_total|floatformat:2 }})
+                                Encargos estimados: + {{ suggested_fee|brl }} (Total est.: {{ estimated_total|brl }})
                             </p>
                         {% elif payment.late_fee_amount > 0 %}
                             <p class="mt-1 text-xs text-rose-700 font-medium">
-                                Encargos já inclusos no saldo: R$ {{ payment.late_fee_amount|floatformat:2 }}
+                                Encargos já inclusos no saldo: {{ payment.late_fee_amount|brl }}
                             </p>
                         {% endif %}
                     </div>
@@ -152,7 +152,7 @@
                     </div>
                     <div class="rounded-lg border-2 border-slate-900 bg-slate-50 px-3 py-1.5">
                         <span class="block text-[10px] font-semibold uppercase text-slate-600">Valor</span>
-                        <strong class="text-base">R$ {{ payment.amount|floatformat:2 }}</strong>
+                        <strong class="text-base">{{ payment.amount|brl }}</strong>
                     </div>
                 </div>
             </div>
@@ -162,7 +162,7 @@
                     Aos <strong>{{ due_date_words }}</strong>, pagarei por esta única via de
                     <strong>NOTA PROMISSÓRIA</strong> a <strong>{{ company.name }}</strong>, ou à sua ordem,
                     a quantia de <strong class="uppercase">{{ amount_words }}</strong>
-                    (<strong>R$ {{ payment.amount|floatformat:2 }}</strong>), em moeda corrente deste país,
+                    (<strong>{{ payment.amount|brl }}</strong>), em moeda corrente deste país,
                     referente à parcela <strong>{{ payment.installment_number }}/{{ loan.num_installments }}</strong>
                     do contrato <strong>{{ loan.display_code }}</strong>.
                 </p>

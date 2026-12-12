@@ -2,6 +2,7 @@ from django.contrib import admin
 from django.utils.html import format_html
 
 from .models import Loan, LoanPayment
+from .templatetags.currency_tags import format_brl
 
 
 class LoanPaymentInline(admin.TabularInline):
@@ -50,7 +51,7 @@ class LoanAdmin(admin.ModelAdmin):
     date_hierarchy = 'loan_date'
 
     def amount_display(self, obj):
-        return f'R$ {obj.amount_borrowed:,.2f}'
+        return format_brl(obj.amount_borrowed)
 
     amount_display.short_description = 'Principal'
 
@@ -60,7 +61,7 @@ class LoanAdmin(admin.ModelAdmin):
     interest_rate_display.short_description = 'Taxa Efetiva'
 
     def final_amount_display(self, obj):
-        return f'R$ {obj.final_amount:,.2f}'
+        return format_brl(obj.final_amount)
 
     final_amount_display.short_description = 'Total Borderô'
 
@@ -114,7 +115,7 @@ class LoanPaymentAdmin(admin.ModelAdmin):
     loan_display.short_description = 'Borderô'
 
     def amount_display(self, obj):
-        return f'R$ {obj.amount:,.2f}'
+        return format_brl(obj.amount)
 
     amount_display.short_description = 'Valor'
 
