@@ -54,6 +54,7 @@
                     Borderô {{ payment.loan.display_code }} • Vencimento {{ payment.due_date|date:"d/m/Y" }} • Saldo: <strong class="text-slate-900">{{ payment.remaining_amount|brl }}</strong>
                 </p>
             </div>
+            {% if rbac_can_write %}
             <div class="flex flex-wrap items-center gap-1.5 sm:shrink-0">
                 <a
                     href="{% url 'promissory-settle' payment.pk %}?next={{ next_url|default:request.get_full_path|urlencode }}"
@@ -77,6 +78,7 @@
                 </a>
                 {% endif %}
             </div>
+            {% endif %}
         </article>
         {% endfor %}
     </div>

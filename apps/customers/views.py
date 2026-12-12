@@ -30,7 +30,18 @@ from apps.loans.models import CollectionInteraction, Loan, LoanPayment, LoanPaym
 from apps.loans.services.reports import stream_csv_response
 from apps.loans.validators import ALLOWED_PROOF_CONTENT_TYPES
 from apps.users.cache import invalidate_company_caches
-from apps.users.mixins import PrecountedPaginator, company_required, resolve_current_company
+from apps.users.mixins import (
+    ROLES_MANAGE,
+    ROLES_OWNER_ONLY,
+    ROLES_WRITE,
+    PrecountedPaginator,
+    company_required,
+    company_role_required,
+    resolve_current_company,
+    user_has_company_role,
+)
+from apps.users.models import AuditLog
+from apps.users.services.audit import AuditLogService
 
 from .forms import (
     BonusTierRuleFormSet,
@@ -396,7 +407,7 @@ def debtor_detail(request, pk):
     )
 
 
-@company_required
+@company_role_required(*ROLES_MANAGE)
 @require_POST
 def debtor_adjust_score(request, pk):
     company = resolve_current_company(request)
@@ -405,12 +416,28 @@ def debtor_adjust_score(request, pk):
 
     if form.is_valid():
         try:
-            event = TrustScoreService.adjust_manually(
-                debtor,
-                delta=form.cleaned_data['delta'],
-                reason=form.cleaned_data['reason'],
-                user=request.user,
-            )
+            with transaction.atomic():
+                event = TrustScoreService.adjust_manually(
+                    debtor,
+                    delta=form.cleaned_data['delta'],
+                    reason=form.cleaned_data['reason'],
+                    user=request.user,
+                )
+                AuditLogService.log(
+                    company=company,
+                    actor=request.user,
+                    action=AuditLog.ACTION_DEBTOR_SCORE_ADJUSTED,
+                    target_type='debtor',
+                    target_id=debtor.pk,
+                    target_label=debtor.name,
+                    before={'trust_score': event.score_before},
+                    after={
+                        'trust_score': event.score_after,
+                        'delta': event.points_delta,
+                        'reason': event.reason,
+                    },
+                    request=request,
+                )
         except ValidationError as exc:
             messages.error(request, exc.message if hasattr(exc, 'message') else str(exc))
         else:
@@ -428,24 +455,40 @@ def debtor_adjust_score(request, pk):
     return redirect('customers:client_detail', pk=debtor.pk)
 
 
-@company_required
+@company_role_required(*ROLES_WRITE)
 def debtor_create(request):
     company = resolve_current_company(request)
-    form = DebtorForm(request.POST or None, company=company)
+    can_manage = user_has_company_role(request, ROLES_MANAGE)
+    form = DebtorForm(request.POST or None, company=company, can_manage=can_manage)
     if request.method == 'POST' and form.is_valid():
-        debtor = form.save(commit=False)
-        debtor.company = company
-        debtor.save()
-        TrustScoreEvent.objects.create(
-            debtor=debtor,
-            company=company,
-            event_type=TrustScoreEvent.EVENT_INITIAL,
-            points_delta=0,
-            score_before=debtor.trust_score,
-            score_after=debtor.trust_score,
-            reason=f'Cadastro inicial do cliente com {debtor.trust_score} pontos.',
-            created_by=request.user,
-        )
+        with transaction.atomic():
+            debtor = form.save(commit=False)
+            debtor.company = company
+            if not can_manage:
+                debtor.is_blocked = False
+            debtor.save()
+            TrustScoreEvent.objects.create(
+                debtor=debtor,
+                company=company,
+                event_type=TrustScoreEvent.EVENT_INITIAL,
+                points_delta=0,
+                score_before=debtor.trust_score,
+                score_after=debtor.trust_score,
+                reason=f'Cadastro inicial do cliente com {debtor.trust_score} pontos.',
+                created_by=request.user,
+            )
+            if can_manage and debtor.is_blocked:
+                AuditLogService.log(
+                    company=company,
+                    actor=request.user,
+                    action=AuditLog.ACTION_DEBTOR_BLOCK_TOGGLED,
+                    target_type='debtor',
+                    target_id=debtor.pk,
+                    target_label=debtor.name,
+                    before={'is_blocked': False},
+                    after={'is_blocked': True},
+                    request=request,
+                )
         messages.success(request, f'Cliente "{debtor.name}" cadastrado com sucesso!')
         return redirect('customers:client_detail', pk=debtor.pk)
 
@@ -456,7 +499,7 @@ def debtor_create(request):
     )
 
 
-@company_required
+@company_role_required(*ROLES_WRITE)
 @require_POST
 def debtor_quick_create(request):
     """Cria cliente rapidamente via JSON para seleção imediata no formulário de Borderô/Pedido."""
@@ -515,13 +558,36 @@ def debtor_quick_create(request):
     )
 
 
-@company_required
+@company_role_required(*ROLES_WRITE)
 def debtor_update(request, pk):
     company = resolve_current_company(request)
     debtor = get_object_or_404(company.debtors, pk=pk)
-    form = DebtorForm(request.POST or None, instance=debtor, company=company)
+    can_manage = user_has_company_role(request, ROLES_MANAGE)
+    was_blocked = debtor.is_blocked
+    form = DebtorForm(
+        request.POST or None,
+        instance=debtor,
+        company=company,
+        can_manage=can_manage,
+    )
     if request.method == 'POST' and form.is_valid():
-        form.save()
+        with transaction.atomic():
+            updated = form.save(commit=False)
+            if not can_manage:
+                updated.is_blocked = was_blocked
+            updated.save()
+            if can_manage and updated.is_blocked != was_blocked:
+                AuditLogService.log(
+                    company=company,
+                    actor=request.user,
+                    action=AuditLog.ACTION_DEBTOR_BLOCK_TOGGLED,
+                    target_type='debtor',
+                    target_id=updated.pk,
+                    target_label=updated.name,
+                    before={'is_blocked': was_blocked},
+                    after={'is_blocked': updated.is_blocked},
+                    request=request,
+                )
         invalidate_company_caches(company.id)
         messages.success(request, f'Dados de "{debtor.name}" atualizados com sucesso!')
         return redirect('customers:client_detail', pk=debtor.pk)
@@ -533,13 +599,26 @@ def debtor_update(request, pk):
     )
 
 
-@company_required
+@company_role_required(*ROLES_MANAGE)
 @require_POST
 def debtor_toggle_block(request, pk):
     company = resolve_current_company(request)
     debtor = get_object_or_404(company.debtors, pk=pk)
-    debtor.is_blocked = not debtor.is_blocked
-    debtor.save(update_fields=['is_blocked', 'updated_at'])
+    with transaction.atomic():
+        before_blocked = debtor.is_blocked
+        debtor.is_blocked = not debtor.is_blocked
+        debtor.save(update_fields=['is_blocked', 'updated_at'])
+        AuditLogService.log(
+            company=company,
+            actor=request.user,
+            action=AuditLog.ACTION_DEBTOR_BLOCK_TOGGLED,
+            target_type='debtor',
+            target_id=debtor.pk,
+            target_label=debtor.name,
+            before={'is_blocked': before_blocked},
+            after={'is_blocked': debtor.is_blocked},
+            request=request,
+        )
     if debtor.is_blocked:
         messages.warning(
             request,
@@ -550,7 +629,7 @@ def debtor_toggle_block(request, pk):
     return redirect('customers:client_detail', pk=debtor.pk)
 
 
-@company_required
+@company_role_required(*ROLES_MANAGE)
 def debtor_delete(request, pk):
     company = resolve_current_company(request)
     debtor = get_object_or_404(company.debtors, pk=pk)
@@ -585,18 +664,41 @@ def debtor_delete(request, pk):
     )
 
 
-@company_required
+@company_role_required(*ROLES_OWNER_ONLY)
 def bonus_policy_settings(request):
-    """Tela de configuração da Bonificação para Bons Pagantes por empresa."""
+    """Tela de configuração da Bonificação para Bons Pagantes por empresa (owner only)."""
     company = resolve_current_company(request)
     policy = CompanyBonusPolicy.get_or_create_for_company(company)
 
     if request.method == 'POST':
+        before_policy = {
+            'is_enabled': policy.is_enabled,
+            'discount_mode': policy.discount_mode,
+            'min_interest_rate_floor': policy.min_interest_rate_floor,
+            'require_zero_overdue': policy.require_zero_overdue,
+        }
         form = CompanyBonusPolicyForm(request.POST, instance=policy)
         formset = BonusTierRuleFormSet(request.POST, instance=policy, prefix='rules')
         if form.is_valid() and formset.is_valid():
-            form.save()
-            formset.save()
+            with transaction.atomic():
+                form.save()
+                formset.save()
+                AuditLogService.log(
+                    company=company,
+                    actor=request.user,
+                    action=AuditLog.ACTION_BONUS_POLICY_UPDATED,
+                    target_type='bonus_policy',
+                    target_id=policy.pk,
+                    target_label=f'Política de Bonificação — {company.name}',
+                    before=before_policy,
+                    after={
+                        'is_enabled': policy.is_enabled,
+                        'discount_mode': policy.discount_mode,
+                        'min_interest_rate_floor': policy.min_interest_rate_floor,
+                        'require_zero_overdue': policy.require_zero_overdue,
+                    },
+                    request=request,
+                )
             status_msg = 'ativada' if policy.is_enabled else 'desativada'
             messages.success(
                 request,
@@ -630,7 +732,7 @@ def bonus_policy_settings(request):
     )
 
 
-@company_required
+@company_role_required(*ROLES_WRITE)
 @require_POST
 def debtor_document_upload(request, pk):
     """Recebe upload privado de documento KYC vinculado ao cliente da carteira ativa."""
@@ -700,7 +802,7 @@ def debtor_document_download(request, pk, doc_pk):
     return response
 
 
-@company_required
+@company_role_required(*ROLES_WRITE)
 @require_POST
 def debtor_document_delete(request, pk, doc_pk):
     """Remove documento KYC do cliente da carteira ativa e limpa o arquivo físico pós-commit."""

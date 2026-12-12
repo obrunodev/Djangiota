@@ -19,6 +19,13 @@ class Settings(BaseSettings):
 
     REDIS_URL: Optional[str] = None
 
+    EMAIL_HOST: str = "localhost"
+    EMAIL_PORT: int = 587
+    EMAIL_HOST_USER: str = ""
+    EMAIL_HOST_PASSWORD: str = ""
+    EMAIL_USE_TLS: bool = True
+    DEFAULT_FROM_EMAIL: str = "Djangiota <nao-responder@djangiota.local>"
+
     @field_validator("ALLOWED_HOSTS", mode="before")
     @classmethod
     def parse_allowed_hosts(cls, value):
@@ -51,6 +58,13 @@ class Settings(BaseSettings):
     def default_db_conn_max_age(cls, value):
         if value is None or (isinstance(value, str) and not value.strip()):
             return 60
+        return value
+
+    @field_validator("EMAIL_PORT", mode="before")
+    @classmethod
+    def default_email_port(cls, value):
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return 587
         return value
 
     @property

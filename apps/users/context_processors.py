@@ -1,7 +1,7 @@
 from django.utils import timezone
 
 from .cache import get_cached_nav_counts, get_company_cache_version, set_cached_nav_counts
-from .mixins import resolve_current_company
+from .mixins import resolve_current_company, resolve_current_membership
 
 
 def _is_htmx_partial_request(request) -> bool:
@@ -11,9 +11,26 @@ def _is_htmx_partial_request(request) -> bool:
     )
 
 
+def _rbac_context(request, membership) -> dict:
+    user = getattr(request, 'user', None)
+    is_super = bool(user and user.is_authenticated and user.is_superuser)
+    role = membership.normalized_role if membership is not None else ''
+    role_label = membership.role_label if membership is not None else ''
+    return {
+        'current_membership': membership,
+        'current_membership_role': role,
+        'current_membership_role_label': role_label,
+        'rbac_can_write': is_super or bool(membership and membership.can_write),
+        'rbac_can_manage': is_super or bool(membership and membership.can_manage),
+        'rbac_is_owner': is_super or bool(membership and membership.is_owner),
+    }
+
+
 def active_company(request):
     user = getattr(request, 'user', None)
     company = resolve_current_company(request)
+    membership = resolve_current_membership(request)
+    rbac_ctx = _rbac_context(request, membership)
 
     if _is_htmx_partial_request(request):
         return {
@@ -21,6 +38,7 @@ def active_company(request):
             'user_companies': [],
             'nav_pending_proposals_count': 0,
             'nav_overdue_promissories_count': 0,
+            **rbac_ctx,
         }
 
     if user and user.is_authenticated:
@@ -98,4 +116,5 @@ def active_company(request):
         'user_companies': companies,
         'nav_pending_proposals_count': pending_proposals_count,
         'nav_overdue_promissories_count': overdue_promissories_count,
+        **rbac_ctx,
     }

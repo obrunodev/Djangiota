@@ -120,7 +120,10 @@ class DebtorForm(forms.ModelForm):
 
     def __init__(self, *args, **kwargs):
         self.company = kwargs.pop('company', None)
+        self.can_manage = kwargs.pop('can_manage', True)
         super().__init__(*args, **kwargs)
+        if not self.can_manage:
+            self.fields.pop('is_blocked', None)
         if self.instance and self.instance.pk:
             if self.instance.document:
                 self.initial['document'] = format_cpf_cnpj(self.instance.document)

@@ -10,7 +10,7 @@
     </div>
 
     {% if form.non_field_errors %}
-    <div class="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-medium text-rose-800">
+    <div role="alert" class="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-medium text-rose-800">
         {% for error in form.non_field_errors %}
             <p>{{ error }}</p>
         {% endfor %}
@@ -19,6 +19,9 @@
 
     <form method="post" class="space-y-4" novalidate>
         {% csrf_token %}
+        {% if next %}
+            <input type="hidden" name="next" value="{{ next }}" />
+        {% endif %}
 
         {% include 'components/form_field.html' with field=form.first_name %}
         {% include 'components/form_field.html' with field=form.username %}
@@ -28,15 +31,15 @@
 
         <button
             type="submit"
-            class="mt-2 flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-3 text-sm font-semibold text-white shadow-xs transition hover:bg-emerald-500"
+            class="mt-2 flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-700 px-4 py-3 text-sm font-semibold text-white shadow-xs transition hover:bg-emerald-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 focus-visible:ring-offset-2"
         >
             Criar conta e continuar
         </button>
     </form>
 
-    <div class="border-t border-slate-100 pt-5 text-center text-sm text-slate-500">
+    <div class="border-t border-slate-100 pt-5 text-center text-sm text-slate-600">
         Já possui conta?
-        <a href="{% url 'auth:login' %}" class="font-semibold text-abyss-900 hover:text-emerald-700">
+        <a href="{% url 'auth:login' %}{% if next %}?next={{ next|urlencode }}{% endif %}" class="rounded font-semibold text-abyss-900 hover:text-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500">
             Fazer login
         </a>
     </div>

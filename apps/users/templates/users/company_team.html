@@ -1,0 +1,442 @@
+{% extends 'base.html' %}
+
+{% block title %}Equipe — {{ company.name }} — Djangiota{% endblock %}
+{% block page_eyebrow %}Administração • Governança{% endblock %}
+{% block page_title %}Equipe &amp; Permissões — {{ company.name }}{% endblock %}
+
+{% block page_actions %}
+<div class="flex flex-wrap items-center gap-2">
+    {% if current_company and current_company.pk == company.pk %}
+    <a
+        href="{% url 'users:audit_log_list' %}"
+        class="inline-flex min-h-[40px] sm:min-h-[36px] items-center rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-xs transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+    >
+        Ver Auditoria
+    </a>
+    {% endif %}
+    <a
+        href="{% url 'users:company_list' %}"
+        class="inline-flex min-h-[40px] sm:min-h-[36px] items-center rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-xs transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400"
+    >
+        Minhas empresas
+    </a>
+</div>
+{% endblock %}
+
+{% block content %}
+{% if last_invite_url %}
+<section
+    aria-label="Link de convite recém-gerado"
+    class="rounded-2xl border border-emerald-300 bg-emerald-50/80 p-5 shadow-xs space-y-3"
+    x-data="{
+        status: 'idle',
+        timer: null,
+        async copyUrl() {
+            const text = $refs.inviteInput.value;
+            let ok = false;
+            if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                try {
+                    await navigator.clipboard.writeText(text);
+                    ok = true;
+                } catch {
+                    ok = false;
+                }
+            }
+            if (!ok) {
+                try {
+                    $refs.inviteInput.focus();
+                    $refs.inviteInput.select();
+                    ok = document.execCommand('copy');
+                } catch {
+                    ok = false;
+                }
+            }
+            if (this.timer) clearTimeout(this.timer);
+            this.status = ok ? 'copied' : 'error';
+            this.timer = setTimeout(() => { this.status = 'idle'; }, 3000);
+        }
+    }"
+>
+    <div class="flex flex-wrap items-start justify-between gap-2">
+        <div>
+            <p class="text-xs font-bold uppercase tracking-wider text-emerald-800">Convite pronto para compartilhar</p>
+            <p class="mt-0.5 text-sm font-bold text-emerald-950">Envie este link temporário (válido por 7 dias) ao convidado:</p>
+        </div>
+    </div>
+    <div class="flex flex-col sm:flex-row gap-2">
+        <label for="last-created-invite-url" class="sr-only">Link do convite gerado</label>
+        <input
+            id="last-created-invite-url"
+            x-ref="inviteInput"
+            type="text"
+            readonly
+            value="{{ last_invite_url }}"
+            @focus="$event.target.select()"
+            class="block w-full min-w-0 flex-1 rounded-xl border border-emerald-300 bg-white px-3.5 py-2.5 font-mono text-xs text-slate-800 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
+        />
+        <button
+            type="button"
+            @click="copyUrl()"
+            class="inline-flex min-h-[42px] shrink-0 items-center justify-center rounded-xl bg-emerald-700 px-4 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 focus-visible:ring-offset-2"
+            x-text="status === 'copied' ? '✓ Link copiado!' : (status === 'error' ? 'Selecione e copie' : 'Copiar link')"
+        >
+            Copiar link
+        </button>
+    </div>
+    <p class="sr-only" role="status" aria-live="polite" x-text="status === 'copied' ? 'Link de convite copiado para a área de transferência.' : (status === 'error' ? 'Não foi possível copiar automaticamente.' : '')"></p>
+</section>
+{% endif %}
+
+<div class="grid grid-cols-1 gap-6 xl:grid-cols-12 items-start">
+    <!-- Coluna Principal: Membros e Convites -->
+    <div class="min-w-0 xl:col-span-7 space-y-6">
+        <!-- Membros Ativos -->
+        <section class="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-xs">
+            <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-5 sm:px-6 py-4">
+                <div>
+                    <h2 class="text-sm font-bold text-slate-900">Membros da Carteira</h2>
+                    <p class="text-xs text-slate-500">Gerencie os papéis de acesso dos usuários vinculados a {{ company.name }}</p>
+                </div>
+                <span class="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-slate-700">
+                    {{ memberships|length }} membro{{ memberships|length|pluralize }}
+                </span>
+            </div>
+
+            <div class="divide-y divide-slate-100">
+                {% for m in memberships %}
+                <article class="px-5 sm:px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div class="min-w-0 space-y-1">
+                        <div class="flex flex-wrap items-center gap-2">
+                            <p class="text-sm font-bold text-slate-900 break-words">
+                                {{ m.user.get_full_name|default:m.user.username }}
+                            </p>
+                            {% if m.user_id == request.user.id %}
+                            <span class="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-800 ring-1 ring-emerald-500/20">
+                                Você
+                            </span>
+                            {% endif %}
+                            <span class="rounded-full px-2.5 py-0.5 text-[11px] font-bold {% if m.normalized_role == 'owner' %}bg-amber-100 text-amber-900{% elif m.normalized_role == 'manager' %}bg-indigo-100 text-indigo-800{% elif m.normalized_role == 'operator' %}bg-sky-100 text-sky-800{% else %}bg-slate-100 text-slate-700{% endif %}">
+                                {{ m.role_label }}
+                            </span>
+                        </div>
+                        <p class="text-xs text-slate-600 truncate">
+                            @{{ m.user.username }}{% if m.user.email %} • {{ m.user.email }}{% endif %} • Desde {{ m.joined_at|date:"d/m/Y" }}
+                        </p>
+                    </div>
+
+                    <div class="flex flex-wrap items-center gap-2 sm:shrink-0">
+                        {% if m.normalized_role == 'owner' and owners_count <= 1 %}
+                        <span class="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] font-semibold text-amber-900">
+                            Proprietário único
+                        </span>
+                        {% else %}
+                        <form
+                            method="post"
+                            action="{% url 'users:company_member_role_update' company.pk m.pk %}"
+                            class="flex flex-wrap items-center gap-1.5"
+                        >
+                            {% csrf_token %}
+                            <label for="role-member-{{ m.pk }}" class="sr-only">Alterar papel de {{ m.user.username }}</label>
+                            <select
+                                id="role-member-{{ m.pk }}"
+                                name="role"
+                                class="min-h-[40px] sm:min-h-[36px] rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
+                            >
+                                {% for code, label in role_choices %}
+                                <option value="{{ code }}" {% if m.normalized_role == code %}selected{% endif %}>{{ label }}</option>
+                                {% endfor %}
+                            </select>
+                            <button
+                                type="submit"
+                                class="inline-flex min-h-[40px] sm:min-h-[36px] items-center rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+                            >
+                                Salvar
+                            </button>
+                        </form>
+                        <button
+                            type="button"
+                            x-data
+                            @click="$dispatch('open-confirm-action', {
+                                title: 'Remover {{ m.user.username|escapejs }} da carteira?',
+                                description: 'O usuário perderá imediatamente o acesso a {{ company.name|escapejs }}. O histórico de auditoria será mantido.',
+                                confirmLabel: 'Remover membro',
+                                variant: 'rose',
+                                actionUrl: '{% url 'users:company_member_remove' company.pk m.pk %}'
+                            })"
+                            class="inline-flex min-h-[40px] sm:min-h-[36px] items-center rounded-xl border border-rose-200 bg-white px-3 py-1.5 text-xs font-semibold text-rose-700 transition hover:bg-rose-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
+                        >
+                            Remover
+                        </button>
+                        {% endif %}
+                    </div>
+                </article>
+                {% endfor %}
+            </div>
+        </section>
+
+        <!-- Convites Pendentes -->
+        <section class="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-xs">
+            <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-5 sm:px-6 py-4">
+                <div>
+                    <h2 class="text-sm font-bold text-slate-900">Convites Pendentes</h2>
+                    <p class="text-xs text-slate-500">Links temporários aguardando aceite (validade de 7 dias)</p>
+                </div>
+                <span class="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-slate-700">
+                    {{ pending_invitations|length }} ativo{{ pending_invitations|length|pluralize }}
+                </span>
+            </div>
+
+            {% if pending_invitations %}
+            <div class="divide-y divide-slate-100">
+                {% for inv in pending_invitations %}
+                <article
+                    class="px-5 sm:px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    x-data="{
+                        copyStatus: 'idle',
+                        copyTimer: null,
+                        fallbackCopy(url) {
+                            const prevActive = document.activeElement;
+                            const area = document.createElement('textarea');
+                            area.value = url;
+                            area.setAttribute('readonly', '');
+                            area.setAttribute('aria-hidden', 'true');
+                            area.style.position = 'fixed';
+                            area.style.left = '-9999px';
+                            area.style.top = '0';
+                            document.body.appendChild(area);
+                            area.focus({ preventScroll: true });
+                            area.select();
+                            area.setSelectionRange(0, area.value.length);
+                            let ok = false;
+                            try { ok = document.execCommand('copy'); } catch { ok = false; }
+                            document.body.removeChild(area);
+                            if (prevActive && prevActive.isConnected && typeof prevActive.focus === 'function') {
+                                prevActive.focus({ preventScroll: true });
+                            }
+                            return ok;
+                        },
+                        async copyInvite() {
+                            const url = '{{ inv.accept_url|escapejs }}';
+                            let ok = false;
+                            if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                                try {
+                                    await navigator.clipboard.writeText(url);
+                                    ok = true;
+                                } catch {
+                                    ok = this.fallbackCopy(url);
+                                }
+                            } else {
+                                ok = this.fallbackCopy(url);
+                            }
+                            if (this.copyTimer) clearTimeout(this.copyTimer);
+                            this.copyStatus = ok ? 'copied' : 'error';
+                            this.copyTimer = setTimeout(() => { this.copyStatus = 'idle'; }, 2600);
+                        }
+                    }"
+                >
+                    <div class="min-w-0 space-y-1">
+                        <div class="flex flex-wrap items-center gap-2">
+                            <span class="text-sm font-bold text-slate-900 break-all">
+                                {{ inv.email|default:"Link aberto de convite" }}
+                            </span>
+                            <span class="rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-bold text-emerald-800">
+                                {{ inv.role_short_label }}
+                            </span>
+                        </div>
+                        <p class="text-xs text-slate-600">
+                            Expira em {{ inv.expires_at|date:"d/m/Y H:i" }}{% if inv.invited_by %} • Criado por {{ inv.invited_by.username }}{% endif %}
+                        </p>
+                    </div>
+                    <div class="flex flex-wrap items-center gap-2 sm:shrink-0">
+                        <button
+                            type="button"
+                            @click="copyInvite()"
+                            aria-label="Copiar link do convite para {{ inv.email|default:'Link aberto' }} ({{ inv.role_short_label }})"
+                            class="inline-flex min-h-[40px] sm:min-h-[36px] items-center rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+                            x-text="copyStatus === 'copied' ? '✓ Copiado!' : (copyStatus === 'error' ? 'Erro ao copiar' : 'Copiar link')"
+                        >
+                            Copiar link
+                        </button>
+                        <button
+                            type="button"
+                            @click="$dispatch('open-confirm-action', {
+                                title: 'Revogar este convite?',
+                                description: 'O link temporário deixará de funcionar imediatamente.',
+                                confirmLabel: 'Revogar convite',
+                                variant: 'amber',
+                                actionUrl: '{% url 'users:company_invite_revoke' company.pk inv.pk %}'
+                            })"
+                            aria-label="Revogar convite para {{ inv.email|default:'Link aberto' }} ({{ inv.role_short_label }})"
+                            class="inline-flex min-h-[40px] sm:min-h-[36px] items-center rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-1.5 text-xs font-semibold text-amber-900 transition hover:bg-amber-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600"
+                        >
+                            Revogar
+                        </button>
+                    </div>
+                    <p class="sr-only" role="status" aria-live="polite" x-text="copyStatus === 'copied' ? 'Link de convite copiado para a área de transferência.' : (copyStatus === 'error' ? 'Não foi possível copiar o link automaticamente.' : '')"></p>
+                </article>
+                {% endfor %}
+            </div>
+            {% else %}
+            <p class="px-6 py-7 text-center text-sm text-slate-500">
+                Nenhum convite pendente no momento. Use o formulário ao lado para gerar um link seguro.
+            </p>
+            {% endif %}
+        </section>
+
+        {% if past_invitations %}
+        <section class="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-xs">
+            <div class="border-b border-slate-100 px-5 sm:px-6 py-3.5">
+                <h2 class="text-sm font-bold text-slate-900">Histórico Recente de Convites</h2>
+            </div>
+            <div class="divide-y divide-slate-100 text-xs">
+                {% for inv in past_invitations %}
+                <div class="flex flex-wrap items-center justify-between gap-2 px-5 sm:px-6 py-3">
+                    <div class="min-w-0">
+                        <span class="font-semibold text-slate-800 break-all">{{ inv.email|default:"Link aberto" }}</span>
+                        <span class="text-slate-500"> • {{ inv.role_short_label }}</span>
+                        {% if inv.accepted_by %}
+                        <span class="text-slate-600"> • Aceito por <strong>{{ inv.accepted_by.username }}</strong></span>
+                        {% endif %}
+                    </div>
+                    <span class="rounded-full px-2.5 py-0.5 text-[11px] font-semibold {% if inv.is_accepted %}bg-emerald-50 text-emerald-800{% elif inv.is_revoked %}bg-rose-50 text-rose-700{% else %}bg-slate-100 text-slate-600{% endif %}">
+                        {{ inv.status_label }}
+                    </span>
+                </div>
+                {% endfor %}
+            </div>
+        </section>
+        {% endif %}
+    </div>
+
+    <!-- Coluna Lateral: Novo Convite + Guia RBAC -->
+    <div class="min-w-0 xl:col-span-5 space-y-6">
+        <section class="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-xs space-y-4">
+            <div>
+                <h2 class="text-base font-bold text-slate-900">Convidar novo membro</h2>
+                <p class="mt-1 text-xs leading-relaxed text-slate-600">
+                    Gere um link criptográfico de uso único (válido por 7 dias). Se informar e-mail, apenas a conta com aquele e-mail poderá aceitar.
+                </p>
+            </div>
+
+            <form
+                method="post"
+                action="{% url 'users:company_invite_create' company.pk %}"
+                x-data="{ submitting: false }"
+                @submit="if (submitting) { $event.preventDefault(); return; } submitting = true"
+                @pageshow.window="submitting = false"
+                class="space-y-4"
+                novalidate
+            >
+                {% csrf_token %}
+                {% include 'components/form_field.html' with field=invite_form.email %}
+                {% include 'components/form_field.html' with field=invite_form.role %}
+                <label class="flex min-h-[44px] items-start gap-2.5 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-xs text-slate-700 cursor-pointer">
+                    <span class="mt-0.5 shrink-0">{{ invite_form.send_email }}</span>
+                    <span class="font-medium leading-relaxed">{{ invite_form.send_email.label }}</span>
+                </label>
+                <button
+                    type="submit"
+                    :disabled="submitting"
+                    :aria-busy="submitting.toString()"
+                    class="w-full min-h-[44px] rounded-xl bg-abyss-900 px-4 py-2.5 text-sm font-semibold text-white shadow-xs transition hover:bg-abyss-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-700 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-75"
+                >
+                    <span x-show="!submitting">Gerar link de convite</span>
+                    <span x-show="submitting" x-cloak>Gerando convite...</span>
+                </button>
+            </form>
+        </section>
+
+        <!-- Guia de Papéis RBAC -->
+        <section aria-label="Matriz de permissões" class="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-xs space-y-3">
+            <h2 class="text-sm font-bold text-slate-900">Matriz de Permissões (RBAC)</h2>
+            <dl class="space-y-2.5 text-xs">
+                <div class="rounded-xl border border-amber-200/70 bg-amber-50/50 p-3">
+                    <dt class="font-bold text-amber-950">Proprietário</dt>
+                    <dd class="mt-0.5 text-amber-900">Acesso total: gestão de equipe, convites, política de bonificação, configuração PIX e todas as operações.</dd>
+                </div>
+                <div class="rounded-xl border border-indigo-200/70 bg-indigo-50/50 p-3">
+                    <dt class="font-bold text-indigo-950">Gerente</dt>
+                    <dd class="mt-0.5 text-indigo-900">Aprova/recusa pedidos, emite/edita/renegocia/cancela borderôs, estorna baixas, ajusta score e consulta o Audit Log.</dd>
+                </div>
+                <div class="rounded-xl border border-sky-200/70 bg-sky-50/50 p-3">
+                    <dt class="font-bold text-sky-950">Operador</dt>
+                    <dd class="mt-0.5 text-sky-900">Cadastra clientes e KYC, registra pedidos pendentes, dá baixa em promissórias, cobra no WhatsApp e registra promessas.</dd>
+                </div>
+                <div class="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                    <dt class="font-bold text-slate-900">Visualizador</dt>
+                    <dd class="mt-0.5 text-slate-700">Somente leitura (ideal para sócios e investidores): acompanha dashboard, relatórios, calendário e fichas sem alterar dados.</dd>
+                </div>
+            </dl>
+        </section>
+    </div>
+</div>
+
+<!-- Modal Acessível de Confirmação -->
+<div
+    x-data="djangiotaConfirmModal()"
+    @open-confirm-action.window="openModal($event.detail)"
+    @keydown.window="onKeydown($event)"
+    @pageshow.window="submitting = false"
+    x-show="open"
+    x-cloak
+    class="fixed inset-0 z-50 flex items-center justify-center p-4"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="confirm-action-title"
+    aria-describedby="confirm-action-desc"
+>
+    <div x-show="open" x-transition.opacity @click="closeModal()" class="fixed inset-0 bg-slate-950/60 backdrop-blur-xs"></div>
+    <div
+        x-ref="confirmDialog"
+        x-show="open"
+        x-transition
+        class="relative z-10 w-full max-w-md max-h-[90vh] overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl space-y-4"
+    >
+        <div class="flex items-start justify-between gap-3">
+            <div>
+                <h3 id="confirm-action-title" class="text-base font-bold text-slate-900" x-text="title"></h3>
+                <p id="confirm-action-desc" class="mt-1.5 text-xs leading-relaxed text-slate-600" x-text="description"></p>
+            </div>
+            <button
+                type="button"
+                @click="closeModal()"
+                :disabled="submitting"
+                class="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-slate-500 transition hover:bg-slate-100 hover:text-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 disabled:opacity-50"
+                aria-label="Fechar confirmação"
+            >
+                <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
+            </button>
+        </div>
+
+        <form
+            method="post"
+            :action="actionUrl"
+            @submit="if (submitting) { $event.preventDefault(); return; } submitting = true"
+            class="flex flex-wrap items-center justify-end gap-2 border-t border-slate-100 pt-3"
+        >
+            {% csrf_token %}
+            <button
+                type="button"
+                x-ref="cancelBtn"
+                @click="closeModal()"
+                :disabled="submitting"
+                class="min-h-[40px] rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400"
+            >
+                Voltar
+            </button>
+            <button
+                type="submit"
+                :disabled="submitting"
+                :aria-busy="submitting.toString()"
+                :class="variant === 'amber'
+                    ? 'bg-amber-700 hover:bg-amber-600 focus-visible:ring-amber-600'
+                    : 'bg-rose-600 hover:bg-rose-500 focus-visible:ring-rose-500'"
+                class="min-h-[40px] rounded-xl px-4 py-2 text-xs font-semibold text-white shadow-xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-75"
+            >
+                <span x-show="!submitting" x-text="confirmLabel"></span>
+                <span x-show="submitting" x-cloak>Processando...</span>
+            </button>
+        </form>
+    </div>
+</div>
+{% endblock %}

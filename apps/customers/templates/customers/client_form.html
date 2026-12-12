@@ -36,10 +36,12 @@
                 <div class="min-w-0">{% include 'components/form_field.html' with field=form.credit_limit %}</div>
             </div>
 
+            {% if form.is_blocked %}
             <label class="flex items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-sm text-slate-700 cursor-pointer w-full">
                 {{ form.is_blocked }}
                 <span class="font-medium">{{ form.is_blocked.label }}</span>
             </label>
+            {% endif %}
 
             {% include 'components/form_field.html' with field=form.notes %}
 

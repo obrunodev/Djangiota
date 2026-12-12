@@ -23,12 +23,17 @@ from apps.customers.services.bonus_policy import BonusPolicyService
 from apps.customers.services.credit_limit import CreditLimitService
 from apps.users.cache import invalidate_company_caches
 from apps.users.mixins import (
+    ROLES_MANAGE,
+    ROLES_WRITE,
+    CompanyRoleRequiredMixin,
     CompanyScopedQuerysetMixin,
     PrecountedPaginator,
     company_required,
+    company_role_required,
     resolve_current_company,
 )
-from apps.users.models import Company
+from apps.users.models import AuditLog, Company
+from apps.users.services.audit import AuditLogService
 
 from .forms import (
     BorderoCancelForm,
@@ -309,7 +314,7 @@ def proposal_list(request):
     )
 
 
-@company_required
+@company_role_required(*ROLES_WRITE)
 def proposal_create(request):
     """Registra um novo Pedido de Empréstimo na fila pendente."""
     company = resolve_current_company(request)
@@ -333,25 +338,40 @@ def proposal_create(request):
                 skip_bonus=cd.get('skip_bonus', False),
             )
             try:
-                proposal = create_proposal(
-                    company=company,
-                    debtor=cd['debtor'],
-                    amount_borrowed=cd['amount_borrowed'],
-                    interest_rate=cd['interest_rate'],
-                    bonus_discount_rate=bonus_eval.discount_rate,
-                    bonus_rule_label=bonus_eval.rule_label if bonus_eval.eligible else '',
-                    num_installments=cd['num_installments'],
-                    loan_date=cd['loan_date'],
-                    first_payment_date=cd['first_payment_date'],
-                    interest_type=cd['interest_type'],
-                    installment_frequency=cd['installment_frequency'],
-                    late_fee_percent=cd['late_fee_percent'],
-                    daily_interest_percent=cd['daily_interest_percent'],
-                    purpose=cd['purpose'],
-                    notes=cd['notes'],
-                    allow_credit_limit_override=cd.get('override_credit_limit', False),
-                    guarantor_data=guarantor_form.to_guarantor_data(),
-                )
+                with transaction.atomic():
+                    proposal = create_proposal(
+                        company=company,
+                        debtor=cd['debtor'],
+                        amount_borrowed=cd['amount_borrowed'],
+                        interest_rate=cd['interest_rate'],
+                        bonus_discount_rate=bonus_eval.discount_rate,
+                        bonus_rule_label=bonus_eval.rule_label if bonus_eval.eligible else '',
+                        num_installments=cd['num_installments'],
+                        loan_date=cd['loan_date'],
+                        first_payment_date=cd['first_payment_date'],
+                        interest_type=cd['interest_type'],
+                        installment_frequency=cd['installment_frequency'],
+                        late_fee_percent=cd['late_fee_percent'],
+                        daily_interest_percent=cd['daily_interest_percent'],
+                        purpose=cd['purpose'],
+                        notes=cd['notes'],
+                        allow_credit_limit_override=cd.get('override_credit_limit', False),
+                        guarantor_data=guarantor_form.to_guarantor_data(),
+                    )
+                    AuditLogService.log(
+                        company=company,
+                        actor=request.user,
+                        action=AuditLog.ACTION_PROPOSAL_CREATED,
+                        target_type='loan',
+                        target_id=proposal.pk,
+                        target_label=f'{proposal.display_code} — {proposal.debtor.name}',
+                        after={
+                            'amount_borrowed': proposal.amount_borrowed,
+                            'interest_rate': proposal.interest_rate,
+                            'num_installments': proposal.num_installments,
+                        },
+                        request=request,
+                    )
             except ValidationError as exc:
                 form.add_error(None, exc.message if hasattr(exc, 'message') else str(exc))
             else:
@@ -379,7 +399,7 @@ def proposal_create(request):
     )
 
 
-@company_required
+@company_role_required(*ROLES_MANAGE)
 def proposal_review(request, pk):
     """Analisa um Pedido Pendente: permite ajustar e aprovar (gerando Borderô) ou recusar."""
     company = resolve_current_company(request)
@@ -435,29 +455,48 @@ def proposal_review(request, pk):
                     has_overdue=debtor_overdue_count > 0,
                 )
                 try:
-                    approved = approve_proposal(
-                        proposal,
-                        user=request.user,
-                        overrides={
-                            'amount_borrowed': cd['amount_borrowed'],
-                            'interest_rate': cd['interest_rate'],
-                            'bonus_discount_rate': bonus_eval.discount_rate,
-                            'bonus_rule_label': (
-                                bonus_eval.rule_label if bonus_eval.eligible else ''
-                            ),
-                            'interest_type': cd['interest_type'],
-                            'installment_frequency': cd['installment_frequency'],
-                            'num_installments': cd['num_installments'],
-                            'loan_date': cd['loan_date'],
-                            'first_payment_date': cd['first_payment_date'],
-                            'late_fee_percent': cd['late_fee_percent'],
-                            'daily_interest_percent': cd['daily_interest_percent'],
-                            'purpose': cd['purpose'],
-                            'notes': cd['notes'],
-                        },
-                        allow_credit_limit_override=cd.get('override_credit_limit', False),
-                        guarantor_data=guarantor_form.to_guarantor_data(),
-                    )
+                    with transaction.atomic():
+                        approved = approve_proposal(
+                            proposal,
+                            user=request.user,
+                            overrides={
+                                'amount_borrowed': cd['amount_borrowed'],
+                                'interest_rate': cd['interest_rate'],
+                                'bonus_discount_rate': bonus_eval.discount_rate,
+                                'bonus_rule_label': (
+                                    bonus_eval.rule_label if bonus_eval.eligible else ''
+                                ),
+                                'interest_type': cd['interest_type'],
+                                'installment_frequency': cd['installment_frequency'],
+                                'num_installments': cd['num_installments'],
+                                'loan_date': cd['loan_date'],
+                                'first_payment_date': cd['first_payment_date'],
+                                'late_fee_percent': cd['late_fee_percent'],
+                                'daily_interest_percent': cd['daily_interest_percent'],
+                                'purpose': cd['purpose'],
+                                'notes': cd['notes'],
+                            },
+                            allow_credit_limit_override=cd.get('override_credit_limit', False),
+                            guarantor_data=guarantor_form.to_guarantor_data(),
+                        )
+                        AuditLogService.log(
+                            company=company,
+                            actor=request.user,
+                            action=AuditLog.ACTION_PROPOSAL_APPROVED,
+                            target_type='loan',
+                            target_id=approved.pk,
+                            target_label=f'{approved.display_code} — {approved.debtor.name}',
+                            before={'status': Loan.STATUS_PENDING_APPROVAL},
+                            after={
+                                'status': approved.status,
+                                'code': approved.code,
+                                'amount_borrowed': approved.amount_borrowed,
+                                'effective_interest_rate': approved.effective_interest_rate,
+                                'final_amount': approved.final_amount,
+                                'num_installments': approved.num_installments,
+                            },
+                            request=request,
+                        )
                 except ValidationError as exc:
                     review_form.add_error(
                         None, exc.message if hasattr(exc, 'message') else str(exc)
@@ -472,11 +511,26 @@ def proposal_review(request, pk):
 
         elif action == 'reject' and reject_form.is_valid():
             try:
-                reject_proposal(
-                    proposal,
-                    user=request.user,
-                    reason=reject_form.cleaned_data['rejection_reason'],
-                )
+                with transaction.atomic():
+                    reject_proposal(
+                        proposal,
+                        user=request.user,
+                        reason=reject_form.cleaned_data['rejection_reason'],
+                    )
+                    AuditLogService.log(
+                        company=company,
+                        actor=request.user,
+                        action=AuditLog.ACTION_PROPOSAL_REJECTED,
+                        target_type='loan',
+                        target_id=proposal.pk,
+                        target_label=f'{proposal.display_code} — {proposal.debtor.name}',
+                        before={'status': Loan.STATUS_PENDING_APPROVAL},
+                        after={
+                            'status': Loan.STATUS_REJECTED,
+                            'reason': reject_form.cleaned_data['rejection_reason'],
+                        },
+                        request=request,
+                    )
             except ValidationError as exc:
                 reject_form.add_error(
                     None, exc.message if hasattr(exc, 'message') else str(exc)
@@ -776,7 +830,7 @@ class LoanDetailView(CompanyScopedQuerysetMixin, DetailView):
         return context
 
 
-@company_required
+@company_role_required(*ROLES_MANAGE)
 def loan_create(request):
     """Emissão direta de Borderô formalizado com geração automática de Notas Promissórias."""
     company = resolve_current_company(request)
@@ -800,26 +854,43 @@ def loan_create(request):
                 skip_bonus=cd.get('skip_bonus', False),
             )
             try:
-                bordero = emit_bordero_directly(
-                    company=company,
-                    debtor=cd['debtor'],
-                    user=request.user,
-                    amount_borrowed=cd['amount_borrowed'],
-                    interest_rate=cd['interest_rate'],
-                    bonus_discount_rate=bonus_eval.discount_rate,
-                    bonus_rule_label=bonus_eval.rule_label if bonus_eval.eligible else '',
-                    num_installments=cd['num_installments'],
-                    loan_date=cd['loan_date'],
-                    first_payment_date=cd['first_payment_date'],
-                    interest_type=cd['interest_type'],
-                    installment_frequency=cd['installment_frequency'],
-                    late_fee_percent=cd['late_fee_percent'],
-                    daily_interest_percent=cd['daily_interest_percent'],
-                    purpose=cd['purpose'],
-                    notes=cd['notes'],
-                    allow_credit_limit_override=cd.get('override_credit_limit', False),
-                    guarantor_data=guarantor_form.to_guarantor_data(),
-                )
+                with transaction.atomic():
+                    bordero = emit_bordero_directly(
+                        company=company,
+                        debtor=cd['debtor'],
+                        user=request.user,
+                        amount_borrowed=cd['amount_borrowed'],
+                        interest_rate=cd['interest_rate'],
+                        bonus_discount_rate=bonus_eval.discount_rate,
+                        bonus_rule_label=bonus_eval.rule_label if bonus_eval.eligible else '',
+                        num_installments=cd['num_installments'],
+                        loan_date=cd['loan_date'],
+                        first_payment_date=cd['first_payment_date'],
+                        interest_type=cd['interest_type'],
+                        installment_frequency=cd['installment_frequency'],
+                        late_fee_percent=cd['late_fee_percent'],
+                        daily_interest_percent=cd['daily_interest_percent'],
+                        purpose=cd['purpose'],
+                        notes=cd['notes'],
+                        allow_credit_limit_override=cd.get('override_credit_limit', False),
+                        guarantor_data=guarantor_form.to_guarantor_data(),
+                    )
+                    AuditLogService.log(
+                        company=company,
+                        actor=request.user,
+                        action=AuditLog.ACTION_BORDERO_EMITTED,
+                        target_type='loan',
+                        target_id=bordero.pk,
+                        target_label=f'{bordero.display_code} — {bordero.debtor.name}',
+                        after={
+                            'code': bordero.code,
+                            'amount_borrowed': bordero.amount_borrowed,
+                            'effective_interest_rate': bordero.effective_interest_rate,
+                            'final_amount': bordero.final_amount,
+                            'num_installments': bordero.num_installments,
+                        },
+                        request=request,
+                    )
             except ValidationError as exc:
                 form.add_error(None, exc.message if hasattr(exc, 'message') else str(exc))
             else:
@@ -846,9 +917,10 @@ def loan_create(request):
     )
 
 
-class LoanUpdateView(CompanyScopedQuerysetMixin, UpdateView):
+class LoanUpdateView(CompanyRoleRequiredMixin, CompanyScopedQuerysetMixin, UpdateView):
     """Edita um Borderô (protege valores/parcelas caso já existam pagamentos)."""
 
+    allowed_roles = ROLES_MANAGE
     model = Loan
     form_class = BorderoForm
     template_name = 'loans/loan_form.html'
@@ -888,6 +960,15 @@ class LoanUpdateView(CompanyScopedQuerysetMixin, UpdateView):
         blocked = self._reject_inactive_bordero(self.object)
         if blocked is not None:
             return blocked
+        # Captura estado anterior ANTES de form.is_valid() mutar self.object in-place
+        self._before_snapshot = {
+            'amount_borrowed': self.object.amount_borrowed,
+            'interest_rate': self.object.interest_rate,
+            'num_installments': self.object.num_installments,
+            'late_fee_percent': self.object.late_fee_percent,
+            'daily_interest_percent': self.object.daily_interest_percent,
+            'purpose': self.object.purpose,
+        }
         form = self.get_form()
         guarantor_form = LoanGuarantorForm(
             request.POST,
@@ -905,7 +986,28 @@ class LoanUpdateView(CompanyScopedQuerysetMixin, UpdateView):
         kwargs['company'] = self.get_current_company()
         return kwargs
 
+    def _log_bordero_update(self, loan, before_snapshot):
+        AuditLogService.log(
+            company=self.get_current_company(),
+            actor=self.request.user,
+            action=AuditLog.ACTION_BORDERO_UPDATED,
+            target_type='loan',
+            target_id=loan.pk,
+            target_label=f'{loan.display_code} — {loan.debtor.name}',
+            before=before_snapshot,
+            after={
+                'amount_borrowed': loan.amount_borrowed,
+                'interest_rate': loan.interest_rate,
+                'num_installments': loan.num_installments,
+                'late_fee_percent': loan.late_fee_percent,
+                'daily_interest_percent': loan.daily_interest_percent,
+                'purpose': loan.purpose,
+            },
+            request=self.request,
+        )
+
     def form_valid(self, form):
+        before_snapshot = getattr(self, '_before_snapshot', {})
         loan = form.save(commit=False)
         guarantor_form = getattr(self, '_bound_guarantor_form', None)
         guarantor_data = (
@@ -925,6 +1027,7 @@ class LoanUpdateView(CompanyScopedQuerysetMixin, UpdateView):
                     ]
                 )
                 sync_loan_guarantor(loan, guarantor_data)
+                self._log_bordero_update(loan, before_snapshot)
             messages.success(
                 self.request,
                 f'Observações, encargos e garantias do borderô {loan.display_code} atualizados.',
@@ -947,6 +1050,7 @@ class LoanUpdateView(CompanyScopedQuerysetMixin, UpdateView):
                             allow_credit_limit_override=allow_override,
                         )
                         sync_loan_guarantor(loan, guarantor_data)
+                        self._log_bordero_update(loan, before_snapshot)
                 except ValidationError as exc:
                     form.add_error(None, exc.message if hasattr(exc, 'message') else str(exc))
                     return self.form_invalid(form)
@@ -964,6 +1068,7 @@ class LoanUpdateView(CompanyScopedQuerysetMixin, UpdateView):
                 with transaction.atomic():
                     loan.save()
                     sync_loan_guarantor(loan, guarantor_data)
+                    self._log_bordero_update(loan, before_snapshot)
                 invalidate_company_caches(loan.company_id)
             messages.success(
                 self.request,
@@ -1004,9 +1109,10 @@ class LoanUpdateView(CompanyScopedQuerysetMixin, UpdateView):
         return context
 
 
-class LoanDeleteView(CompanyScopedQuerysetMixin, DeleteView):
+class LoanDeleteView(CompanyRoleRequiredMixin, CompanyScopedQuerysetMixin, DeleteView):
     """Exclui Borderô ou Pedido da empresa ativa (bloqueado se houver recebimentos)."""
 
+    allowed_roles = ROLES_MANAGE
     model = Loan
     template_name = 'loans/loan_confirm_delete.html'
     success_url = reverse_lazy('loan-list')
@@ -1062,6 +1168,10 @@ class LoanDeleteView(CompanyScopedQuerysetMixin, DeleteView):
             )
             return redirect('loan-detail', pk=self.object.pk)
         code = self.object.display_code
+        loan_pk = self.object.pk
+        debtor_name = self.object.debtor.name
+        amount_borrowed = self.object.amount_borrowed
+        company = self.get_current_company()
         company_id = self.object.company_id
         with transaction.atomic():
             payment_ids = list(self.object.payments.values_list('pk', flat=True))
@@ -1071,17 +1181,27 @@ class LoanDeleteView(CompanyScopedQuerysetMixin, DeleteView):
                     resolution=CollectionInteraction.RESOLUTION_CANCELLED,
                 )
             response = super().form_valid(form)
+            AuditLogService.log(
+                company=company,
+                actor=self.request.user,
+                action=AuditLog.ACTION_BORDERO_DELETED,
+                target_type='loan',
+                target_id=loan_pk,
+                target_label=f'{code} — {debtor_name}',
+                before={'code': code, 'amount_borrowed': amount_borrowed},
+                request=self.request,
+            )
         messages.success(self.request, f'{code} excluído com sucesso.')
         invalidate_company_caches(company_id)
         return response
 
 
-@company_required
+@company_role_required(*ROLES_MANAGE)
 @require_POST
 def bordero_cancel(request, pk):
     """Cancela formalmente um Borderô em aberto/atraso preservando a trilha contábil."""
     company = resolve_current_company(request)
-    loan = get_object_or_404(Loan, pk=pk, company=company)
+    loan = get_object_or_404(Loan.objects.select_related('debtor'), pk=pk, company=company)
     form = BorderoCancelForm(request.POST)
 
     if not form.is_valid():
@@ -1090,12 +1210,28 @@ def bordero_cancel(request, pk):
                 messages.error(request, err)
         return redirect('loan-detail', pk=loan.pk)
 
+    prev_status = loan.status
     try:
-        cancel_bordero(
-            loan,
-            user=request.user,
-            reason=form.cleaned_data['cancellation_reason'],
-        )
+        with transaction.atomic():
+            cancel_bordero(
+                loan,
+                user=request.user,
+                reason=form.cleaned_data['cancellation_reason'],
+            )
+            AuditLogService.log(
+                company=company,
+                actor=request.user,
+                action=AuditLog.ACTION_BORDERO_CANCELLED,
+                target_type='loan',
+                target_id=loan.pk,
+                target_label=f'{loan.display_code} — {loan.debtor.name}',
+                before={'status': prev_status},
+                after={
+                    'status': Loan.STATUS_CANCELLED,
+                    'reason': form.cleaned_data['cancellation_reason'],
+                },
+                request=request,
+            )
     except ValidationError as exc:
         messages.error(request, exc.message if hasattr(exc, 'message') else str(exc))
     else:
@@ -1196,7 +1332,7 @@ def _parse_renegotiation_preview_from_post(loan: Loan, post_data, *, today: date
     )
 
 
-@company_required
+@company_role_required(*ROLES_MANAGE)
 @require_POST
 def bordero_renegotiate_simulate(request, pk):
     """Simulador ao vivo (HTMX) das condições de renegociação de um Borderô."""
@@ -1227,7 +1363,7 @@ def bordero_renegotiate_simulate(request, pk):
     return render(request, 'loans/partials/renegotiation_preview.html', preview_ctx)
 
 
-@company_required
+@company_role_required(*ROLES_MANAGE)
 def bordero_renegotiate(request, pk):
     """Fluxo formal e atômico de renegociação / refinanciamento de um Borderô."""
     company = resolve_current_company(request)
@@ -1277,23 +1413,43 @@ def bordero_renegotiate(request, pk):
     if request.method == 'POST' and form.is_valid():
         submitted_cd = dict(form.cleaned_data)
         try:
-            result = renegotiate_bordero(
-                loan,
-                user=request.user,
-                loan_date=submitted_cd['loan_date'],
-                first_payment_date=submitted_cd['first_payment_date'],
-                interest_rate=submitted_cd['interest_rate'],
-                num_installments=submitted_cd['num_installments'],
-                interest_type=submitted_cd['interest_type'],
-                installment_frequency=submitted_cd['installment_frequency'],
-                charges_amount=submitted_cd['charges_amount'],
-                discount_amount=submitted_cd['discount_amount'],
-                entry_amount=submitted_cd['entry_amount'],
-                entry_payment_method=submitted_cd['entry_payment_method'],
-                late_fee_percent=submitted_cd['late_fee_percent'],
-                daily_interest_percent=submitted_cd['daily_interest_percent'],
-                notes=submitted_cd['notes'],
-            )
+            with transaction.atomic():
+                result = renegotiate_bordero(
+                    loan,
+                    user=request.user,
+                    loan_date=submitted_cd['loan_date'],
+                    first_payment_date=submitted_cd['first_payment_date'],
+                    interest_rate=submitted_cd['interest_rate'],
+                    num_installments=submitted_cd['num_installments'],
+                    interest_type=submitted_cd['interest_type'],
+                    installment_frequency=submitted_cd['installment_frequency'],
+                    charges_amount=submitted_cd['charges_amount'],
+                    discount_amount=submitted_cd['discount_amount'],
+                    entry_amount=submitted_cd['entry_amount'],
+                    entry_payment_method=submitted_cd['entry_payment_method'],
+                    late_fee_percent=submitted_cd['late_fee_percent'],
+                    daily_interest_percent=submitted_cd['daily_interest_percent'],
+                    notes=submitted_cd['notes'],
+                )
+                AuditLogService.log(
+                    company=company,
+                    actor=request.user,
+                    action=AuditLog.ACTION_BORDERO_RENEGOTIATED,
+                    target_type='loan',
+                    target_id=loan.pk,
+                    target_label=f'{loan.display_code} → {result.new_loan.code}',
+                    before={
+                        'original_loan': loan.display_code,
+                        'open_balance': result.open_balance,
+                    },
+                    after={
+                        'child_code': result.new_loan.code,
+                        'amount_borrowed': result.financed_principal,
+                        'entry_amount': result.entry_amount,
+                        'num_installments': result.new_loan.num_installments,
+                    },
+                    request=request,
+                )
         except ValidationError as exc:
             form.add_error(None, exc.message if hasattr(exc, 'message') else str(exc))
         else:
@@ -1355,7 +1511,7 @@ def bordero_renegotiate(request, pk):
     )
 
 
-@company_required
+@company_role_required(*ROLES_MANAGE)
 @require_POST
 def bordero_early_payoff_simulate(request, pk):
     """Simulador ao vivo (HTMX) da quitação antecipada com desconto proporcional de juros."""
@@ -1413,7 +1569,7 @@ def bordero_early_payoff_simulate(request, pk):
     )
 
 
-@company_required
+@company_role_required(*ROLES_MANAGE)
 def bordero_early_payoff(request, pk):
     """Tela de simulação e liquidação antecipada integral de um Borderô."""
     company = resolve_current_company(request)
@@ -1446,14 +1602,29 @@ def bordero_early_payoff(request, pk):
     if request.method == 'POST' and form.is_valid():
         submitted_cd = dict(form.cleaned_data)
         try:
-            result = PromissoryPaymentService.early_payoff(
-                loan=loan,
-                payoff_date=submitted_cd['payoff_date'],
-                payment_method=submitted_cd['payment_method'],
-                include_overdue_fees=bool(submitted_cd.get('include_overdue_fees')),
-                notes=submitted_cd.get('notes', ''),
-                user=request.user,
-            )
+            with transaction.atomic():
+                result = PromissoryPaymentService.early_payoff(
+                    loan=loan,
+                    payoff_date=submitted_cd['payoff_date'],
+                    payment_method=submitted_cd['payment_method'],
+                    include_overdue_fees=bool(submitted_cd.get('include_overdue_fees')),
+                    notes=submitted_cd.get('notes', ''),
+                    user=request.user,
+                )
+                AuditLogService.log(
+                    company=company,
+                    actor=request.user,
+                    action=AuditLog.ACTION_BORDERO_EARLY_PAYOFF,
+                    target_type='loan',
+                    target_id=loan.pk,
+                    target_label=f'{loan.display_code} — {loan.debtor.name}',
+                    after={
+                        'settled_count': result.settled_count,
+                        'payoff_amount': result.total_paid,
+                        'discount_amount': result.total_discount,
+                    },
+                    request=request,
+                )
         except ValidationError as exc:
             form.add_error(None, exc.message if hasattr(exc, 'message') else str(exc))
         else:
@@ -1680,7 +1851,7 @@ def promissory_list(request):
     )
 
 
-@company_required
+@company_role_required(*ROLES_WRITE)
 @require_POST
 def promissory_batch_settle(request):
     """Quita em lote múltiplas Notas Promissórias em aberto selecionadas na Central."""
@@ -1809,6 +1980,22 @@ def promissory_batch_settle(request):
             settled_count += 1
             total_received += res.amount_received_now
 
+        if settled_count > 0:
+            AuditLogService.log(
+                company=company,
+                actor=request.user,
+                action=AuditLog.ACTION_PROMISSORY_BATCH_SETTLED,
+                target_type='payment',
+                target_id=','.join(str(pid) for pid in unique_ids[:10]),
+                target_label=f'Baixa em lote ({settled_count} nota(s))',
+                after={
+                    'settled_count': settled_count,
+                    'total_received': total_received,
+                    'payment_method': payment_method,
+                },
+                request=request,
+            )
+
     skipped_count = len(unique_ids) - settled_count
     if settled_count > 0:
         noun = (
@@ -1833,7 +2020,7 @@ def promissory_batch_settle(request):
     return redirect(redirect_url)
 
 
-@company_required
+@company_role_required(*ROLES_WRITE)
 @never_cache
 def promissory_settle(request, pk):
     """Baixa individual (total ou parcial) de uma Nota Promissória (página completa ou modal)."""
@@ -1880,18 +2067,42 @@ def promissory_settle(request, pk):
         if form.is_valid():
             cd = form.cleaned_data
             try:
-                result = PromissoryPaymentService.settle(
-                    payment=payment,
-                    received_amount=cd['received_amount'],
-                    paid_date=cd['paid_date'],
-                    late_fee_amount=cd['late_fee_amount'],
-                    discount_amount=cd['discount_amount'],
-                    payment_method=cd['payment_method'],
-                    notes=cd['notes'],
-                    proof_file=cd.get('proof_file'),
-                    user=request.user,
-                    idempotency_key=cd.get('idempotency_token') or None,
-                )
+                with transaction.atomic():
+                    result = PromissoryPaymentService.settle(
+                        payment=payment,
+                        received_amount=cd['received_amount'],
+                        paid_date=cd['paid_date'],
+                        late_fee_amount=cd['late_fee_amount'],
+                        discount_amount=cd['discount_amount'],
+                        payment_method=cd['payment_method'],
+                        notes=cd['notes'],
+                        proof_file=cd.get('proof_file'),
+                        user=request.user,
+                        idempotency_key=cd.get('idempotency_token') or None,
+                    )
+                    AuditLogService.log(
+                        company=company,
+                        actor=request.user,
+                        action=AuditLog.ACTION_PROMISSORY_SETTLED,
+                        target_type='payment',
+                        target_id=payment.pk,
+                        target_label=f'{payment.display_code} — {payment.loan.debtor.name}',
+                        after={
+                            'received_amount': result.amount_received_now,
+                            'payment_method': cd['payment_method'],
+                            'status': (
+                                LoanPayment.STATUS_PAID
+                                if result.was_fully_paid
+                                else LoanPayment.STATUS_PARTIALLY_PAID
+                            ),
+                            'transaction_code': (
+                                result.transaction.display_code
+                                if result.transaction is not None
+                                else ''
+                            ),
+                        },
+                        request=request,
+                    )
             except DuplicateSettlementError:
                 messages.info(
                     request,
@@ -1991,18 +2202,33 @@ def promissory_settle(request, pk):
     )
 
 
-@company_required
+@company_role_required(*ROLES_MANAGE)
 @require_POST
 def promissory_reverse(request, pk):
     """Estorna a baixa de uma Nota Promissória registrada por engano."""
     company = resolve_current_company(request)
     payment = get_object_or_404(
-        LoanPayment.objects.select_related('loan'),
+        LoanPayment.objects.select_related('loan', 'loan__debtor'),
         pk=pk,
         loan__company=company,
     )
+    before_paid = payment.paid_amount
+    before_status = payment.status
     try:
-        PromissoryPaymentService.reverse(payment=payment, user=request.user)
+        with transaction.atomic():
+            PromissoryPaymentService.reverse(payment=payment, user=request.user)
+            payment.refresh_from_db()
+            AuditLogService.log(
+                company=company,
+                actor=request.user,
+                action=AuditLog.ACTION_PROMISSORY_REVERSED,
+                target_type='payment',
+                target_id=payment.pk,
+                target_label=f'{payment.display_code} — {payment.loan.debtor.name}',
+                before={'status': before_status, 'paid_amount': before_paid},
+                after={'status': payment.status, 'paid_amount': payment.paid_amount},
+                request=request,
+            )
     except ValidationError as exc:
         messages.error(request, exc.message if hasattr(exc, 'message') else str(exc))
     else:
@@ -2018,20 +2244,34 @@ def promissory_reverse(request, pk):
 # ---------------------------------------------------------------------------
 
 
-@company_required
+@company_role_required(*ROLES_MANAGE)
 @require_POST
 def payment_transaction_reverse(request, pk):
     """Estorna granularmente um único lançamento parcial/total preservando o ledger."""
     company = resolve_current_company(request)
     tx = get_object_or_404(
-        PaymentTransaction.objects.select_related('payment', 'payment__loan'),
+        PaymentTransaction.objects.select_related(
+            'payment', 'payment__loan', 'payment__loan__debtor'
+        ),
         pk=pk,
         company=company,
     )
     fallback_url = reverse('loan-detail', args=(tx.payment.loan_id,))
     redirect_url = _safe_redirect_url(request, request.POST.get('next'), fallback_url)
     try:
-        PromissoryPaymentService.reverse_transaction(tx=tx, user=request.user)
+        with transaction.atomic():
+            PromissoryPaymentService.reverse_transaction(tx=tx, user=request.user)
+            AuditLogService.log(
+                company=company,
+                actor=request.user,
+                action=AuditLog.ACTION_TRANSACTION_REVERSED,
+                target_type='transaction',
+                target_id=tx.pk,
+                target_label=f'{tx.display_code} ({tx.payment.display_code})',
+                before={'reversed_amount': tx.amount, 'status': 'paid'},
+                after={'reversed_amount': tx.amount, 'status': 'cancelled'},
+                request=request,
+            )
     except ValidationError as exc:
         messages.error(request, exc.message if hasattr(exc, 'message') else str(exc))
     else:
@@ -2074,7 +2314,7 @@ def payment_transaction_receipt_print(request, pk):
     )
 
 
-@company_required
+@company_role_required(*ROLES_WRITE)
 def payment_transaction_whatsapp_redirect(request, pk):
     """Envia o link seguro do Recibo Digital diretamente no WhatsApp do sacado."""
     company = resolve_current_company(request)
@@ -2174,7 +2414,7 @@ def public_receipt_view(request, token):
     return response
 
 
-@company_required
+@company_role_required(*ROLES_WRITE)
 def loan_payment_create(request, loan_id):
     """Rota legada de pagamento: encaminha para a primeira Nota Promissória em aberto."""
     company = resolve_current_company(request)
@@ -2449,19 +2689,30 @@ def public_bordero_portal_view(request, token):
     return response
 
 
-@company_required
+@company_role_required(*ROLES_MANAGE)
 @require_POST
 def bordero_rotate_token(request, pk):
     """Revoga o link anterior do Portal do Sacado deste borderô e gera novo token."""
     company = resolve_current_company(request)
-    loan = get_object_or_404(Loan, pk=pk, company=company)
+    loan = get_object_or_404(Loan.objects.select_related('debtor'), pk=pk, company=company)
     if not loan.can_access_public_portal:
         messages.warning(
             request,
             f'O borderô {loan.display_code} não possui portal público ativo no status atual.',
         )
         return redirect('loan-detail', pk=loan.pk)
-    loan.rotate_public_token()
+    with transaction.atomic():
+        loan.rotate_public_token()
+        AuditLogService.log(
+            company=company,
+            actor=request.user,
+            action=AuditLog.ACTION_BORDERO_TOKEN_ROTATED,
+            target_type='loan',
+            target_id=loan.pk,
+            target_label=f'{loan.display_code} — {loan.debtor.name}',
+            after={'portal_token_rotated': True},
+            request=request,
+        )
     messages.success(
         request,
         f'Link do Portal do Cliente ({loan.display_code}) renovado! O link anterior foi revogado.',
@@ -2469,7 +2720,7 @@ def bordero_rotate_token(request, pk):
     return redirect('loan-detail', pk=loan.pk)
 
 
-@company_required
+@company_role_required(*ROLES_WRITE)
 def bordero_portal_whatsapp_redirect(request, pk):
     """Abre WhatsApp do sacado com o link seguro do carnê completo do borderô."""
     company = resolve_current_company(request)
@@ -2535,7 +2786,7 @@ def public_promissory_view(request, token):
     return response
 
 
-@company_required
+@company_role_required(*ROLES_WRITE)
 def promissory_whatsapp_redirect(request, pk):
     """Monta mensagem humana com o link seguro absoluto da Nota Promissória e abre WhatsApp."""
     company = resolve_current_company(request)
@@ -2568,13 +2819,13 @@ def promissory_whatsapp_redirect(request, pk):
     return HttpResponseRedirect(wa_url)
 
 
-@company_required
+@company_role_required(*ROLES_MANAGE)
 @require_POST
 def promissory_rotate_token(request, pk):
     """Revoga o link público anterior e gera um novo token criptográfico."""
     company = resolve_current_company(request)
     payment = get_object_or_404(
-        LoanPayment.objects.select_related('loan'),
+        LoanPayment.objects.select_related('loan', 'loan__debtor'),
         pk=pk,
         loan__company=company,
     )
@@ -2584,7 +2835,18 @@ def promissory_rotate_token(request, pk):
             f'A Nota Promissória {payment.display_code} está cancelada e não possui link ativo.',
         )
         return redirect('loan-detail', pk=payment.loan_id)
-    payment.rotate_public_token()
+    with transaction.atomic():
+        payment.rotate_public_token()
+        AuditLogService.log(
+            company=company,
+            actor=request.user,
+            action=AuditLog.ACTION_PROMISSORY_TOKEN_ROTATED,
+            target_type='payment',
+            target_id=payment.pk,
+            target_label=f'{payment.display_code} — {payment.loan.debtor.name}',
+            after={'promissory_token_rotated': True},
+            request=request,
+        )
     messages.success(
         request,
         f'Link público da Nota Promissória {payment.display_code} renovado. '
@@ -3160,7 +3422,7 @@ def _collection_template_sample_context(company, category: str) -> dict[str, str
     }
 
 
-@company_required
+@company_role_required(*ROLES_MANAGE)
 def collection_templates_manage(request):
     """Configuração de templates de mensagens de cobrança por carteira."""
     company = resolve_current_company(request)
@@ -3249,7 +3511,7 @@ def collection_templates_manage(request):
     )
 
 
-@company_required
+@company_role_required(*ROLES_WRITE)
 def collection_interaction_create(request):
     """Registra interação de cobrança ou Promessa de Pagamento (HTMX modal ou página)."""
     company = resolve_current_company(request)
@@ -3469,7 +3731,7 @@ def collection_interaction_create(request):
     )
 
 
-@company_required
+@company_role_required(*ROLES_WRITE)
 @require_POST
 def collection_promise_resolve(request, pk):
     """Marca uma Promessa de Pagamento aberta como cumprida ou encerrada/cancelada."""

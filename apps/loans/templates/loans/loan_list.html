@@ -12,13 +12,17 @@
     >
         Exportar CSV
     </a>
+    {% if rbac_can_write %}
     <a href="{% url 'proposal-create' %}" class="inline-flex min-h-[40px] sm:min-h-[36px] items-center rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-xs transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400">
         + Pedido pendente
     </a>
+    {% endif %}
+    {% if rbac_can_manage %}
     <a href="{% url 'loan-create' %}" class="inline-flex min-h-[40px] sm:min-h-[36px] items-center gap-1.5 rounded-xl bg-abyss-900 px-4 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-abyss-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-abyss-800">
         <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m7.5-7.5h-15"/></svg>
         Emitir borderô
     </a>
+    {% endif %}
 </div>
 {% endblock %}
 
@@ -225,7 +229,11 @@
 
 {% include 'components/pagination.html' %}
 {% else %}
-    {% url 'loan-create' as create_loan_url %}
-    {% include 'components/empty_state.html' with title='Nenhum borderô encontrado' description='Emita um novo borderô ou aprove um pedido pendente para visualizar as operações formalizadas aqui.' cta_url=create_loan_url cta_label='Emitir primeiro borderô' %}
+    {% if rbac_can_manage %}
+        {% url 'loan-create' as create_loan_url %}
+        {% include 'components/empty_state.html' with title='Nenhum borderô encontrado' description='Emita um novo borderô ou aprove um pedido pendente para visualizar as operações formalizadas aqui.' cta_url=create_loan_url cta_label='Emitir primeiro borderô' %}
+    {% else %}
+        {% include 'components/empty_state.html' with title='Nenhum borderô encontrado' description='Nenhum borderô formalizado encontrado para os filtros aplicados.' %}
+    {% endif %}
 {% endif %}
 {% endblock %}

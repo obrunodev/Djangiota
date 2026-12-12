@@ -35,6 +35,20 @@
     border-radius: 9999px;
 }
 
+/* Listas de requisitos de senha e textos de ajuda semânticos (form_field.html) */
+.form-help-text ul {
+    list-style-type: disc;
+    padding-left: 1.15rem;
+    margin-top: 0.25rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+}
+
+.form-help-text li {
+    line-height: 1.4;
+}
+
 @media print {
     .no-print {
         display: none !important;

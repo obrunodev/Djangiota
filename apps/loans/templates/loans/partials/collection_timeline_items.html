@@ -81,7 +81,7 @@
             </p>
         </div>
 
-        {% if item.is_open_promise and not hide_resolve_actions %}
+        {% if rbac_can_write and item.is_open_promise and not hide_resolve_actions %}
         <div class="flex flex-wrap items-center gap-1.5 sm:shrink-0">
             {% if item.payment and item.payment.is_open %}
             <a

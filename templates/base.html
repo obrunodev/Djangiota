@@ -5,8 +5,8 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>{% block title %}Djangiota{% endblock %}</title>
-    <link rel="stylesheet" href="{% static 'css/tailwind.min.css' %}?v=18" />
-    <link rel="stylesheet" href="{% static 'css/app.css' %}?v=2" />
+    <link rel="stylesheet" href="{% static 'css/tailwind.min.css' %}?v=19" />
+    <link rel="stylesheet" href="{% static 'css/app.css' %}?v=3" />
     <link rel="stylesheet" href="{% static 'css/shark.css' %}?v=4" />
     <script src="{% static 'js/vendor/htmx.min.js' %}" defer></script>
     <script src="{% static 'js/ux.js' %}?v=7" defer></script>
@@ -39,7 +39,7 @@
 
             <!-- Seletor de Carteira / Empresa -->
             {% if request.user.is_authenticated %}
-            <div class="border-b border-slate-800/80 px-4 py-3.5" x-data="{ companyDropdown: false }">
+            <div class="border-b border-slate-800/80 px-4 py-3.5" x-data="{ companyDropdown: false }" @keydown.escape.window="companyDropdown = false">
                 <div class="text-[11px] font-semibold uppercase tracking-wider text-slate-400 px-2 mb-1.5">
                     Carteira ativa
                 </div>
@@ -47,7 +47,9 @@
                     <button
                         type="button"
                         @click="companyDropdown = !companyDropdown"
-                        class="flex w-full items-center justify-between gap-2 rounded-xl border border-slate-800 bg-abyss-900/90 px-3 py-2.5 text-left text-sm transition hover:border-slate-700 hover:bg-abyss-800"
+                        :aria-expanded="companyDropdown.toString()"
+                        aria-haspopup="menu"
+                        class="flex w-full items-center justify-between gap-2 rounded-xl border border-slate-800 bg-abyss-900/90 px-3 py-2.5 text-left text-sm transition hover:border-slate-700 hover:bg-abyss-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
                     >
                         <div class="flex items-center gap-2.5 min-w-0">
                             <span class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-emerald-500/15 text-xs font-bold text-emerald-400">
@@ -103,7 +105,7 @@
 
             <!-- Navegação -->
             <nav class="sidebar-scroll flex-1 space-y-1 overflow-y-auto px-4 py-4">
-                <div class="px-2 pb-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-500">Operação</div>
+                <div class="px-2 pb-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">Operação</div>
 
                 <a
                     href="{% url 'loan-dashboard' %}"
@@ -205,25 +207,53 @@
                     Calendário
                 </a>
 
-                <div class="px-2 pt-5 pb-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-500">Administração</div>
+                <div class="px-2 pt-5 pb-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">Administração</div>
 
+                {% if rbac_is_owner %}
                 <a
                     href="{% url 'customers:bonus_policy' %}"
                     {% if url_name == 'bonus_policy' %}aria-current="page"{% endif %}
-                    class="group flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition {% if url_name == 'bonus_policy' %}bg-emerald-500/15 text-emerald-300 font-semibold ring-1 ring-emerald-500/30{% else %}text-slate-300 hover:bg-slate-800/80 hover:text-white{% endif %}"
+                    class="group flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 {% if url_name == 'bonus_policy' %}bg-emerald-500/15 text-emerald-300 font-semibold ring-1 ring-emerald-500/30{% else %}text-slate-300 hover:bg-slate-800/80 hover:text-white{% endif %}"
                 >
-                    <svg class="h-5 w-5 shrink-0 {% if url_name == 'bonus_policy' %}text-emerald-400{% else %}text-slate-400 group-hover:text-white{% endif %}" fill="none" viewBox="0 0 24 24" stroke-width="1.8" stroke="currentColor">
+                    <svg class="h-5 w-5 shrink-0 {% if url_name == 'bonus_policy' %}text-emerald-400{% else %}text-slate-400 group-hover:text-white{% endif %}" fill="none" viewBox="0 0 24 24" stroke-width="1.8" stroke="currentColor" aria-hidden="true">
                         <path stroke-linecap="round" stroke-linejoin="round" d="M11.48 3.499a.562.562 0 011.04 0l2.125 5.111a.563.563 0 00.475.345l5.518.442c.499.04.701.663.321.988l-4.204 3.602a.563.563 0 00-.182.557l1.285 5.385a.562.562 0 01-.84.61l-4.725-2.885a.563.563 0 00-.586 0L6.982 20.54a.562.562 0 01-.84-.61l1.285-5.386a.562.562 0 00-.182-.557l-4.204-3.602a.563.563 0 01.321-.988l5.518-.442a.563.563 0 00.475-.345L11.48 3.5z"/>
                     </svg>
                     Bonificação
                 </a>
+                {% endif %}
+
+                {% if current_company and rbac_is_owner %}
+                <a
+                    href="{% url 'users:company_team' current_company.pk %}"
+                    {% if url_name == 'company_team' %}aria-current="page"{% endif %}
+                    class="group flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 {% if url_name == 'company_team' %}bg-emerald-500/15 text-emerald-300 font-semibold ring-1 ring-emerald-500/30{% else %}text-slate-300 hover:bg-slate-800/80 hover:text-white{% endif %}"
+                >
+                    <svg class="h-5 w-5 shrink-0 {% if url_name == 'company_team' %}text-emerald-400{% else %}text-slate-400 group-hover:text-white{% endif %}" fill="none" viewBox="0 0 24 24" stroke-width="1.8" stroke="currentColor" aria-hidden="true">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M18 18.72a9.094 9.094 0 003.741-.479 3 3 0 00-4.682-2.72m.94 3.198l.001.031c0 .225-.012.447-.037.666A11.944 11.944 0 0112 21c-2.17 0-4.207-.576-5.963-1.584A6.062 6.062 0 016 18.719m12 0a5.971 5.971 0 00-.941-3.197m0 0A5.995 5.995 0 0012 12.75a5.995 5.995 0 00-5.058 2.772m0 0a3 3 0 00-4.681 2.72 8.986 8.986 0 003.74.477m.94-3.197a5.971 5.971 0 00-.94 3.197M15 6.75a3 3 0 11-6 0 3 3 0 016 0zm6 3a2.25 2.25 0 11-4.5 0 2.25 2.25 0 014.5 0zm-13.5 0a2.25 2.25 0 11-4.5 0 2.25 2.25 0 014.5 0z"/>
+                    </svg>
+                    Equipe
+                </a>
+                {% endif %}
+
+                {% if current_company and rbac_can_manage %}
+                <a
+                    href="{% url 'users:audit_log_list' %}"
+                    {% if url_name == 'audit_log_list' %}aria-current="page"{% endif %}
+                    class="group flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 {% if url_name == 'audit_log_list' %}bg-emerald-500/15 text-emerald-300 font-semibold ring-1 ring-emerald-500/30{% else %}text-slate-300 hover:bg-slate-800/80 hover:text-white{% endif %}"
+                >
+                    <svg class="h-5 w-5 shrink-0 {% if url_name == 'audit_log_list' %}text-emerald-400{% else %}text-slate-400 group-hover:text-white{% endif %}" fill="none" viewBox="0 0 24 24" stroke-width="1.8" stroke="currentColor" aria-hidden="true">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M9 12.75L11.25 15 15 9.75m-3-7.036A11.959 11.959 0 013.598 6 11.99 11.99 0 003 9.749c0 5.592 3.824 10.29 9 11.623 5.176-1.332 9-6.03 9-11.622 0-1.31-.21-2.571-.598-3.751h-.152c-3.196 0-6.1-1.248-8.25-3.285z"/>
+                    </svg>
+                    Auditoria
+                </a>
+                {% endif %}
 
                 <a
                     href="{% url 'users:company_list' %}"
-                    {% if namespace == 'users' %}aria-current="page"{% endif %}
-                    class="group flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition {% if namespace == 'users' %}bg-emerald-500/15 text-emerald-300 font-semibold ring-1 ring-emerald-500/30{% else %}text-slate-300 hover:bg-slate-800/80 hover:text-white{% endif %}"
+                    {% if namespace == 'users' and url_name != 'company_team' and url_name != 'audit_log_list' %}aria-current="page"{% endif %}
+                    class="group flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 {% if namespace == 'users' and url_name != 'company_team' and url_name != 'audit_log_list' %}bg-emerald-500/15 text-emerald-300 font-semibold ring-1 ring-emerald-500/30{% else %}text-slate-300 hover:bg-slate-800/80 hover:text-white{% endif %}"
                 >
-                    <svg class="h-5 w-5 shrink-0 {% if namespace == 'users' %}text-emerald-400{% else %}text-slate-400 group-hover:text-white{% endif %}" fill="none" viewBox="0 0 24 24" stroke-width="1.8" stroke="currentColor">
+                    <svg class="h-5 w-5 shrink-0 {% if namespace == 'users' and url_name != 'company_team' and url_name != 'audit_log_list' %}text-emerald-400{% else %}text-slate-400 group-hover:text-white{% endif %}" fill="none" viewBox="0 0 24 24" stroke-width="1.8" stroke="currentColor" aria-hidden="true">
                         <path stroke-linecap="round" stroke-linejoin="round" d="M3.75 21h16.5M4.5 3h15M5.25 3v18m13.5-18v18M9 6.75h1.5m-1.5 3h1.5m-1.5 3h1.5m3-6H15m-1.5 3H15m-1.5 3H15M9 21v-3.375c0-.621.504-1.125 1.125-1.125h3.75c.621 0 1.125.504 1.125 1.125V21"/>
                     </svg>
                     Empresas
@@ -307,11 +337,13 @@
                         </button>
                         {% endif %}
                         {% if request.user.is_authenticated %}
-                        <div class="relative" x-data="{ profileOpen: false }">
+                        <div class="relative" x-data="{ profileOpen: false }" @keydown.escape.window="profileOpen = false">
                             <button
                                 type="button"
                                 @click="profileOpen = !profileOpen"
-                                class="flex items-center gap-2.5 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-sm shadow-xs transition hover:bg-slate-50"
+                                :aria-expanded="profileOpen.toString()"
+                                aria-haspopup="menu"
+                                class="flex items-center gap-2.5 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-sm shadow-xs transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
                                 aria-label="Menu da conta"
                             >
                                 <span class="flex h-8 w-8 items-center justify-center rounded-lg bg-abyss-900 text-xs font-bold text-emerald-400">
@@ -320,7 +352,7 @@
                                 <span class="hidden sm:block max-w-[140px] truncate font-semibold text-slate-700">
                                     {{ request.user.get_full_name|default:request.user.username }}
                                 </span>
-                                <svg class="h-4 w-4 text-slate-400" viewBox="0 0 20 20" fill="currentColor">
+                                <svg class="h-4 w-4 text-slate-400" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
                                     <path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd"/>
                                 </svg>
                             </button>
@@ -330,22 +362,56 @@
                                 x-cloak
                                 @click.outside="profileOpen = false"
                                 x-transition
+                                role="menu"
                                 class="absolute right-0 mt-2 w-56 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xl"
                             >
                                 <div class="border-b border-slate-100 px-3 py-2">
                                     <p class="truncate text-sm font-semibold text-slate-900">{{ request.user.get_full_name|default:request.user.username }}</p>
-                                    <p class="truncate text-xs text-slate-500">@{{ request.user.username }}</p>
+                                    <div class="mt-0.5 flex items-center justify-between gap-2">
+                                        <p class="truncate text-xs text-slate-600">@{{ request.user.username }}</p>
+                                        {% if current_membership_role_label %}
+                                        <span class="shrink-0 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-800 ring-1 ring-emerald-600/20">
+                                            {{ current_membership_role_label }}
+                                        </span>
+                                        {% endif %}
+                                    </div>
                                 </div>
-                                <a href="{% url 'users:company_list' %}" class="mt-1 flex items-center gap-2 rounded-xl px-3 py-2 text-sm text-slate-700 transition hover:bg-slate-100">
-                                    <svg class="h-4 w-4 text-slate-400" fill="none" viewBox="0 0 24 24" stroke-width="1.8" stroke="currentColor">
+                                <a
+                                    href="{% url 'auth:profile' %}"
+                                    role="menuitem"
+                                    {% if url_name == 'profile' %}aria-current="page"{% endif %}
+                                    class="mt-1 flex items-center gap-2 rounded-xl px-3 py-2 text-sm transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 {% if url_name == 'profile' %}bg-emerald-50 font-semibold text-emerald-900{% else %}text-slate-700 hover:bg-slate-100{% endif %}"
+                                >
+                                    <svg class="h-4 w-4 text-slate-500" fill="none" viewBox="0 0 24 24" stroke-width="1.8" stroke="currentColor" aria-hidden="true">
+                                        <path stroke-linecap="round" stroke-linejoin="round" d="M15.75 6a3.75 3.75 0 11-7.5 0 3.75 3.75 0 017.5 0zM4.501 20.118a7.5 7.5 0 0114.998 0A17.933 17.933 0 0112 21.75c-2.676 0-5.216-.584-7.499-1.632z"/>
+                                    </svg>
+                                    Meu perfil
+                                </a>
+                                <a
+                                    href="{% url 'auth:password_change' %}"
+                                    role="menuitem"
+                                    {% if url_name == 'password_change' %}aria-current="page"{% endif %}
+                                    class="flex items-center gap-2 rounded-xl px-3 py-2 text-sm transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 {% if url_name == 'password_change' %}bg-emerald-50 font-semibold text-emerald-900{% else %}text-slate-700 hover:bg-slate-100{% endif %}"
+                                >
+                                    <svg class="h-4 w-4 text-slate-500" fill="none" viewBox="0 0 24 24" stroke-width="1.8" stroke="currentColor" aria-hidden="true">
+                                        <path stroke-linecap="round" stroke-linejoin="round" d="M16.5 10.5V6.75a4.5 4.5 0 10-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 002.25-2.25v-6.75a2.25 2.25 0 00-2.25-2.25H6.75a2.25 2.25 0 00-2.25 2.25v6.75a2.25 2.25 0 002.25 2.25z"/>
+                                    </svg>
+                                    Alterar senha
+                                </a>
+                                <a
+                                    href="{% url 'users:company_list' %}"
+                                    role="menuitem"
+                                    class="flex items-center gap-2 rounded-xl px-3 py-2 text-sm text-slate-700 transition hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+                                >
+                                    <svg class="h-4 w-4 text-slate-500" fill="none" viewBox="0 0 24 24" stroke-width="1.8" stroke="currentColor" aria-hidden="true">
                                         <path stroke-linecap="round" stroke-linejoin="round" d="M3.75 21h16.5M4.5 3h15M5.25 3v18m13.5-18v18"/>
                                     </svg>
                                     Minhas empresas
                                 </a>
                                 <form method="post" action="{% url 'auth:logout' %}">
                                     {% csrf_token %}
-                                    <button type="submit" class="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm font-medium text-rose-600 transition hover:bg-rose-50">
-                                        <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke-width="1.8" stroke="currentColor">
+                                    <button type="submit" role="menuitem" class="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm font-medium text-rose-600 transition hover:bg-rose-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500">
+                                        <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke-width="1.8" stroke="currentColor" aria-hidden="true">
                                             <path stroke-linecap="round" stroke-linejoin="round" d="M15.75 9V5.25A2.25 2.25 0 0013.5 3h-6a2.25 2.25 0 00-2.25 2.25v13.5A2.25 2.25 0 007.5 21h6a2.25 2.25 0 002.25-2.25V15m3 0l3-3m0 0l-3-3m3 3H9"/>
                                         </svg>
                                         Sair da conta
@@ -473,17 +539,35 @@
                     {% if url_name == 'due-calendar' %}aria-current="page"{% endif %}
                     class="block rounded-xl px-3.5 py-2.5 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 {% if url_name == 'due-calendar' %}bg-emerald-500/15 text-emerald-300 font-semibold ring-1 ring-emerald-500/30{% else %}text-slate-300 hover:bg-slate-800{% endif %}"
                 >Calendário</a>
+                {% if rbac_is_owner %}
                 <a
                     href="{% url 'customers:bonus_policy' %}"
                     @click="closeMobileMenu({ restoreFocus: false })"
                     {% if url_name == 'bonus_policy' %}aria-current="page"{% endif %}
-                    class="block rounded-xl px-3.5 py-2.5 text-sm font-medium {% if url_name == 'bonus_policy' %}bg-emerald-500/15 text-emerald-300 font-semibold ring-1 ring-emerald-500/30{% else %}text-slate-300 hover:bg-slate-800{% endif %}"
+                    class="block rounded-xl px-3.5 py-2.5 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 {% if url_name == 'bonus_policy' %}bg-emerald-500/15 text-emerald-300 font-semibold ring-1 ring-emerald-500/30{% else %}text-slate-300 hover:bg-slate-800{% endif %}"
                 >Bonificação</a>
+                {% endif %}
+                {% if current_company and rbac_is_owner %}
+                <a
+                    href="{% url 'users:company_team' current_company.pk %}"
+                    @click="closeMobileMenu({ restoreFocus: false })"
+                    {% if url_name == 'company_team' %}aria-current="page"{% endif %}
+                    class="block rounded-xl px-3.5 py-2.5 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 {% if url_name == 'company_team' %}bg-emerald-500/15 text-emerald-300 font-semibold ring-1 ring-emerald-500/30{% else %}text-slate-300 hover:bg-slate-800{% endif %}"
+                >Equipe</a>
+                {% endif %}
+                {% if current_company and rbac_can_manage %}
+                <a
+                    href="{% url 'users:audit_log_list' %}"
+                    @click="closeMobileMenu({ restoreFocus: false })"
+                    {% if url_name == 'audit_log_list' %}aria-current="page"{% endif %}
+                    class="block rounded-xl px-3.5 py-2.5 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 {% if url_name == 'audit_log_list' %}bg-emerald-500/15 text-emerald-300 font-semibold ring-1 ring-emerald-500/30{% else %}text-slate-300 hover:bg-slate-800{% endif %}"
+                >Auditoria</a>
+                {% endif %}
                 <a
                     href="{% url 'users:company_list' %}"
                     @click="closeMobileMenu({ restoreFocus: false })"
-                    {% if namespace == 'users' %}aria-current="page"{% endif %}
-                    class="block rounded-xl px-3.5 py-2.5 text-sm font-medium {% if namespace == 'users' %}bg-emerald-500/15 text-emerald-300 font-semibold ring-1 ring-emerald-500/30{% else %}text-slate-300 hover:bg-slate-800{% endif %}"
+                    {% if namespace == 'users' and url_name != 'company_team' and url_name != 'audit_log_list' %}aria-current="page"{% endif %}
+                    class="block rounded-xl px-3.5 py-2.5 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 {% if namespace == 'users' and url_name != 'company_team' and url_name != 'audit_log_list' %}bg-emerald-500/15 text-emerald-300 font-semibold ring-1 ring-emerald-500/30{% else %}text-slate-300 hover:bg-slate-800{% endif %}"
                 >Empresas</a>
                 {% if request.user.is_staff %}
                 <a href="/admin/" @click="closeMobileMenu({ restoreFocus: false })" class="block rounded-xl px-3.5 py-2.5 text-sm font-medium text-slate-300 hover:bg-slate-800">Admin Django</a>
@@ -617,7 +701,7 @@
     </div>
 
     <script src="{% static 'js/masks.js' %}?v=2" defer></script>
-    <script src="{% static 'js/shark.js' %}?v=5" defer></script>
+    <script src="{% static 'js/shark.js' %}?v=7" defer></script>
     {% block extra_scripts %}{% endblock %}
 </body>
 </html>

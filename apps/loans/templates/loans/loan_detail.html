@@ -15,6 +15,7 @@
         Imprimir Promissórias
     </a>
     {% endif %}
+    {% if rbac_can_manage %}
     {% if loan.status != 'cancelled' and loan.status != 'rejected' and loan.status != 'renegotiated' %}
     <a href="{% url 'loan-update' loan.id %}" class="inline-flex min-h-[40px] sm:min-h-[36px] items-center rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-xs transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400">
         Editar
@@ -50,6 +51,7 @@
     <a href="{% url 'loan-delete' loan.id %}" class="inline-flex min-h-[40px] sm:min-h-[36px] items-center rounded-xl border border-rose-200 bg-white px-3.5 py-2 text-xs font-semibold text-rose-700 shadow-xs transition hover:bg-rose-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500">
         Excluir
     </a>
+    {% endif %}
     {% endif %}
 </div>
 {% endblock %}
@@ -285,6 +287,7 @@
                             <td class="px-5 py-3.5">
                                 <div class="flex flex-wrap items-center justify-end gap-1.5">
                                     {% if payment.is_open %}
+                                        {% if rbac_can_write %}
                                         <a href="{% url 'promissory-settle' payment.pk %}" class="rounded-lg bg-emerald-600 px-2.5 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-500">
                                             Baixar
                                         </a>
@@ -299,6 +302,7 @@
                                             WhatsApp
                                         </a>
                                         {% endif %}
+                                        {% endif %}
                                         <a
                                             href="{% url 'promissory-collection-timeline' payment.pk %}?next={{ request.get_full_path|urlencode }}"
                                             hx-get="{% url 'promissory-collection-timeline' payment.pk %}?next={{ request.get_full_path|urlencode }}"
@@ -311,7 +315,7 @@
                                             Contato
                                         </a>
                                     {% endif %}
-                                    {% if payment.status != 'cancelled' %}
+                                    {% if rbac_can_manage and payment.status != 'cancelled' %}
                                     <button
                                         type="button"
                                         x-data
@@ -329,7 +333,7 @@
                                         ↻ Link
                                     </button>
                                     {% endif %}
-                                    {% if loan.status != 'cancelled' and loan.status != 'renegotiated' and payment.status == 'paid' or loan.status != 'cancelled' and loan.status != 'renegotiated' and payment.status == 'partially_paid' %}
+                                    {% if rbac_can_manage and loan.status != 'cancelled' and loan.status != 'renegotiated' and payment.status == 'paid' or rbac_can_manage and loan.status != 'cancelled' and loan.status != 'renegotiated' and payment.status == 'partially_paid' %}
                                     <button
                                         type="button"
                                         x-data
@@ -455,7 +459,7 @@
                         >
                             Link
                         </a>
-                        {% if tx.is_active and loan.debtor.whatsapp %}
+                        {% if rbac_can_write and tx.is_active and loan.debtor.whatsapp %}
                         <a
                             href="{% url 'receipt-whatsapp' tx.pk %}"
                             target="_blank"
@@ -466,7 +470,7 @@
                             WhatsApp
                         </a>
                         {% endif %}
-                        {% if tx.is_active and loan.status != 'cancelled' and loan.status != 'renegotiated' %}
+                        {% if rbac_can_manage and tx.is_active and loan.status != 'cancelled' and loan.status != 'renegotiated' %}
                         <button
                             type="button"
                             x-data
@@ -501,6 +505,7 @@
                     <h2 class="text-base font-bold text-slate-900">Timeline de Cobrança &amp; Promessas</h2>
                     <p class="text-xs text-slate-500">Contatos realizados, alertas WhatsApp e promessas de pagamento das parcelas deste borderô</p>
                 </div>
+                {% if rbac_can_write %}
                 <a
                     href="{% url 'collection-interaction-create' %}?loan={{ loan.pk }}&next={{ request.get_full_path|urlencode }}"
                     hx-get="{% url 'collection-interaction-create' %}?modal=1&loan={{ loan.pk }}&next={{ request.get_full_path|urlencode }}"
@@ -510,6 +515,7 @@
                 >
                     + Registrar contato / promessa
                 </a>
+                {% endif %}
             </div>
             {% include 'loans/partials/collection_timeline_items.html' with interactions=collection_interactions %}
         </section>
@@ -623,8 +629,9 @@
                 Não foi possível copiar automaticamente. Use “Abrir portal” para acessar o link.
             </p>
 
+            {% if rbac_can_write and loan.debtor.whatsapp or rbac_can_manage %}
             <div class="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
-                {% if loan.debtor.whatsapp %}
+                {% if rbac_can_write and loan.debtor.whatsapp %}
                 <a
                     href="{% url 'bordero-portal-whatsapp' loan.pk %}"
                     target="_blank"
@@ -634,6 +641,7 @@
                     Enviar no WhatsApp
                 </a>
                 {% endif %}
+                {% if rbac_can_manage %}
                 <button
                     type="button"
                     @click="$dispatch('open-confirm-action', {
@@ -647,7 +655,9 @@
                 >
                     ↻ Renovar link
                 </button>
+                {% endif %}
             </div>
+            {% endif %}
             <p class="sr-only" role="status" aria-live="polite" x-text="copyStatus === 'copied' ? 'Link do portal do cliente copiado para a área de transferência.' : (copyStatus === 'error' ? 'Não foi possível copiar o link do portal automaticamente.' : '')"></p>
         </section>
         {% endif %}

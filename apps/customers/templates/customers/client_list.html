@@ -12,10 +12,12 @@
     >
         Exportar CSV
     </a>
+    {% if rbac_can_write %}
     <a href="{% url 'customers:client_create' %}" class="inline-flex min-h-[40px] sm:min-h-[36px] items-center gap-1.5 rounded-xl bg-abyss-900 px-4 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-abyss-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-abyss-800">
         <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m7.5-7.5h-15"/></svg>
         Novo cliente
     </a>
+    {% endif %}
 </div>
 {% endblock %}
 
@@ -133,12 +135,16 @@
                 <a href="{% url 'customers:client_detail' debtor.pk %}" class="flex-1 inline-flex min-h-[40px] items-center justify-center rounded-xl bg-abyss-900 px-3 py-2 text-xs font-semibold text-white transition hover:bg-abyss-800">
                     Ver ficha
                 </a>
+                {% if rbac_can_write %}
                 <a href="{% url 'customers:client_update' debtor.pk %}" class="inline-flex min-h-[40px] items-center justify-center rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100">
                     Editar
                 </a>
+                {% endif %}
+                {% if rbac_can_manage %}
                 <a href="{% url 'customers:client_delete' debtor.pk %}" class="inline-flex min-h-[40px] items-center justify-center rounded-xl border border-rose-200 px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-50">
                     Excluir
                 </a>
+                {% endif %}
             </div>
         </article>
         {% endfor %}
@@ -207,12 +213,16 @@
                             <a href="{% url 'customers:client_detail' debtor.pk %}" class="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-100">
                                 Ficha
                             </a>
+                            {% if rbac_can_write %}
                             <a href="{% url 'customers:client_update' debtor.pk %}" class="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-100">
                                 Editar
                             </a>
+                            {% endif %}
+                            {% if rbac_can_manage %}
                             <a href="{% url 'customers:client_delete' debtor.pk %}" class="rounded-lg border border-rose-200 px-2.5 py-1.5 text-xs font-semibold text-rose-700 transition hover:bg-rose-50">
                                 Excluir
                             </a>
+                            {% endif %}
                         </div>
                     </td>
                 </tr>
@@ -227,8 +237,10 @@
     {% url 'customers:client_create' as create_client_url %}
     {% if search or selected_trust_tier or selected_status %}
         {% include 'components/empty_state.html' with title='Nenhum cliente encontrado com esses filtros' description='Tente ajustar o termo de busca ou limpar os filtros aplicados.' %}
-    {% else %}
+    {% elif rbac_can_write %}
         {% include 'components/empty_state.html' with title='Nenhum cliente cadastrado ainda' description='Cadastre seus primeiros clientes (sacados) para receber pedidos, emitir borderôs e acompanhar notas promissórias.' cta_url=create_client_url cta_label='Cadastrar primeiro cliente' %}
+    {% else %}
+        {% include 'components/empty_state.html' with title='Nenhum cliente cadastrado ainda' description='Nenhum cliente (sacado) foi cadastrado nesta carteira até o momento.' %}
     {% endif %}
 {% endif %}
 {% endblock %}

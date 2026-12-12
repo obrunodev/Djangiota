@@ -4,7 +4,11 @@ from django.http import JsonResponse
 from django.utils import timezone
 from django.views.decorators.http import require_GET, require_POST
 
-from apps.users.mixins import company_required, resolve_current_company
+from apps.users.mixins import (
+    company_required,
+    resolve_current_company,
+    resolve_current_membership,
+)
 
 from .services import SharkAdvisorService
 
@@ -30,6 +34,32 @@ def shark_briefing(request):
     company = resolve_current_company(request)
     dismissed = _get_today_dismissed(request)
     data = SharkAdvisorService.build_briefing(company, dismissed_ids=dismissed)
+
+    # Ajusta CTAs conforme papel RBAC do usuário para não oferecer links 403
+    membership = resolve_current_membership(request)
+    is_super = bool(request.user.is_superuser)
+    can_write = is_super or bool(membership and membership.can_write)
+    can_manage = is_super or bool(membership and membership.can_manage)
+    if not can_manage:
+        filtered_msgs = []
+        for raw_msg in data['messages']:
+            msg = dict(raw_msg)
+            if not can_write:
+                msg.pop('secondary_cta_label', None)
+                msg.pop('secondary_cta_url', None)
+                msg.pop('secondary_cta_external', None)
+            if msg.get('fallback_cta_url'):
+                msg['cta_label'] = msg['fallback_cta_label']
+                msg['cta_url'] = msg['fallback_cta_url']
+            msg.pop('fallback_cta_label', None)
+            msg.pop('fallback_cta_url', None)
+            filtered_msgs.append(msg)
+        data['messages'] = filtered_msgs
+    else:
+        for msg in data['messages']:
+            msg.pop('fallback_cta_label', None)
+            msg.pop('fallback_cta_url', None)
+
     return JsonResponse(data)
 
 

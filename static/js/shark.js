@@ -18,6 +18,8 @@
     const bubbleText = document.getElementById('shark-bubble-text');
     const bubbleCta = document.getElementById('shark-bubble-cta');
     const bubbleCtaLabel = document.getElementById('shark-bubble-cta-label');
+    const bubbleSecondaryCta = document.getElementById('shark-bubble-secondary-cta');
+    const bubbleSecondaryCtaLabel = document.getElementById('shark-bubble-secondary-cta-label');
     const bubbleNext = document.getElementById('shark-bubble-next');
     const bubbleDismiss = document.getElementById('shark-bubble-dismiss');
     const bubbleClose = document.getElementById('shark-bubble-close');
@@ -28,6 +30,7 @@
     const panelSubtitle = document.getElementById('shark-panel-subtitle');
     const panelList = document.getElementById('shark-panel-list');
     const statOverdue = document.getElementById('shark-stat-overdue');
+    const statPromises = document.getElementById('shark-stat-promises');
     const statProposals = document.getElementById('shark-stat-proposals');
     const statToday = document.getElementById('shark-stat-today');
     const toggleSwimBtn = document.getElementById('shark-toggle-swim');
@@ -97,9 +100,13 @@
 
     const CATEGORY_BADGE_CLASSES = {
         overdue: 'bg-rose-100 text-rose-800',
+        promise_broken: 'bg-rose-100 text-rose-800',
+        promise_today: 'bg-amber-100 text-amber-900',
         proposal: 'bg-amber-100 text-amber-800',
         due_today: 'bg-amber-100 text-amber-800',
         upcoming: 'bg-sky-100 text-sky-800',
+        concentration: 'bg-orange-100 text-orange-900',
+        renewal: 'bg-emerald-100 text-emerald-900',
         rating: 'bg-emerald-100 text-emerald-800',
         celebration: 'bg-amber-100 text-amber-900',
         calm: 'bg-emerald-50 text-emerald-700',
@@ -259,6 +266,23 @@
             bubbleCta.classList.add('hidden');
         }
 
+        if (bubbleSecondaryCta && bubbleSecondaryCtaLabel) {
+            if (msg.secondary_cta_url && msg.secondary_cta_label) {
+                bubbleSecondaryCta.href = msg.secondary_cta_url;
+                bubbleSecondaryCtaLabel.textContent = msg.secondary_cta_label;
+                if (msg.secondary_cta_external) {
+                    bubbleSecondaryCta.setAttribute('target', '_blank');
+                    bubbleSecondaryCta.setAttribute('rel', 'noopener noreferrer');
+                } else {
+                    bubbleSecondaryCta.removeAttribute('target');
+                    bubbleSecondaryCta.removeAttribute('rel');
+                }
+                bubbleSecondaryCta.classList.remove('hidden');
+            } else {
+                bubbleSecondaryCta.classList.add('hidden');
+            }
+        }
+
         setMood(msg.mood || (state.briefing && state.briefing.mood) || 'calm');
     }
 
@@ -281,6 +305,7 @@
         state.panelOpen = false;
         panel.classList.add('is-hidden');
         panel.setAttribute('aria-hidden', 'true');
+        bodyTrigger.setAttribute('aria-expanded', 'false');
         syncScheduler();
     }
 
@@ -301,6 +326,10 @@
                 : `Águas calmas em ${state.briefing.company}`;
 
         statOverdue.textContent = summary.overdue_count;
+        if (statPromises) {
+            statPromises.textContent =
+                (summary.broken_promises_count || 0) + (summary.promises_due_today_count || 0);
+        }
         statProposals.textContent = summary.pending_proposals_count;
         statToday.textContent = summary.due_today_count;
 
@@ -319,18 +348,35 @@
                     <span class="inline-flex rounded-full px-2 py-0.5 text-[10px] font-bold ${cls}"></span>
                 </div>
                 <p class="text-xs leading-relaxed text-slate-700"></p>
-                <div class="mt-2 flex items-center justify-between gap-2">
-                    <a class="text-xs font-semibold text-emerald-700 hover:underline"></a>
+                <div class="mt-2 flex flex-wrap items-center gap-2">
+                    <a data-role="primary" class="inline-flex min-h-[36px] items-center rounded-lg px-2 py-1 text-xs font-semibold text-emerald-700 hover:bg-emerald-50 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"></a>
+                    <a data-role="secondary" class="hidden inline-flex min-h-[36px] items-center rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-bold text-emerald-800 transition hover:bg-emerald-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"></a>
                 </div>
             `;
             item.querySelector('span').textContent = msg.category_label;
             item.querySelector('p').textContent = msg.text;
-            const link = item.querySelector('a');
+            const link = item.querySelector('a[data-role="primary"]');
             if (msg.cta_url && msg.cta_label) {
                 link.href = msg.cta_url;
                 link.textContent = `${msg.cta_label} →`;
             } else {
                 link.remove();
+            }
+            const secLink = item.querySelector('a[data-role="secondary"]');
+            if (msg.secondary_cta_url && msg.secondary_cta_label) {
+                secLink.href = msg.secondary_cta_url;
+                secLink.textContent = msg.secondary_cta_label;
+                if (msg.secondary_cta_external) {
+                    secLink.setAttribute('target', '_blank');
+                    secLink.setAttribute('rel', 'noopener noreferrer');
+                    const sr = document.createElement('span');
+                    sr.className = 'sr-only';
+                    sr.textContent = ' (abre em nova aba)';
+                    secLink.appendChild(sr);
+                }
+                secLink.classList.remove('hidden');
+            } else {
+                secLink.remove();
             }
             panelList.appendChild(item);
         });
@@ -438,6 +484,7 @@
             actor.style.display = 'none';
             panel.classList.add('is-hidden');
             panel.setAttribute('aria-hidden', 'true');
+            bodyTrigger.setAttribute('aria-expanded', 'false');
             state.panelOpen = false;
             closeBubble();
             finMinimized.classList.remove('is-hidden');
@@ -624,9 +671,11 @@
             renderPanel();
             panel.classList.remove('is-hidden');
             panel.setAttribute('aria-hidden', 'false');
+            bodyTrigger.setAttribute('aria-expanded', 'true');
         } else {
             panel.classList.add('is-hidden');
             panel.setAttribute('aria-hidden', 'true');
+            bodyTrigger.setAttribute('aria-expanded', 'false');
         }
         syncScheduler();
     });

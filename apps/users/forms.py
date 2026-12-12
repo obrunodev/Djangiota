@@ -1,11 +1,17 @@
 from django import forms
 from django.contrib.auth import get_user_model
-from django.contrib.auth.forms import AuthenticationForm, UserCreationForm
+from django.contrib.auth.forms import (
+    AuthenticationForm,
+    PasswordChangeForm,
+    PasswordResetForm,
+    SetPasswordForm,
+    UserCreationForm,
+)
 from django.core.exceptions import ValidationError
 
 from apps.loans.services.pix import normalize_and_validate_pix_key, sanitize_bacen_text
 
-from .models import Company
+from .models import Company, CompanyInvitation, CompanyMembership
 
 User = get_user_model()
 
@@ -215,3 +221,139 @@ class CompanyForm(PixValidationFormMixin, forms.ModelForm):
         if qs.exists():
             raise forms.ValidationError('Já existe uma empresa cadastrada com este nome.')
         return name
+
+
+class ProfileForm(forms.ModelForm):
+    first_name = forms.CharField(
+        label='Nome',
+        max_length=150,
+        required=True,
+        widget=forms.TextInput(
+            attrs={'class': INPUT_CSS, 'placeholder': 'Seu nome'}
+        ),
+    )
+    last_name = forms.CharField(
+        label='Sobrenome',
+        max_length=150,
+        required=False,
+        widget=forms.TextInput(
+            attrs={'class': INPUT_CSS, 'placeholder': 'Seu sobrenome (opcional)'}
+        ),
+    )
+    email = forms.EmailField(
+        label='E-mail',
+        required=True,
+        widget=forms.EmailInput(
+            attrs={'class': INPUT_CSS, 'placeholder': 'voce@empresa.com', 'autocomplete': 'email'}
+        ),
+    )
+
+    class Meta:
+        model = User
+        fields = ('first_name', 'last_name', 'email')
+
+    def clean_first_name(self):
+        return (self.cleaned_data.get('first_name') or '').strip()
+
+    def clean_last_name(self):
+        return (self.cleaned_data.get('last_name') or '').strip()
+
+    def clean_email(self):
+        return (self.cleaned_data.get('email') or '').strip().lower()
+
+
+class DjangiotaPasswordChangeForm(PasswordChangeForm):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields['old_password'].label = 'Senha atual'
+        self.fields['old_password'].widget.attrs.update(
+            {'class': INPUT_CSS, 'placeholder': 'Digite sua senha atual'}
+        )
+        self.fields['new_password1'].label = 'Nova senha'
+        self.fields['new_password1'].widget.attrs.update(
+            {'class': INPUT_CSS, 'placeholder': 'Mínimo de 8 caracteres'}
+        )
+        self.fields['new_password2'].label = 'Confirmar nova senha'
+        self.fields['new_password2'].widget.attrs.update(
+            {'class': INPUT_CSS, 'placeholder': 'Repita a nova senha'}
+        )
+
+
+class DjangiotaPasswordResetForm(PasswordResetForm):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields['email'].label = 'E-mail cadastrado'
+        self.fields['email'].widget.attrs.update(
+            {
+                'class': INPUT_CSS,
+                'placeholder': 'voce@empresa.com',
+                'autocomplete': 'email',
+                'autofocus': True,
+            }
+        )
+
+
+class DjangiotaSetPasswordForm(SetPasswordForm):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields['new_password1'].label = 'Nova senha'
+        self.fields['new_password1'].widget.attrs.update(
+            {'class': INPUT_CSS, 'placeholder': 'Mínimo de 8 caracteres', 'autofocus': True}
+        )
+        self.fields['new_password2'].label = 'Confirmar nova senha'
+        self.fields['new_password2'].widget.attrs.update(
+            {'class': INPUT_CSS, 'placeholder': 'Repita a nova senha'}
+        )
+
+
+class CompanyInvitationForm(forms.ModelForm):
+    send_email = forms.BooleanField(
+        label='Enviar link do convite também por e-mail',
+        required=False,
+        widget=forms.CheckboxInput(
+            attrs={
+                'class': (
+                    'h-4 w-4 rounded border-slate-300 text-emerald-600 '
+                    'focus:ring-emerald-500/30'
+                )
+            }
+        ),
+    )
+
+    class Meta:
+        model = CompanyInvitation
+        fields = ['email', 'role']
+        labels = {
+            'email': 'E-mail do convidado (opcional)',
+            'role': 'Papel / Permissão na carteira',
+        }
+        widgets = {
+            'email': forms.EmailInput(
+                attrs={
+                    'class': INPUT_CSS,
+                    'placeholder': 'Deixe vazio para link aberto ou informe o e-mail',
+                    'autocomplete': 'off',
+                }
+            ),
+            'role': forms.Select(attrs={'class': INPUT_CSS}),
+        }
+
+    def clean_email(self):
+        return (self.cleaned_data.get('email') or '').strip().lower()
+
+    def clean(self):
+        cleaned = super().clean()
+        if cleaned.get('send_email') and not cleaned.get('email'):
+            self.add_error(
+                'email',
+                'Informe o e-mail do convidado para enviar o convite por e-mail.',
+            )
+        return cleaned
+
+
+class MemberRoleUpdateForm(forms.Form):
+    role = forms.ChoiceField(
+        label='Papel',
+        choices=CompanyMembership.ROLE_CHOICES,
+        widget=forms.Select(attrs={'class': INPUT_CSS}),
+    )

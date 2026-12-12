@@ -61,7 +61,7 @@
                         </p>
                     </div>
                     <div class="flex flex-wrap items-center gap-1.5 sm:shrink-0">
-                        {% if payment.is_open %}
+                        {% if rbac_can_write and payment.is_open %}
                         <a
                             href="{% url 'promissory-settle' payment.pk %}"
                             hx-get="{% url 'promissory-settle' payment.pk %}?modal=1&next={{ request.get_full_path|urlencode }}"

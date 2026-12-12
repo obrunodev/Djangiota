@@ -1,0 +1,116 @@
+{% extends 'base_auth.html' %}
+
+{% block title %}Convite de Equipe — Djangiota{% endblock %}
+
+{% block content %}
+<div class="space-y-6">
+    <div>
+        <p class="text-xs font-bold uppercase tracking-wider text-emerald-700">Convite para Carteira</p>
+        <h1 class="mt-1 text-2xl font-extrabold tracking-tight text-slate-900">
+            {% if invitation.is_pending %}{{ invitation.company.name }}{% else %}Convite indisponível{% endif %}
+        </h1>
+        {% if invitation.is_pending %}
+        <p class="mt-1 text-sm text-slate-600">
+            {% if invitation.invited_by and request.user.is_authenticated %}
+                <strong>{{ invitation.invited_by.get_full_name|default:invitation.invited_by.username }}</strong> convidou você para integrar esta carteira.
+            {% else %}
+                Você foi convidado para integrar esta carteira no Djangiota.
+            {% endif %}
+        </p>
+        {% endif %}
+    </div>
+
+    {% if invitation.is_pending %}
+    <dl class="rounded-xl border border-slate-200 bg-slate-50/80 p-4 text-xs space-y-2">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+            <dt class="shrink-0 font-semibold text-slate-600">Papel atribuído</dt>
+            <dd class="rounded-full bg-emerald-100 px-2.5 py-0.5 font-bold text-emerald-900">{{ invitation.role_short_label }}</dd>
+        </div>
+        {% if invitation.email %}
+        <div class="flex flex-wrap items-center justify-between gap-2">
+            <dt class="shrink-0 font-semibold text-slate-600">Destinado ao e-mail</dt>
+            <dd class="text-right font-semibold text-slate-900 break-all">{{ display_email }}</dd>
+        </div>
+        {% endif %}
+        <div class="flex flex-wrap items-center justify-between gap-2">
+            <dt class="shrink-0 font-semibold text-slate-600">Validade</dt>
+            <dd class="text-right font-semibold text-slate-900">{{ invitation.status_label }} • até {{ invitation.expires_at|date:"d/m/Y H:i" }}</dd>
+        </div>
+    </dl>
+    {% endif %}
+
+    {% if not invitation.is_pending %}
+    <div role="alert" class="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-medium text-rose-800">
+        Este convite não está mais ativo ({{ invitation.status_label|lower }}). Solicite um novo link ao proprietário da carteira.
+    </div>
+    <a
+        href="{% if request.user.is_authenticated %}{% url 'loan-dashboard' %}{% else %}{% url 'auth:login' %}{% endif %}"
+        class="flex w-full min-h-[44px] items-center justify-center rounded-xl bg-abyss-900 px-4 py-2.5 text-sm font-semibold text-white shadow-xs transition hover:bg-abyss-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+    >
+        {% if request.user.is_authenticated %}Ir para o Dashboard{% else %}Ir para o Login{% endif %}
+    </a>
+    {% elif not request.user.is_authenticated %}
+    <div class="space-y-3">
+        <p class="text-xs text-slate-600 leading-relaxed">
+            Entre com sua conta Djangiota ou crie uma conta nova para aceitar o convite automaticamente.
+        </p>
+        <a
+            href="{% url 'auth:login' %}?next={{ request.path|urlencode }}"
+            class="flex w-full min-h-[44px] items-center justify-center rounded-xl bg-abyss-900 px-4 py-2.5 text-sm font-semibold text-white shadow-xs transition hover:bg-abyss-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+        >
+            Entrar para aceitar convite
+        </a>
+        <a
+            href="{% url 'auth:register' %}?next={{ request.path|urlencode }}"
+            class="flex w-full min-h-[44px] items-center justify-center rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-800 transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+        >
+            Criar nova conta
+        </a>
+    </div>
+    {% elif already_member %}
+    <div class="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-900">
+        Sua conta (<strong>@{{ request.user.username }}</strong>) já faz parte da carteira <strong>{{ invitation.company.name }}</strong>.
+    </div>
+    <form method="post" action="{% url 'users:switch_company' invitation.company.pk %}">
+        {% csrf_token %}
+        <input type="hidden" name="next" value="{% url 'loan-dashboard' %}" />
+        <button
+            type="submit"
+            class="flex w-full min-h-[44px] items-center justify-center rounded-xl bg-abyss-900 px-4 py-2.5 text-sm font-semibold text-white shadow-xs transition hover:bg-abyss-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+        >
+            Acessar carteira {{ invitation.company.name }}
+        </button>
+    </form>
+    {% elif email_mismatch %}
+    <div role="alert" class="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-900 space-y-1">
+        <p class="font-bold">E-mail diferente do convite</p>
+        <p class="text-xs leading-relaxed">
+            Você está conectado como <strong>{{ request.user.email|default:request.user.username }}</strong>, mas este convite é exclusivo para <strong>{{ display_email }}</strong>.
+        </p>
+    </div>
+    <form method="post" action="{% url 'auth:logout' %}">
+        {% csrf_token %}
+        <input type="hidden" name="next" value="{% url 'auth:login' %}?next={{ request.path|urlencode }}" />
+        <button
+            type="submit"
+            class="flex w-full min-h-[44px] items-center justify-center rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-800 transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+        >
+            Sair para trocar de conta
+        </button>
+    </form>
+    {% else %}
+    <form method="post" class="space-y-3">
+        {% csrf_token %}
+        <p class="text-xs text-slate-600">
+            Conectado como <strong>{{ request.user.get_full_name|default:request.user.username }}</strong> (@{{ request.user.username }}).
+        </p>
+        <button
+            type="submit"
+            class="flex w-full min-h-[44px] items-center justify-center rounded-xl bg-emerald-700 px-4 py-3 text-sm font-bold text-white shadow-xs transition hover:bg-emerald-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 focus-visible:ring-offset-2"
+        >
+            Aceitar convite e acessar carteira
+        </button>
+    </form>
+    {% endif %}
+</div>
+{% endblock %}

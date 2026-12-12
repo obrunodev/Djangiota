@@ -1,7 +1,18 @@
 from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 
-from django.db.models import Count, DecimalField, IntegerField, OuterRef, Q, Subquery, Sum, Value
+from django.db.models import (
+    CharField,
+    Count,
+    DecimalField,
+    Exists,
+    IntegerField,
+    OuterRef,
+    Q,
+    Subquery,
+    Sum,
+    Value,
+)
 from django.db.models.functions import Coalesce
 from django.urls import reverse
 from django.utils import timezone
@@ -16,6 +27,7 @@ from apps.users.cache import (
 from apps.users.models import Company
 
 TWO_PLACES = Decimal('0.01')
+CONCENTRATION_THRESHOLD = Decimal('0.25')
 
 
 def _fmt_brl(value: Decimal | None) -> str:
@@ -31,8 +43,15 @@ class SharkAdvisorService:
     def _compute_raw_briefing(cls, company, today: date) -> dict:
         messages_list: list[dict] = []
 
-        # 1) Agregação unificada de promissórias (atrasadas, hoje, próximos 3 dias) em 1 query SQL
+        # 1) Agregação unificada de promissórias + capital em aberto em 1 query SQL
         active_loan_q = Q(loan__status__in=[Loan.STATUS_ACTIVE, Loan.STATUS_OVERDUE])
+        open_q = active_loan_q & Q(
+            status__in=[
+                LoanPayment.STATUS_PENDING,
+                LoanPayment.STATUS_OVERDUE,
+                LoanPayment.STATUS_PARTIALLY_PAID,
+            ]
+        )
         overdue_q = active_loan_q & (
             Q(status=LoanPayment.STATUS_OVERDUE)
             | Q(
@@ -59,6 +78,8 @@ class SharkAdvisorService:
             due_today_total=Sum(rem_expr, filter=due_today_q),
             upcoming_3d_count=Count('id', filter=upcoming_3d_q),
             upcoming_3d_total=Sum(rem_expr, filter=upcoming_3d_q),
+            capital_on_street=Sum(rem_expr, filter=open_q),
+            open_debtors_count=Count('loan__debtor_id', filter=open_q, distinct=True),
         )
 
         overdue_count = payment_stats['overdue_count'] or 0
@@ -73,6 +94,10 @@ class SharkAdvisorService:
         upcoming_3d_total = (payment_stats['upcoming_3d_total'] or Decimal('0.00')).quantize(
             TWO_PLACES, rounding=ROUND_HALF_UP
         )
+        capital_on_street = (payment_stats['capital_on_street'] or Decimal('0.00')).quantize(
+            TWO_PLACES, rounding=ROUND_HALF_UP
+        )
+        open_debtors_count = payment_stats['open_debtors_count'] or 0
 
         # Destaque cirúrgico de atraso (apenas LIMIT 1 em vez de carregar toda a carteira)
         if overdue_count > 0:
@@ -89,6 +114,14 @@ class SharkAdvisorService:
                     if overdue_count == 1
                     else 'notas promissórias atrasadas'
                 )
+                wa_extra = {}
+                if oldest.loan.debtor.whatsapp:
+                    wa_extra = {
+                        'secondary_cta_label': 'Cobrar WA',
+                        'secondary_cta_url': reverse('promissory-whatsapp', args=(oldest.pk,)),
+                        'secondary_cta_external': True,
+                    }
+
                 messages_list.append(
                     {
                         'id': f'overdue-summary-{company.id}-{today.isoformat()}',
@@ -104,6 +137,7 @@ class SharkAdvisorService:
                         ),
                         'cta_label': 'Ver atrasadas',
                         'cta_url': f"{reverse('promissory-list')}?tab=overdue",
+                        **wa_extra,
                     }
                 )
 
@@ -122,10 +156,11 @@ class SharkAdvisorService:
                         ),
                         'cta_label': 'Abrir borderô',
                         'cta_url': reverse('loan-detail', args=(oldest.loan_id,)),
+                        **wa_extra,
                     }
                 )
 
-        # 2) Pedidos Pendentes + Promessas de Pagamento (hoje / quebradas) em 1 única query SQL
+        # 2) Pedidos Pendentes + Promessas + Concentração + Renovação em 1 única query SQL
         pending_qs = Loan.objects.filter(
             company=company,
             status=Loan.STATUS_PENDING_APPROVAL,
@@ -167,6 +202,50 @@ class SharkAdvisorService:
             .values('c')
             .order_by()[:1]
         )
+
+        # Subqueries de Concentração de Carteira (maior exposição por cliente)
+        top_debtor_base = (
+            LoanPayment.objects.filter(loan__company_id=OuterRef('pk'))
+            .open_for_active_loans()
+            .values('loan__debtor_id', 'loan__debtor__name')
+            .annotate(bal=Sum(rem_expr))
+            .order_by('-bal', 'loan__debtor_id')
+        )
+
+        # Subqueries de Oportunidade de Renovação (VIP/Bom Pagador quitou nos últimos 7 dias)
+        renewal_window_start = today - timedelta(days=7)
+        renewal_base = (
+            Loan.objects.filter(
+                company_id=OuterRef('pk'),
+                status=Loan.STATUS_PAID,
+                debtor__is_blocked=False,
+                debtor__trust_tier__in=[Debtor.TIER_VIP, Debtor.TIER_GOOD_PAYER],
+            )
+            .annotate(
+                recent_paid=Exists(
+                    LoanPayment.objects.filter(
+                        loan_id=OuterRef('pk'),
+                        status=LoanPayment.STATUS_PAID,
+                        paid_date__gte=renewal_window_start,
+                        paid_date__lte=today,
+                    )
+                ),
+                has_active_loan=Exists(
+                    Loan.objects.filter(
+                        company_id=company.pk,
+                        debtor_id=OuterRef('debtor_id'),
+                        status__in=[
+                            Loan.STATUS_ACTIVE,
+                            Loan.STATUS_OVERDUE,
+                            Loan.STATUS_PENDING_APPROVAL,
+                        ],
+                    )
+                ),
+            )
+            .filter(recent_paid=True, has_active_loan=False)
+            .order_by('-updated_at', '-id')
+        )
+
         company_stats = (
             Company.objects.filter(pk=company.pk)
             .annotate(
@@ -186,12 +265,52 @@ class SharkAdvisorService:
                     Subquery(due_today_ptp_sq, output_field=IntegerField()),
                     Value(0),
                 ),
+                top_debtor_id=Subquery(
+                    top_debtor_base.values('loan__debtor_id')[:1],
+                    output_field=IntegerField(),
+                ),
+                top_debtor_name=Subquery(
+                    top_debtor_base.values('loan__debtor__name')[:1],
+                    output_field=CharField(),
+                ),
+                top_debtor_balance=Coalesce(
+                    Subquery(top_debtor_base.values('bal')[:1], output_field=money_field),
+                    Value(Decimal('0.00'), output_field=money_field),
+                ),
+                renewal_debtor_id=Subquery(
+                    renewal_base.values('debtor_id')[:1],
+                    output_field=IntegerField(),
+                ),
+                renewal_debtor_name=Subquery(
+                    renewal_base.values('debtor__name')[:1],
+                    output_field=CharField(),
+                ),
+                renewal_debtor_score=Subquery(
+                    renewal_base.values('debtor__trust_score')[:1],
+                    output_field=IntegerField(),
+                ),
+                renewal_loan_code=Subquery(
+                    renewal_base.values('code')[:1],
+                    output_field=CharField(),
+                ),
+                renewal_loan_id=Subquery(
+                    renewal_base.values('id')[:1],
+                    output_field=IntegerField(),
+                ),
             )
             .values(
                 'pending_count',
                 'pending_volume',
                 'broken_promises_count',
                 'promises_due_today_count',
+                'top_debtor_id',
+                'top_debtor_name',
+                'top_debtor_balance',
+                'renewal_debtor_id',
+                'renewal_debtor_name',
+                'renewal_debtor_score',
+                'renewal_loan_code',
+                'renewal_loan_id',
             )
             .first()
             or {}
@@ -220,6 +339,19 @@ class SharkAdvisorService:
                     if oldest_broken.promised_amount
                     else ''
                 )
+                broken_wa_extra = {}
+                if (
+                    oldest_broken.payment_id
+                    and oldest_broken.debtor.whatsapp
+                    and oldest_broken.payment.status != LoanPayment.STATUS_CANCELLED
+                ):
+                    broken_wa_extra = {
+                        'secondary_cta_label': 'Cobrar WA',
+                        'secondary_cta_url': reverse(
+                            'promissory-whatsapp', args=(oldest_broken.payment_id,)
+                        ),
+                        'secondary_cta_external': True,
+                    }
                 messages_list.append(
                     {
                         'id': (
@@ -238,6 +370,7 @@ class SharkAdvisorService:
                         ),
                         'cta_label': 'Abrir cobranças',
                         'cta_url': f"{reverse('collection-center')}?tab=promises",
+                        **broken_wa_extra,
                     }
                 )
 
@@ -290,6 +423,10 @@ class SharkAdvisorService:
                     )
                     prop_cta_url = reverse('proposal-review', args=(first_prop.pk,))
                     prop_cta_label = 'Analisar pedido'
+                    prop_fallback = {
+                        'fallback_cta_label': 'Ver pedidos',
+                        'fallback_cta_url': reverse('proposal-list'),
+                    }
                 else:
                     prop_text = (
                         f'Chefe, existem {pending_proposals_count} pedidos de empréstimo '
@@ -298,6 +435,7 @@ class SharkAdvisorService:
                     )
                     prop_cta_url = reverse('proposal-list')
                     prop_cta_label = 'Ver pedidos'
+                    prop_fallback = {}
 
                 messages_list.append(
                     {
@@ -312,6 +450,7 @@ class SharkAdvisorService:
                         'text': prop_text,
                         'cta_label': prop_cta_label,
                         'cta_url': prop_cta_url,
+                        **prop_fallback,
                     }
                 )
 
@@ -360,7 +499,75 @@ class SharkAdvisorService:
                 }
             )
 
-        # 4) Destaques de Rating nas últimas 48h (LIMIT 1)
+        # 4) Tubarão 2.0 — Alerta de Concentração de Carteira (> 25% em 1 único sacado)
+        concentration_alert = False
+        top_debtor_id = company_stats.get('top_debtor_id')
+        top_debtor_name = company_stats.get('top_debtor_name') or ''
+        top_debtor_balance = (
+            company_stats.get('top_debtor_balance') or Decimal('0.00')
+        ).quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
+        if (
+            capital_on_street > Decimal('0.00')
+            and open_debtors_count >= 2
+            and top_debtor_id
+            and top_debtor_balance > Decimal('0.00')
+            and (top_debtor_balance / capital_on_street) > CONCENTRATION_THRESHOLD
+        ):
+            concentration_alert = True
+            share_pct = (
+                (top_debtor_balance / capital_on_street) * Decimal('100')
+            ).quantize(Decimal('0.1'), rounding=ROUND_HALF_UP)
+            share_str = f'{share_pct:.1f}'.replace('.', ',')
+            messages_list.append(
+                {
+                    'id': f'concentration-{company.id}-{top_debtor_id}-{today.isoformat()}',
+                    'category': 'concentration',
+                    'category_label': 'Risco de Concentração',
+                    'severity': 'medium',
+                    'mood': 'alert',
+                    'text': (
+                        f'Atenção à exposição, chefe! {top_debtor_name} concentra '
+                        f'{share_str}% do capital na rua ({_fmt_brl(top_debtor_balance)} de '
+                        f'{_fmt_brl(capital_on_street)}). Avalie diversificar a carteira.'
+                    ),
+                    'cta_label': 'Ver cliente',
+                    'cta_url': reverse('customers:client_detail', args=(top_debtor_id,)),
+                }
+            )
+
+        # 5) Tubarão 2.0 — Oportunidade de Renovação (Bom Pagador/VIP quitou nos últimos 7d)
+        renewal_opportunity = False
+        renewal_debtor_id = company_stats.get('renewal_debtor_id')
+        if renewal_debtor_id:
+            renewal_opportunity = True
+            renewal_name = company_stats.get('renewal_debtor_name') or 'Cliente'
+            renewal_score = company_stats.get('renewal_debtor_score') or 0
+            renewal_code = (
+                company_stats.get('renewal_loan_code')
+                or f'BRD-#{company_stats.get("renewal_loan_id")}'
+            )
+            messages_list.append(
+                {
+                    'id': f'renewal-{company.id}-{renewal_debtor_id}-{today.isoformat()}',
+                    'category': 'renewal',
+                    'category_label': 'Oportunidade de Renovação',
+                    'severity': 'info',
+                    'mood': 'celebrating',
+                    'text': (
+                        f'Oportunidade de ouro! {renewal_name} ({renewal_score} pts) quitou '
+                        f'{renewal_code} nos últimos 7 dias e está sem operação ativa. '
+                        'Que tal oferecer uma renovação?'
+                    ),
+                    'cta_label': 'Novo borderô',
+                    'cta_url': f"{reverse('loan-create')}?debtor={renewal_debtor_id}",
+                    'fallback_cta_label': 'Ver ficha',
+                    'fallback_cta_url': reverse(
+                        'customers:client_detail', args=(renewal_debtor_id,)
+                    ),
+                }
+            )
+
+        # 6) Destaques de Rating nas últimas 48h (LIMIT 1)
         since_48h = timezone.now() - timedelta(hours=48)
         recent_upgrade = (
             TrustScoreEvent.objects.filter(
@@ -400,6 +607,8 @@ class SharkAdvisorService:
             'due_today_count': due_today_count,
             'broken_promises_count': broken_promises_count,
             'promises_due_today_count': promises_due_today_count,
+            'concentration_alert': concentration_alert,
+            'renewal_opportunity': renewal_opportunity,
         }
 
     @classmethod
@@ -426,6 +635,8 @@ class SharkAdvisorService:
         due_today_count = raw['due_today_count']
         broken_promises_count = raw.get('broken_promises_count', 0)
         promises_due_today_count = raw.get('promises_due_today_count', 0)
+        concentration_alert = bool(raw.get('concentration_alert', False))
+        renewal_opportunity = bool(raw.get('renewal_opportunity', False))
 
         # Filtra mensagens dispensadas pelo usuário hoje
         visible_messages = [m for m in messages_list if m['id'] not in dismissed]
@@ -453,6 +664,8 @@ class SharkAdvisorService:
                     'text': calm_text,
                     'cta_label': 'Emitir borderô',
                     'cta_url': reverse('loan-create'),
+                    'fallback_cta_label': 'Ver borderôs',
+                    'fallback_cta_url': reverse('loan-list'),
                 }
             )
 
@@ -487,6 +700,8 @@ class SharkAdvisorService:
                 'due_today_count': due_today_count,
                 'broken_promises_count': broken_promises_count,
                 'promises_due_today_count': promises_due_today_count,
+                'concentration_alert': concentration_alert,
+                'renewal_opportunity': renewal_opportunity,
             },
             'messages': visible_messages,
         }

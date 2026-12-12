@@ -5,18 +5,24 @@
 {% block page_title %}Dashboard Executivo{% endblock %}
 
 {% block page_actions %}
+{% if rbac_can_write or rbac_can_manage %}
 <div class="flex flex-wrap items-center gap-2">
+    {% if rbac_can_write %}
     <a href="{% url 'customers:client_create' %}" class="hidden sm:inline-flex items-center rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 shadow-xs transition hover:bg-slate-50">
         + Cliente
     </a>
     <a href="{% url 'proposal-create' %}" class="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800 shadow-xs transition hover:bg-amber-100">
         + Pedido
     </a>
+    {% endif %}
+    {% if rbac_can_manage %}
     <a href="{% url 'loan-create' %}" class="inline-flex items-center gap-1.5 rounded-xl bg-abyss-900 px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-abyss-800">
         <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m7.5-7.5h-15"/></svg>
         Emitir borderô
     </a>
+    {% endif %}
 </div>
+{% endif %}
 {% endblock %}
 
 {% block content %}
@@ -128,9 +134,11 @@
                 {% include 'components/trust_badge.html' with debtor=proposal.debtor %}
                 <span class="text-slate-600">• {{ proposal.amount_borrowed|brl }} ({{ proposal.num_installments }}x)</span>
             </div>
+            {% if rbac_can_manage %}
             <a href="{% url 'proposal-review' proposal.pk %}" class="rounded-lg bg-amber-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-600">
                 Analisar
             </a>
+            {% endif %}
         </div>
         {% endfor %}
     </div>
@@ -278,7 +286,9 @@
                     {% endif %}
                 </p>
             </div>
+            {% if rbac_is_owner %}
             <a href="{% url 'customers:bonus_policy' %}" class="text-xs font-semibold text-emerald-700 hover:underline">Configurar →</a>
+            {% endif %}
         </div>
 
         <div class="space-y-3">
@@ -337,9 +347,11 @@
                 </div>
                 <div class="flex items-center gap-1.5 shrink-0">
                     <span class="text-sm font-bold text-rose-700 mr-1">{{ payment.remaining_amount|brl }}</span>
+                    {% if rbac_can_write %}
                     <a href="{% url 'promissory-settle' payment.pk %}" class="rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-500">Baixar</a>
                     {% if payment.loan.debtor.whatsapp %}
                     <a href="{% url 'promissory-whatsapp' payment.pk %}" target="_blank" rel="noopener noreferrer" class="rounded-lg border border-emerald-200 px-2 py-1 text-xs font-semibold text-emerald-700 hover:bg-emerald-50">WA</a>
+                    {% endif %}
                     {% endif %}
                 </div>
             </div>
@@ -365,7 +377,9 @@
                 </div>
                 <div class="flex items-center gap-2 shrink-0">
                     <span class="text-sm font-bold text-slate-900">{{ payment.remaining_amount|brl }}</span>
+                    {% if rbac_can_write %}
                     <a href="{% url 'promissory-settle' payment.pk %}" class="rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100">Baixar</a>
+                    {% endif %}
                 </div>
             </div>
             {% empty %}
@@ -376,7 +390,11 @@
 </div>
 
 {% if not stats.total_active_loans and not stats.pending_proposals_count and not has_debtors %}
-    {% url 'customers:client_create' as create_client_url %}
-    {% include 'components/empty_state.html' with title='Sua carteira está pronta para operar!' description='Comece cadastrando seu primeiro cliente (sacado), configure a bonificação para bons pagantes e emita seu primeiro borderô.' cta_url=create_client_url cta_label='Cadastrar primeiro cliente' %}
+    {% if rbac_can_write %}
+        {% url 'customers:client_create' as create_client_url %}
+        {% include 'components/empty_state.html' with title='Sua carteira está pronta para operar!' description='Comece cadastrando seu primeiro cliente (sacado), configure a bonificação para bons pagantes e emita seu primeiro borderô.' cta_url=create_client_url cta_label='Cadastrar primeiro cliente' %}
+    {% else %}
+        {% include 'components/empty_state.html' with title='Carteira sem operações no momento' description='Nenhuma operação ou cliente foi registrado nesta carteira até agora.' %}
+    {% endif %}
 {% endif %}
 {% endblock %}

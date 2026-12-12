@@ -483,3 +483,295 @@ class SeedDemoCommandTest(TestCase):
         self.assertTrue(Loan.objects.filter(company=demo, status=Loan.STATUS_OVERDUE).exists())
         self.assertTrue(Loan.objects.filter(company=demo, status=Loan.STATUS_PAID).exists())
         self.assertEqual(Debtor.objects.filter(company=calm).count(), 1)
+
+
+class SharkAdvisorV2Test(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.addCleanup(cache.clear)
+        self.owner = User.objects.create_user(username='shark2_owner', password='password123')
+        self.viewer = User.objects.create_user(username='shark2_viewer', password='password123')
+        self.operator = User.objects.create_user(username='shark2_operator', password='password123')
+        self.company_a = Company.objects.create(name='Carteira Tubarão 2.0 A')
+        self.company_b = Company.objects.create(name='Carteira Tubarão 2.0 B')
+        CompanyMembership.objects.create(
+            user=self.owner, company=self.company_a, role=CompanyMembership.ROLE_OWNER
+        )
+        CompanyMembership.objects.create(
+            user=self.viewer, company=self.company_a, role=CompanyMembership.ROLE_VIEWER
+        )
+        CompanyMembership.objects.create(
+            user=self.operator, company=self.company_a, role=CompanyMembership.ROLE_OPERATOR
+        )
+        CompanyMembership.objects.create(
+            user=self.owner, company=self.company_b, role=CompanyMembership.ROLE_OWNER
+        )
+
+    def _login_as(self, username: str, company: Company | None = None) -> Client:
+        client = Client()
+        client.login(username=username, password='password123')
+        session = client.session
+        session['current_company_id'] = (company or self.company_a).id
+        session.save()
+        return client
+
+    def test_actionable_whatsapp_cta_and_rbac_cta_sanitization(self):
+        from apps.loans.models import CollectionInteraction
+        from apps.loans.services.collections import CollectionService
+
+        today = date.today()
+        debtor_wa = Debtor.objects.create(
+            company=self.company_a,
+            name='Sacado Com WhatsApp',
+            whatsapp='11998887766',
+            trust_score=500,
+        )
+        loan_overdue = emit_bordero_directly(
+            company=self.company_a,
+            debtor=debtor_wa,
+            user=self.owner,
+            amount_borrowed=Decimal('600.00'),
+            interest_rate=Decimal('0.00'),
+            num_installments=1,
+            loan_date=today - timedelta(days=40),
+            first_payment_date=today - timedelta(days=6),
+        )
+        np_overdue = loan_overdue.payments.first()
+        CollectionService.record_interaction(
+            company=self.company_a,
+            debtor=debtor_wa,
+            payment=np_overdue,
+            channel=CollectionInteraction.CHANNEL_WHATSAPP,
+            outcome=CollectionInteraction.OUTCOME_PROMISED,
+            promised_date=today - timedelta(days=1),
+            promised_amount=Decimal('600.00'),
+            user=self.owner,
+        )
+        create_proposal(
+            company=self.company_a,
+            debtor=debtor_wa,
+            amount_borrowed=Decimal('300.00'),
+            interest_rate=Decimal('5.00'),
+            num_installments=1,
+            loan_date=today,
+            first_payment_date=today + timedelta(days=30),
+        )
+
+        # Owner vê "Cobrar WA" acionável nos alertas críticos e link de revisão de pedido
+        owner_data = self._login_as('shark2_owner').get(reverse('shark:briefing')).json()
+        expected_wa_url = reverse('promissory-whatsapp', args=(np_overdue.pk,))
+        overdue_msg = next(m for m in owner_data['messages'] if m['category'] == 'overdue')
+        self.assertEqual(overdue_msg['secondary_cta_label'], 'Cobrar WA')
+        self.assertEqual(overdue_msg['secondary_cta_url'], expected_wa_url)
+        self.assertTrue(overdue_msg['secondary_cta_external'])
+
+        ptp_msg = next(m for m in owner_data['messages'] if m['category'] == 'promise_broken')
+        self.assertEqual(ptp_msg['secondary_cta_label'], 'Cobrar WA')
+        self.assertEqual(ptp_msg['secondary_cta_url'], expected_wa_url)
+
+        # Viewer não recebe CTA de escrita ("Cobrar WA") nem links manage-only (/analisar/, /novo/)
+        viewer_data = self._login_as('shark2_viewer').get(reverse('shark:briefing')).json()
+        loan_create_url = reverse('loan-create')
+        for msg in viewer_data['messages']:
+            self.assertEqual(msg.get('secondary_cta_url', ''), '')
+            self.assertNotIn('/analisar/', msg.get('cta_url', ''))
+            self.assertNotIn(loan_create_url, msg.get('cta_url', ''))
+
+        # Garante que sanitização para viewer NÃO mutou o payload compartilhado em cache
+        owner_after_viewer = self._login_as('shark2_owner').get(reverse('shark:briefing')).json()
+        owner_overdue_2 = next(
+            m for m in owner_after_viewer['messages'] if m['category'] == 'overdue'
+        )
+        self.assertEqual(owner_overdue_2['secondary_cta_url'], expected_wa_url)
+        owner_prop_2 = next(
+            m for m in owner_after_viewer['messages'] if m['category'] == 'proposal'
+        )
+        self.assertIn('/analisar/', owner_prop_2['cta_url'])
+
+        # Sem WhatsApp no sacado -> sem botão "Cobrar WA"
+        debtor_no_wa = Debtor.objects.create(
+            company=self.company_b,
+            name='Sacado Sem WhatsApp',
+            whatsapp='',
+            trust_score=500,
+        )
+        emit_bordero_directly(
+            company=self.company_b,
+            debtor=debtor_no_wa,
+            user=self.owner,
+            amount_borrowed=Decimal('400.00'),
+            interest_rate=Decimal('0.00'),
+            num_installments=1,
+            loan_date=today - timedelta(days=35),
+            first_payment_date=today - timedelta(days=4),
+        )
+        b_data = self._login_as('shark2_owner', company=self.company_b).get(
+            reverse('shark:briefing')
+        ).json()
+        b_overdue = next(m for m in b_data['messages'] if m['category'] == 'overdue')
+        self.assertEqual(b_overdue.get('secondary_cta_url', ''), '')
+
+    def test_portfolio_concentration_alert_thresholds_and_isolation(self):
+        today = date.today()
+        big_debtor = Debtor.objects.create(
+            company=self.company_a, name='Grande Tomador', trust_score=600
+        )
+        small_debtor = Debtor.objects.create(
+            company=self.company_a, name='Pequeno Tomador', trust_score=600
+        )
+
+        # Apenas 1 devedor em aberto (100%) -> NÃO dispara concentração
+        emit_bordero_directly(
+            company=self.company_a,
+            debtor=big_debtor,
+            user=self.owner,
+            amount_borrowed=Decimal('750.00'),
+            interest_rate=Decimal('0.00'),
+            num_installments=1,
+            loan_date=today,
+            first_payment_date=today + timedelta(days=30),
+        )
+        data_one = self._login_as('shark2_owner').get(reverse('shark:briefing')).json()
+        self.assertFalse(data_one['summary']['concentration_alert'])
+        self.assertNotIn('concentration', [m['category'] for m in data_one['messages']])
+
+        # 2º devedor com R$ 250 -> 750/1000 = 75% (> 25%) -> DISPARA concentração
+        emit_bordero_directly(
+            company=self.company_a,
+            debtor=small_debtor,
+            user=self.owner,
+            amount_borrowed=Decimal('250.00'),
+            interest_rate=Decimal('0.00'),
+            num_installments=1,
+            loan_date=today,
+            first_payment_date=today + timedelta(days=30),
+        )
+        data_conc = self._login_as('shark2_owner').get(reverse('shark:briefing')).json()
+        self.assertTrue(data_conc['summary']['concentration_alert'])
+        conc_msg = next(m for m in data_conc['messages'] if m['category'] == 'concentration')
+        self.assertIn('Grande Tomador', conc_msg['text'])
+        self.assertIn('75,0%', conc_msg['text'])
+        self.assertEqual(
+            conc_msg['cta_url'], reverse('customers:client_detail', args=(big_debtor.pk,))
+        )
+
+        # Isolamento multi-tenant: empresa B continua sem alerta de concentração
+        data_b = self._login_as('shark2_owner', company=self.company_b).get(
+            reverse('shark:briefing')
+        ).json()
+        self.assertFalse(data_b['summary']['concentration_alert'])
+
+        # 4 devedores iguais na empresa B (25% cada, NÃO > 25%) -> NÃO dispara
+        for idx in range(4):
+            d = Debtor.objects.create(
+                company=self.company_b, name=f'Equilibrado {idx}', trust_score=600
+            )
+            emit_bordero_directly(
+                company=self.company_b,
+                debtor=d,
+                user=self.owner,
+                amount_borrowed=Decimal('250.00'),
+                interest_rate=Decimal('0.00'),
+                num_installments=1,
+                loan_date=today,
+                first_payment_date=today + timedelta(days=30),
+            )
+        data_b_eq = self._login_as('shark2_owner', company=self.company_b).get(
+            reverse('shark:briefing')
+        ).json()
+        self.assertFalse(data_b_eq['summary']['concentration_alert'])
+
+    def test_renewal_opportunity_and_query_budget_invariant(self):
+        from apps.loans.services.payments import PromissoryPaymentService
+        from apps.shark.services import SharkAdvisorService
+
+        today = date.today()
+        vip = Debtor.objects.create(
+            company=self.company_a,
+            name='VIP Renovável',
+            whatsapp='11977776666',
+            trust_score=860,
+        )
+        loan_paid = emit_bordero_directly(
+            company=self.company_a,
+            debtor=vip,
+            user=self.owner,
+            amount_borrowed=Decimal('1000.00'),
+            interest_rate=Decimal('10.00'),
+            num_installments=1,
+            loan_date=today - timedelta(days=30),
+            first_payment_date=today - timedelta(days=2),
+        )
+        PromissoryPaymentService.settle(
+            payment=loan_paid.payments.first(),
+            received_amount=loan_paid.payments.first().amount,
+            paid_date=today - timedelta(days=2),
+            user=self.owner,
+        )
+
+        # Também adiciona concentração + atraso para validar orçamento <= 6 queries sob carga total
+        d1 = Debtor.objects.create(
+            company=self.company_a, name='Devedor Concentrado', whatsapp='11911112222'
+        )
+        d2 = Debtor.objects.create(company=self.company_a, name='Devedor Menor')
+        emit_bordero_directly(
+            company=self.company_a,
+            debtor=d1,
+            user=self.owner,
+            amount_borrowed=Decimal('900.00'),
+            interest_rate=Decimal('0.00'),
+            num_installments=1,
+            loan_date=today - timedelta(days=40),
+            first_payment_date=today - timedelta(days=5),
+        )
+        emit_bordero_directly(
+            company=self.company_a,
+            debtor=d2,
+            user=self.owner,
+            amount_borrowed=Decimal('100.00'),
+            interest_rate=Decimal('0.00'),
+            num_installments=1,
+            loan_date=today,
+            first_payment_date=today + timedelta(days=20),
+        )
+
+        cache.clear()
+        with CaptureQueriesContext(connection) as ctx:
+            briefing = SharkAdvisorService.build_briefing(self.company_a, reference_date=today)
+
+        self.assertLessEqual(
+            len(ctx), 6, msg=f'Tubarão 2.0 executou {len(ctx)} queries (limite 6)'
+        )
+        for query in ctx.captured_queries:
+            sql_up = query['sql'].upper()
+            if 'COUNT(' not in sql_up and 'SUM(' not in sql_up:
+                self.assertIn(
+                    'LIMIT 1', sql_up, msg=f'Query sem LIMIT 1 no Shark 2.0: {query["sql"]}'
+                )
+
+        self.assertTrue(briefing['summary']['concentration_alert'])
+        self.assertTrue(briefing['summary']['renewal_opportunity'])
+        renewal_msg = next(m for m in briefing['messages'] if m['category'] == 'renewal')
+        self.assertIn('VIP Renovável', renewal_msg['text'])
+        self.assertIn('debtor=', renewal_msg['cta_url'])
+
+        # Operador (não manager) recebe link seguro para ficha do cliente em vez de /loans/create/
+        op_data = self._login_as('shark2_operator').get(reverse('shark:briefing')).json()
+        op_renewal = next(m for m in op_data['messages'] if m['category'] == 'renewal')
+        self.assertEqual(
+            op_renewal['cta_url'], reverse('customers:client_detail', args=(vip.pk,))
+        )
+
+        # Se VIP abrir novo borderô ou for bloqueado, oportunidade desaparece imediatamente
+        emit_bordero_directly(
+            company=self.company_a,
+            debtor=vip,
+            user=self.owner,
+            amount_borrowed=Decimal('200.00'),
+            interest_rate=Decimal('5.00'),
+            num_installments=1,
+            loan_date=today,
+            first_payment_date=today + timedelta(days=30),
+        )
+        after_new = self._login_as('shark2_owner').get(reverse('shark:briefing')).json()
+        self.assertFalse(after_new['summary']['renewal_opportunity'])

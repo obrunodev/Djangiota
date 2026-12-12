@@ -12,14 +12,16 @@
         WhatsApp
     </a>
     {% endif %}
-    {% if not debtor.is_blocked %}
+    {% if rbac_can_write and not debtor.is_blocked %}
     <a href="{% url 'proposal-create' %}?debtor={{ debtor.pk }}" class="inline-flex items-center gap-1.5 rounded-xl bg-abyss-900 px-3.5 py-2 text-sm font-semibold text-white shadow-xs transition hover:bg-abyss-800">
         + Novo pedido
     </a>
     {% endif %}
+    {% if rbac_can_write %}
     <a href="{% url 'customers:client_update' debtor.pk %}" class="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm font-semibold text-slate-700 transition hover:bg-slate-50">
         Editar
     </a>
+    {% endif %}
 </div>
 {% endblock %}
 
@@ -27,12 +29,14 @@
 {% if debtor.is_blocked %}
 <div class="rounded-2xl border border-rose-200 bg-rose-50 px-5 py-3.5 text-sm font-medium text-rose-900 flex items-center justify-between gap-4">
     <span>Este cliente está <strong>bloqueado</strong> para emissão de novos pedidos e borderôs.</span>
+    {% if rbac_can_manage %}
     <form method="post" action="{% url 'customers:client_toggle_block' debtor.pk %}">
         {% csrf_token %}
         <button type="submit" class="rounded-lg bg-white px-3 py-1.5 text-xs font-semibold text-rose-700 border border-rose-200 hover:bg-rose-100">
             Desbloquear
         </button>
     </form>
+    {% endif %}
 </div>
 {% endif %}
 
@@ -70,7 +74,7 @@
         <section class="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-xs">
             <div class="flex items-center justify-between border-b border-slate-100 px-6 py-4">
                 <h2 class="text-sm font-bold text-slate-900">Histórico de Pedidos e Borderôs</h2>
-                {% if not debtor.is_blocked %}
+                {% if rbac_can_manage and not debtor.is_blocked %}
                 <a href="{% url 'loan-create' %}?debtor={{ debtor.pk }}" class="text-xs font-semibold text-emerald-700 hover:text-emerald-600">
                     + Emitir borderô direto
                 </a>
@@ -132,9 +136,15 @@
                             </td>
                             <td class="px-5 py-3.5 text-right">
                                 {% if loan.status == 'pending_approval' %}
-                                    <a href="{% url 'proposal-review' loan.pk %}" class="rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-400">
+                                    {% if rbac_can_manage %}
+                                    <a href="{% url 'proposal-review' loan.pk %}" class="rounded-lg bg-amber-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-800">
                                         Analisar
                                     </a>
+                                    {% else %}
+                                    <a href="{% url 'proposal-list' %}" class="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100">
+                                        Ver pedidos
+                                    </a>
+                                    {% endif %}
                                 {% else %}
                                     <a href="{% url 'loan-detail' loan.pk %}" class="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100">
                                         Ver borderô
@@ -202,6 +212,7 @@
                     <h2 class="text-sm font-bold text-slate-900">Timeline de Cobrança &amp; Promessas</h2>
                     <p class="text-xs text-slate-500">Histórico de lembretes WhatsApp, ligações e acordos verbais com {{ debtor.name }}</p>
                 </div>
+                {% if rbac_can_write %}
                 <a
                     href="{% url 'collection-interaction-create' %}?debtor={{ debtor.pk }}&next={{ request.get_full_path|urlencode }}"
                     hx-get="{% url 'collection-interaction-create' %}?modal=1&debtor={{ debtor.pk }}&next={{ request.get_full_path|urlencode }}"
@@ -211,6 +222,7 @@
                 >
                     + Registrar contato / promessa
                 </a>
+                {% endif %}
             </div>
             {% include 'loans/partials/collection_timeline_items.html' with interactions=collection_interactions %}
         </section>
@@ -235,6 +247,7 @@
                         RG/CNH, comprovante de residência, selfie e contratos assinados com acesso restrito à carteira.
                     </p>
                 </div>
+                {% if rbac_can_write %}
                 <button
                     type="button"
                     @click="showUpload = !showUpload"
@@ -244,9 +257,11 @@
                 >
                     <span x-text="showUpload ? 'Fechar envio' : '+ Anexar documento'">+ Anexar documento</span>
                 </button>
+                {% endif %}
             </div>
 
             <!-- Formulário de Upload KYC -->
+            {% if rbac_can_write %}
             <div id="kyc-upload-panel" x-show="showUpload" x-cloak class="border-b border-slate-100 bg-slate-50/70 px-6 py-5">
                 <form
                     method="post"
@@ -280,6 +295,7 @@
                     </div>
                 </form>
             </div>
+            {% endif %}
 
             {% if kyc_documents %}
             <div class="divide-y divide-slate-100">
@@ -318,6 +334,7 @@
                         >
                             Baixar
                         </a>
+                        {% if rbac_can_write %}
                         <button
                             type="button"
                             x-data
@@ -333,13 +350,18 @@
                         >
                             Excluir
                         </button>
+                        {% endif %}
                     </div>
                 </article>
                 {% endfor %}
             </div>
             {% else %}
             <p class="px-6 py-8 text-center text-sm text-slate-500">
+                {% if rbac_can_write %}
                 Nenhum documento KYC anexado para este cliente ainda. Clique em <strong>+ Anexar documento</strong> para armazenar RG/CNH, comprovante de residência ou contrato assinado com segurança.
+                {% else %}
+                Nenhum documento KYC anexado para este cliente até o momento.
+                {% endif %}
             </p>
             {% endif %}
         </section>
@@ -380,12 +402,15 @@
             <div class="rounded-xl border {% if bonus_sample.eligible %}border-emerald-200 bg-emerald-50/70 text-emerald-900{% else %}border-slate-200 bg-slate-50 text-slate-600{% endif %} p-3.5 text-xs">
                 <div class="flex items-center justify-between gap-2">
                     <span class="font-bold">Bonificação de juros</span>
+                    {% if rbac_is_owner %}
                     <a href="{% url 'customers:bonus_policy' %}" class="font-semibold underline">Configurar</a>
+                    {% endif %}
                 </div>
                 <p class="mt-1 leading-relaxed">{{ bonus_sample.reason }}</p>
             </div>
 
             <!-- Ajuste Manual Auditado -->
+            {% if rbac_can_manage %}
             <div class="border-t border-slate-100 pt-3">
                 <button
                     type="button"
@@ -410,15 +435,18 @@
                     </button>
                 </form>
             </div>
+            {% endif %}
         </section>
 
         <!-- Limite de Crédito & Exposição -->
         <section aria-label="Limite de crédito e exposição" class="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-xs space-y-3.5">
             <div class="flex flex-wrap items-center justify-between gap-2">
                 <h2 class="text-sm font-bold text-slate-900">Limite de Crédito</h2>
+                {% if rbac_can_write %}
                 <a href="{% url 'customers:client_update' debtor.pk %}" class="inline-flex min-h-[40px] sm:min-h-0 items-center text-xs font-semibold text-emerald-700 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 rounded">
                     {% if credit_eval and credit_eval.effective_limit is not None %}Ajustar →{% else %}Definir →{% endif %}
                 </a>
+                {% endif %}
             </div>
 
             {% if credit_eval and credit_eval.effective_limit is not None %}
@@ -496,6 +524,7 @@
                 {% endif %}
             </dl>
 
+            {% if rbac_can_manage %}
             <div class="pt-4 border-t border-slate-100 flex items-center justify-between gap-2">
                 <form method="post" action="{% url 'customers:client_toggle_block' debtor.pk %}">
                     {% csrf_token %}
@@ -507,6 +536,7 @@
                     Excluir cadastro
                 </a>
             </div>
+            {% endif %}
         </section>
     </div>
 </div>

@@ -5,7 +5,7 @@
     </label>
     {{ field }}
     {% if help_text or field.help_text %}
-    <p class="text-xs text-slate-500">{{ help_text|default:field.help_text }}</p>
+    <div id="{{ field.id_for_label }}_helptext" class="form-help-text text-xs leading-relaxed text-slate-600">{{ help_text|default:field.help_text }}</div>
     {% endif %}
     {% if field.errors %}
     <ul role="alert" class="space-y-0.5 text-xs font-medium text-rose-600">

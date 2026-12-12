@@ -7,7 +7,7 @@
 
 {% block page_actions %}
 <div class="flex flex-wrap items-center gap-2">
-    {% if payment.is_open and debtor.whatsapp %}
+    {% if rbac_can_write and payment.is_open and debtor.whatsapp %}
     <a
         href="{% url 'promissory-whatsapp' payment.pk %}"
         target="_blank"
@@ -34,6 +34,7 @@
             <p class="mt-0.5">Borderô {{ loan.display_code }} • Vencimento {{ payment.due_date|date:"d/m/Y" }} • Saldo {{ payment.remaining_amount|brl }}</p>
         </div>
 
+        {% if rbac_can_write %}
         <form
             method="post"
             action="{% url 'collection-interaction-create' %}"
@@ -62,6 +63,7 @@
                 </button>
             </div>
         </form>
+        {% endif %}
     </section>
 
     <section class="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-xs">

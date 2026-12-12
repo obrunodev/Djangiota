@@ -5,10 +5,12 @@
 {% block page_title %}Pedidos de Empréstimo{% endblock %}
 
 {% block page_actions %}
+{% if rbac_can_write %}
 <a href="{% url 'proposal-create' %}" class="inline-flex items-center gap-2 rounded-xl bg-amber-600 px-4 py-2 text-sm font-semibold text-white shadow-xs transition hover:bg-amber-500">
     <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m7.5-7.5h-15"/></svg>
     Novo pedido
 </a>
+{% endif %}
 {% endblock %}
 
 {% block content %}
@@ -82,6 +84,7 @@
                 {% endif %}
             </div>
 
+            {% if rbac_can_manage %}
             <div class="flex items-center gap-2">
                 {% if tab != 'rejected' %}
                 <a href="{% url 'proposal-review' proposal.pk %}" class="rounded-xl bg-abyss-900 px-4 py-2 text-sm font-semibold text-white shadow-xs transition hover:bg-abyss-800">
@@ -93,6 +96,7 @@
                 </a>
                 {% endif %}
             </div>
+            {% endif %}
         </div>
     </div>
     {% endfor %}
@@ -103,8 +107,10 @@
     {% url 'proposal-create' as create_proposal_url %}
     {% if tab == 'rejected' %}
         {% include 'components/empty_state.html' with title='Nenhum pedido recusado' description='Os pedidos recusados durante a análise ficarão registrados aqui para consulta.' %}
-    {% else %}
+    {% elif rbac_can_write %}
         {% include 'components/empty_state.html' with title='Nenhum pedido pendente de aprovação' description='Registre solicitações de empréstimo para analisá-las antes de formalizar o borderô e emitir notas promissórias.' cta_url=create_proposal_url cta_label='Registrar novo pedido' %}
+    {% else %}
+        {% include 'components/empty_state.html' with title='Nenhum pedido pendente de aprovação' description='Não há solicitações pendentes de aprovação nesta carteira no momento.' %}
     {% endif %}
 {% endif %}
 {% endblock %}

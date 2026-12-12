@@ -1,0 +1,44 @@
+{% extends 'base.html' %}
+
+{% block title %}Acesso restrito — Djangiota{% endblock %}
+{% block page_eyebrow %}Permissão necessária{% endblock %}
+{% block page_title %}Acesso restrito{% endblock %}
+
+{% block content %}
+<div class="mx-auto max-w-xl rounded-2xl border border-rose-200/80 bg-white p-6 sm:p-8 shadow-xs text-center space-y-4">
+    <div class="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-rose-50 text-rose-700 ring-1 ring-rose-200">
+        <svg class="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke-width="1.8" stroke="currentColor" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M16.5 10.5V6.75a4.5 4.5 0 10-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 002.25-2.25v-6.75a2.25 2.25 0 00-2.25-2.25H6.75a2.25 2.25 0 00-2.25 2.25v6.75a2.25 2.25 0 002.25 2.25z" />
+        </svg>
+    </div>
+    <div>
+        <h2 class="text-lg font-extrabold text-slate-900">Você não tem permissão para esta ação</h2>
+        <p class="mt-1.5 text-sm text-slate-600 leading-relaxed">
+            {% if exception %}
+                {{ exception }}
+            {% else %}
+                Seu perfil atual nesta carteira não permite acessar ou executar esta operação.
+            {% endif %}
+        </p>
+        {% if current_membership_role_label %}
+        <p class="mt-2 text-xs font-semibold text-slate-600">
+            Perfil atual na carteira: <span class="rounded-full bg-slate-100 px-2.5 py-0.5 text-slate-800">{{ current_membership_role_label }}</span>
+        </p>
+        {% endif %}
+    </div>
+    <div class="flex flex-wrap items-center justify-center gap-2 pt-2">
+        <a
+            href="{% url 'loan-dashboard' %}"
+            class="inline-flex min-h-[40px] items-center justify-center rounded-xl bg-abyss-900 px-4 py-2 text-sm font-semibold text-white shadow-xs transition hover:bg-abyss-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-700"
+        >
+            Voltar ao Dashboard
+        </a>
+        <a
+            href="{% url 'users:company_list' %}"
+            class="inline-flex min-h-[40px] items-center justify-center rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400"
+        >
+            Minhas empresas
+        </a>
+    </div>
+</div>
+{% endblock %}
