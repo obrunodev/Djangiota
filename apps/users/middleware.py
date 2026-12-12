@@ -3,17 +3,23 @@ from django.utils.functional import SimpleLazyObject
 
 def get_current_company(request):
     if not request.user.is_authenticated:
+        request._user_companies = []
+        return None
+
+    companies = list(request.user.companies.select_related('bonus_policy').all())
+    request._user_companies = companies
+    if not companies:
         return None
 
     company_id = request.session.get('current_company_id')
-    if company_id:
-        company = request.user.companies.filter(pk=company_id).first()
-        if company:
-            return company
+    if company_id is not None:
+        company_id_str = str(company_id)
+        for company in companies:
+            if str(company.pk) == company_id_str:
+                return company
 
-    first_company = request.user.companies.first()
-    if first_company:
-        request.session['current_company_id'] = first_company.id
+    first_company = companies[0]
+    request.session['current_company_id'] = first_company.id
     return first_company
 
 

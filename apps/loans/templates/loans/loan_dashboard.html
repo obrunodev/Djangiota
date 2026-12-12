@@ -140,7 +140,7 @@
                 <h2 class="text-sm font-bold text-slate-900">Radar de Confiança</h2>
                 <p class="text-xs text-slate-500">
                     Bonificação:
-                    {% if bonus_policy.is_enabled %}
+                    {% if bonus_policy and bonus_policy.is_enabled %}
                         <span class="font-semibold text-emerald-700">Ativa</span>
                     {% else %}
                         <span class="font-semibold text-slate-500">Desativada</span>
@@ -244,7 +244,7 @@
     </section>
 </div>
 
-{% if not active_loans and not pending_proposals and not total_debtors_count %}
+{% if not stats.total_active_loans and not stats.pending_proposals_count and not has_debtors %}
     {% url 'customers:client_create' as create_client_url %}
     {% include 'components/empty_state.html' with title='Sua carteira está pronta para operar!' description='Comece cadastrando seu primeiro cliente (sacado), configure a bonificação para bons pagantes e emita seu primeiro borderô.' cta_url=create_client_url cta_label='Cadastrar primeiro cliente' %}
 {% endif %}

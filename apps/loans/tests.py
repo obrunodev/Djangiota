@@ -11,7 +11,7 @@ from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 
-from apps.customers.models import Debtor
+from apps.customers.models import CompanyBonusPolicy, Debtor
 from apps.customers.services.bonus_policy import BonusPolicyService
 from apps.shark.services import SharkAdvisorService
 from apps.users.models import Company, CompanyMembership
@@ -850,3 +850,155 @@ class BorderoProposalAndPromissoryFlowTest(TestCase):
             ],
             0,
         )
+
+    def test_dashboard_uses_truncmonth_sql_aggregates_and_stays_under_12_queries(self):
+        self.client.login(username='credor_a', password='password123')
+        session = self.client.session
+        session['current_company_id'] = self.company_a.id
+        session.save()
+        today = timezone.localdate()
+
+        # Popula carteira rica: VIP + risco, atrasado, vencendo em 3 dias, pago no mês e proposta
+        vip = Debtor.objects.create(company=self.company_a, name='VIP Dash', trust_score=880)
+        risk = Debtor.objects.create(company=self.company_a, name='Risco Dash', trust_score=250)
+
+        overdue_loan = emit_bordero_directly(
+            company=self.company_a,
+            debtor=risk,
+            user=self.user_a,
+            amount_borrowed=Decimal('600.00'),
+            interest_rate=Decimal('10.00'),
+            interest_type=Loan.INTEREST_FIXED_PERCENT,
+            num_installments=2,
+            loan_date=today - timedelta(days=40),
+            first_payment_date=today - timedelta(days=10),
+        )
+        # Quita 1ª parcela de loan_a hoje e cria outra vencendo em 3 dias
+        np_paid = self.loan_a.payments.order_by('installment_number').first()
+        PromissoryPaymentService.settle(
+            payment=np_paid,
+            received_amount=np_paid.amount,
+            paid_date=today,
+            user=self.user_a,
+        )
+        emit_bordero_directly(
+            company=self.company_a,
+            debtor=vip,
+            user=self.user_a,
+            amount_borrowed=Decimal('400.00'),
+            interest_rate=Decimal('10.00'),
+            interest_type=Loan.INTEREST_FIXED_PERCENT,
+            num_installments=1,
+            loan_date=today,
+            first_payment_date=today + timedelta(days=3),
+        )
+        create_proposal(
+            company=self.company_a,
+            debtor=vip,
+            amount_borrowed=Decimal('900.00'),
+            interest_rate=Decimal('8.00'),
+            num_installments=2,
+            loan_date=today,
+            first_payment_date=today + timedelta(days=30),
+        )
+
+        # Primeira visita aquece o throttle de sync; segunda mede o estado estável
+        self.assertEqual(self.client.get(reverse('loan-dashboard')).status_code, 200)
+        with CaptureQueriesContext(connection) as ctx:
+            resp = self.client.get(reverse('loan-dashboard'))
+
+        self.assertEqual(resp.status_code, 200)
+        self.assertLessEqual(
+            len(ctx), 12, msg=f'Dashboard executou {len(ctx)} queries (limite 12)'
+        )
+        writes = [
+            q['sql']
+            for q in ctx.captured_queries
+            if q['sql'].lstrip().upper().startswith(('INSERT', 'UPDATE', 'DELETE'))
+        ]
+        self.assertEqual(writes, [])
+
+        stats = resp.context['stats']
+        # Abertos: loan_a NP2 (550) + overdue_loan NP1/NP2 (660) + vip_loan (440) = 1650.00
+        self.assertEqual(stats['capital_on_street'], Decimal('1650.00'))
+        self.assertEqual(stats['overdue_count'], 1)
+        self.assertEqual(
+            stats['overdue_total'],
+            overdue_loan.payments.order_by('due_date').first().remaining_amount,
+        )
+        self.assertEqual(stats['received_this_month'], Decimal('550.00'))
+        self.assertEqual(stats['total_paid'], Decimal('550.00'))
+        self.assertEqual(stats['pending_proposals_count'], 1)
+        self.assertEqual(stats['pending_volume'], Decimal('900.00'))
+        self.assertEqual(stats['total_active_loans'], 3)
+        self.assertEqual(resp.context['nav_pending_proposals_count'], 1)
+        self.assertEqual(resp.context['nav_overdue_promissories_count'], 1)
+
+        chart_months = resp.context['chart_months']
+        self.assertEqual(len(chart_months), 6)
+        current_month_entry = next(m for m in chart_months if m['is_current'])
+        self.assertEqual(current_month_entry['received'], Decimal('550.00'))
+        self.assertEqual(len(resp.context['top_good_payers']), 1)
+        self.assertEqual(len(resp.context['risk_debtors']), 1)
+        # Dashboard GET nunca cria CompanyBonusPolicy no banco
+        self.assertIsNone(resp.context['bonus_policy'])
+        self.assertFalse(CompanyBonusPolicy.objects.filter(company=self.company_a).exists())
+
+        # Pagamento sujo de borderô cancelado não infla expected_by_month
+        dirty_cancelled = emit_bordero_directly(
+            company=self.company_a,
+            debtor=vip,
+            user=self.user_a,
+            amount_borrowed=Decimal('777.00'),
+            interest_rate=Decimal('0.00'),
+            num_installments=1,
+            loan_date=today,
+            first_payment_date=today,
+        )
+        Loan.objects.filter(pk=dirty_cancelled.pk).update(status=Loan.STATUS_CANCELLED)
+        resp_after_dirty = self.client.get(reverse('loan-dashboard'))
+        current_after_dirty = next(
+            m for m in resp_after_dirty.context['chart_months'] if m['is_current']
+        )
+        self.assertEqual(current_after_dirty['expected'], current_month_entry['expected'])
+
+        # Promissória com status OVERDUE e due_date nos próximos 7 dias não duplica em upcoming
+        weird_overdue = emit_bordero_directly(
+            company=self.company_a,
+            debtor=vip,
+            user=self.user_a,
+            amount_borrowed=Decimal('250.00'),
+            interest_rate=Decimal('0.00'),
+            num_installments=1,
+            loan_date=today,
+            first_payment_date=today + timedelta(days=2),
+        )
+        weird_np = weird_overdue.payments.first()
+        LoanPayment.objects.filter(pk=weird_np.pk).update(status=LoanPayment.STATUS_OVERDUE)
+        resp_weird = self.client.get(reverse('loan-dashboard'))
+        upcoming_ids = [p.pk for p in resp_weird.context['upcoming_payments']]
+        overdue_ids = [p.pk for p in resp_weird.context['overdue_payments']]
+        self.assertIn(weird_np.pk, overdue_ids)
+        self.assertNotIn(weird_np.pk, upcoming_ids)
+
+        # Carteira nova vazia: empty state, bonus_policy=None, <=12 queries, 0 writes
+        empty_company = Company.objects.create(name='Carteira Nova Vazia')
+        CompanyMembership.objects.create(user=self.user_a, company=empty_company, role='owner')
+        session = self.client.session
+        session['current_company_id'] = str(empty_company.id)  # testa coerção string/int
+        session.save()
+
+        self.assertEqual(self.client.get(reverse('loan-dashboard')).status_code, 200)
+        with CaptureQueriesContext(connection) as empty_ctx:
+            empty_resp = self.client.get(reverse('loan-dashboard'))
+        self.assertEqual(empty_resp.status_code, 200)
+        self.assertLessEqual(len(empty_ctx), 12)
+        self.assertFalse(empty_resp.context['has_debtors'])
+        self.assertIsNone(empty_resp.context['bonus_policy'])
+        self.assertContains(empty_resp, 'Sua carteira está pronta para operar!')
+
+        # Ao cadastrar apenas um cliente com score neutro (500), empty state desaparece
+        Debtor.objects.create(company=empty_company, name='Neutro', trust_score=500)
+        neutral_resp = self.client.get(reverse('loan-dashboard'))
+        self.assertTrue(neutral_resp.context['has_debtors'])
+        self.assertNotContains(neutral_resp, 'Sua carteira está pronta para operar!')
