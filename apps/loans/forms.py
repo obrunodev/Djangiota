@@ -305,6 +305,11 @@ class PromissorySettleForm(forms.Form):
             }
         ),
     )
+    idempotency_token = forms.CharField(
+        required=False,
+        max_length=64,
+        widget=forms.HiddenInput(),
+    )
 
     def clean_late_fee_amount(self):
         return self.cleaned_data.get('late_fee_amount') or Decimal('0.00')

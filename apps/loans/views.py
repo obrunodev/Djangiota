@@ -1,3 +1,4 @@
+import secrets
 from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
@@ -9,11 +10,13 @@ from django.http import HttpResponseRedirect
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse, reverse_lazy
 from django.utils import timezone
+from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_POST
 from django.views.generic import DeleteView, DetailView, ListView, UpdateView
 
 from apps.customers.models import CompanyBonusPolicy, Debtor
 from apps.customers.services.bonus_policy import BonusPolicyService
+from apps.users.cache import invalidate_company_caches
 from apps.users.mixins import (
     CompanyScopedQuerysetMixin,
     PrecountedPaginator,
@@ -38,7 +41,11 @@ from .services.operations import (
     regenerate_unpaid_promissories,
     reject_proposal,
 )
-from .services.payments import PromissoryPaymentService, ensure_overdue_synced
+from .services.payments import (
+    DuplicateSettlementError,
+    PromissoryPaymentService,
+    ensure_overdue_synced,
+)
 from .utils.currency_words import currency_to_words_ptbr, date_to_words_ptbr
 
 # ---------------------------------------------------------------------------
@@ -593,6 +600,8 @@ class LoanUpdateView(CompanyScopedQuerysetMixin, UpdateView):
             loan.save()
             if loan.status != Loan.STATUS_PENDING_APPROVAL:
                 regenerate_unpaid_promissories(loan)
+            else:
+                invalidate_company_caches(loan.company_id)
             messages.success(
                 self.request,
                 f'Borderô {loan.display_code} atualizado com sucesso!',
@@ -645,8 +654,11 @@ class LoanDeleteView(CompanyScopedQuerysetMixin, DeleteView):
             )
             return redirect('loan-detail', pk=self.object.pk)
         code = self.object.display_code
+        company_id = self.object.company_id
         messages.success(self.request, f'{code} excluído com sucesso.')
-        return super().form_valid(form)
+        response = super().form_valid(form)
+        invalidate_company_caches(company_id)
+        return response
 
 
 @company_required
@@ -782,6 +794,7 @@ def promissory_list(request):
 
 
 @company_required
+@never_cache
 def promissory_settle(request, pk):
     """Baixa individual (total ou parcial) de uma Nota Promissória."""
     company = resolve_current_company(request)
@@ -813,7 +826,15 @@ def promissory_settle(request, pk):
                     payment_method=cd['payment_method'],
                     notes=cd['notes'],
                     user=request.user,
+                    idempotency_key=cd.get('idempotency_token') or None,
                 )
+            except DuplicateSettlementError:
+                messages.info(
+                    request,
+                    f'A baixa da Nota Promissória {payment.display_code} já foi registrada ou '
+                    'está em processamento. Confira o saldo atualizado abaixo.',
+                )
+                return redirect('loan-detail', pk=payment.loan_id)
             except ValidationError as exc:
                 form.add_error(None, exc.message if hasattr(exc, 'message') else str(exc))
             else:
@@ -851,6 +872,7 @@ def promissory_settle(request, pk):
                 'late_fee_amount': initial_fee,
                 'discount_amount': payment.discount_amount,
                 'payment_method': payment.payment_method or LoanPayment.METHOD_PIX,
+                'idempotency_token': secrets.token_urlsafe(16),
             }
         )
 

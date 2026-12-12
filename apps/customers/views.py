@@ -19,6 +19,7 @@ from django.utils import timezone
 from django.views.decorators.http import require_POST
 
 from apps.loans.models import Loan, LoanPayment, LoanPaymentQuerySet
+from apps.users.cache import invalidate_company_caches
 from apps.users.mixins import PrecountedPaginator, company_required, resolve_current_company
 
 from .forms import (
@@ -257,6 +258,7 @@ def debtor_update(request, pk):
     form = DebtorForm(request.POST or None, instance=debtor, company=company)
     if request.method == 'POST' and form.is_valid():
         form.save()
+        invalidate_company_caches(company.id)
         messages.success(request, f'Dados de "{debtor.name}" atualizados com sucesso!')
         return redirect('customers:client_detail', pk=debtor.pk)
 
@@ -308,6 +310,7 @@ def debtor_delete(request, pk):
                 f'Não é possível excluir "{name}" pois existem operações vinculadas.',
             )
             return redirect('customers:client_detail', pk=debtor.pk)
+        invalidate_company_caches(company.id)
         messages.success(request, f'Cliente "{name}" excluído com sucesso.')
         return redirect('customers:client_list')
 

@@ -30,8 +30,17 @@
     </section>
 
     <section class="rounded-2xl border border-slate-200/80 bg-white p-6 sm:p-8 shadow-xs">
-        <form method="post" class="space-y-5" novalidate>
+        <form
+            method="post"
+            class="space-y-5"
+            novalidate
+            x-data="{ submitting: false }"
+            @pageshow.window="submitting = false"
+            @submit="if (submitting) { $event.preventDefault(); return; } submitting = true"
+            :aria-busy="submitting.toString()"
+        >
             {% csrf_token %}
+            {{ form.idempotency_token }}
 
             {% if form.non_field_errors %}
             <div class="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-medium text-rose-800">
@@ -53,10 +62,20 @@
             {% include 'components/form_field.html' with field=form.notes %}
 
             <div class="flex flex-wrap items-center gap-3 border-t border-slate-100 pt-5">
-                <button type="submit" class="rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white shadow-xs transition hover:bg-emerald-500">
-                    Confirmar baixa
+                <button
+                    type="submit"
+                    :disabled="submitting"
+                    :aria-busy="submitting.toString()"
+                    class="inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white shadow-xs transition hover:bg-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-75 disabled:hover:bg-emerald-600"
+                >
+                    <svg x-show="submitting" x-cloak aria-hidden="true" class="h-4 w-4 animate-spin text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                        <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                        <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path>
+                    </svg>
+                    <span x-show="!submitting">Confirmar baixa</span>
+                    <span x-show="submitting" x-cloak>Registrando baixa...</span>
                 </button>
-                <a href="{% url 'loan-detail' loan.pk %}" class="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50">
+                <a href="{% url 'loan-detail' loan.pk %}" class="inline-flex items-center justify-center rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 focus-visible:ring-offset-2">
                     Cancelar
                 </a>
             </div>

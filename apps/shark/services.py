@@ -7,6 +7,11 @@ from django.utils import timezone
 
 from apps.customers.models import Debtor, TrustScoreEvent
 from apps.loans.models import Loan, LoanPayment
+from apps.users.cache import (
+    get_cached_shark_briefing,
+    get_company_cache_version,
+    set_cached_shark_briefing,
+)
 
 
 def _fmt_brl(value: Decimal | None) -> str:
@@ -19,16 +24,7 @@ class SharkAdvisorService:
     """Motor de inteligência que gera o briefing de pendências para o Avatar do Tubarão."""
 
     @classmethod
-    def build_briefing(
-        cls,
-        company,
-        *,
-        dismissed_ids: set[str] | None = None,
-        reference_date: date | None = None,
-    ) -> dict:
-        today = reference_date or timezone.localdate()
-        dismissed = dismissed_ids or set()
-
+    def _compute_raw_briefing(cls, company, today: date) -> dict:
         messages_list: list[dict] = []
 
         # 1) Notas Promissórias Atrasadas (Prioridade Crítica)
@@ -226,6 +222,37 @@ class SharkAdvisorService:
                     'cta_url': reverse('customers:client_detail', args=(recent_upgrade.debtor_id,)),
                 }
             )
+
+        return {
+            'messages_list': messages_list,
+            'overdue_count': overdue_count,
+            'overdue_total': str(overdue_total),
+            'pending_proposals_count': pending_proposals_count,
+            'due_today_count': due_today_count,
+        }
+
+    @classmethod
+    def build_briefing(
+        cls,
+        company,
+        *,
+        dismissed_ids: set[str] | None = None,
+        reference_date: date | None = None,
+    ) -> dict:
+        today = reference_date or timezone.localdate()
+        dismissed = dismissed_ids or set()
+
+        cache_ver = get_company_cache_version(company.pk)
+        raw = get_cached_shark_briefing(company.pk, today, version=cache_ver)
+        if raw is None:
+            raw = cls._compute_raw_briefing(company, today)
+            set_cached_shark_briefing(company.pk, today, raw, version=cache_ver)
+
+        messages_list = [dict(m) for m in raw['messages_list']]
+        overdue_count = raw['overdue_count']
+        overdue_total = Decimal(str(raw['overdue_total']))
+        pending_proposals_count = raw['pending_proposals_count']
+        due_today_count = raw['due_today_count']
 
         # Filtra mensagens dispensadas pelo usuário hoje
         visible_messages = [m for m in messages_list if m['id'] not in dismissed]

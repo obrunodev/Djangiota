@@ -1,5 +1,7 @@
 from django.utils.functional import SimpleLazyObject
 
+from .cache import get_company_cache_version
+
 
 def get_current_company(request):
     if not request.user.is_authenticated:
@@ -11,16 +13,21 @@ def get_current_company(request):
     if not companies:
         return None
 
+    selected = None
     company_id = request.session.get('current_company_id')
     if company_id is not None:
         company_id_str = str(company_id)
         for company in companies:
             if str(company.pk) == company_id_str:
-                return company
+                selected = company
+                break
 
-    first_company = companies[0]
-    request.session['current_company_id'] = first_company.id
-    return first_company
+    if selected is None:
+        selected = companies[0]
+        request.session['current_company_id'] = selected.id
+
+    request._company_cache_version = get_company_cache_version(selected.pk)
+    return selected
 
 
 class CurrentCompanyMiddleware:

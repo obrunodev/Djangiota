@@ -15,6 +15,9 @@ class Settings(BaseSettings):
     DB_PASSWORD: Optional[str] = None
     DB_HOST: str = "localhost"
     DB_PORT: int = 5432
+    DB_CONN_MAX_AGE: int = 60
+
+    REDIS_URL: Optional[str] = None
 
     @field_validator("ALLOWED_HOSTS", mode="before")
     @classmethod
@@ -29,7 +32,7 @@ class Settings(BaseSettings):
                 return [host.strip() for host in value.split(",") if host.strip()]
         return value
 
-    @field_validator("DB_NAME", "DB_USER", "DB_PASSWORD", mode="before")
+    @field_validator("DB_NAME", "DB_USER", "DB_PASSWORD", "REDIS_URL", mode="before")
     @classmethod
     def empty_str_to_none(cls, value):
         if isinstance(value, str) and not value.strip():
@@ -43,9 +46,20 @@ class Settings(BaseSettings):
             return 5432
         return value
 
+    @field_validator("DB_CONN_MAX_AGE", mode="before")
+    @classmethod
+    def default_db_conn_max_age(cls, value):
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return 60
+        return value
+
     @property
     def use_postgres(self) -> bool:
         return bool(self.DB_NAME)
+
+    @property
+    def use_redis(self) -> bool:
+        return bool(self.REDIS_URL)
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 

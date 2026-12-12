@@ -6,6 +6,8 @@ from django.db import transaction
 from django.utils import timezone
 
 from apps.loans.models import Loan, LoanPayment
+from apps.users.cache import invalidate_company_caches
+from apps.users.models import Company
 
 from .calculator import (
     BorderoCalculatorService,
@@ -87,6 +89,7 @@ def create_proposal(
         notes=notes,
     )
     loan.save()
+    invalidate_company_caches(company.id)
     return loan
 
 
@@ -143,15 +146,25 @@ def emit_bordero_directly(
         loan.status = Loan.STATUS_OVERDUE
         loan.save(update_fields=['status', 'updated_at'])
 
+    invalidate_company_caches(company.id)
     return loan
 
 
 @transaction.atomic
 def approve_proposal(loan: Loan, *, user, overrides: dict | None = None) -> Loan:
     """Aprova um pedido pendente, atribuindo código BRD e gerando todas as Notas Promissórias."""
-    if loan.status != Loan.STATUS_PENDING_APPROVAL:
+    # Ordem estrita de lock: Company -> Loan (FOR NO KEY UPDATE evita conflito com FK FOR KEY SHARE)
+    Company.objects.select_for_update(no_key=True).filter(pk=loan.company_id).values_list(
+        'pk', flat=True
+    ).first()
+    locked_loan = (
+        Loan.objects.select_for_update(no_key=True, of=('self',))
+        .select_related('company', 'debtor')
+        .get(pk=loan.pk)
+    )
+    if locked_loan.status != Loan.STATUS_PENDING_APPROVAL:
         raise ValidationError('Apenas pedidos pendentes podem ser aprovados.')
-    _validate_debtor_for_credit(loan.company, loan.debtor)
+    _validate_debtor_for_credit(locked_loan.company, locked_loan.debtor)
 
     if overrides:
         allowed_fields = {
@@ -171,52 +184,57 @@ def approve_proposal(loan: Loan, *, user, overrides: dict | None = None) -> Loan
         }
         for field, value in overrides.items():
             if field in allowed_fields and value is not None:
-                setattr(loan, field, value)
+                setattr(locked_loan, field, value)
 
-    if not loan.code:
-        loan.code = generate_bordero_code(loan.company, reference_date=loan.loan_date)
+    if not locked_loan.code:
+        locked_loan.code = generate_bordero_code(
+            locked_loan.company, reference_date=locked_loan.loan_date
+        )
 
-    loan.status = Loan.STATUS_ACTIVE
-    loan.reviewed_by = user
-    loan.reviewed_at = timezone.now()
-    loan.rejection_reason = ''
+    locked_loan.status = Loan.STATUS_ACTIVE
+    locked_loan.reviewed_by = user
+    locked_loan.reviewed_at = timezone.now()
+    locked_loan.rejection_reason = ''
 
-    calc = loan.calculate_interest_and_installments()
-    loan.save()
+    calc = locked_loan.calculate_interest_and_installments()
+    locked_loan.save()
 
-    loan.payments.all().delete()
-    _create_promissories_for_loan(loan, calc.schedule)
+    locked_loan.payments.all().delete()
+    _create_promissories_for_loan(locked_loan, calc.schedule)
 
     if any(item.due_date < timezone.localdate() for item in calc.schedule):
-        loan.status = Loan.STATUS_OVERDUE
-        loan.save(update_fields=['status', 'updated_at'])
+        locked_loan.status = Loan.STATUS_OVERDUE
+        locked_loan.save(update_fields=['status', 'updated_at'])
 
-    return loan
+    invalidate_company_caches(locked_loan.company_id)
+    return locked_loan
 
 
 @transaction.atomic
 def reject_proposal(loan: Loan, *, user, reason: str) -> Loan:
     """Recusa um pedido pendente registrando motivo e auditoria."""
-    if loan.status != Loan.STATUS_PENDING_APPROVAL:
+    locked_loan = Loan.objects.select_for_update(no_key=True).get(pk=loan.pk)
+    if locked_loan.status != Loan.STATUS_PENDING_APPROVAL:
         raise ValidationError('Apenas pedidos pendentes podem ser recusados.')
     clean_reason = (reason or '').strip()
     if not clean_reason:
         raise ValidationError('Informe o motivo da recusa do pedido.')
 
-    loan.status = Loan.STATUS_REJECTED
-    loan.rejection_reason = clean_reason
-    loan.reviewed_by = user
-    loan.reviewed_at = timezone.now()
-    loan.save(
+    locked_loan.status = Loan.STATUS_REJECTED
+    locked_loan.rejection_reason = clean_reason
+    locked_loan.reviewed_by = user
+    locked_loan.reviewed_at = timezone.now()
+    locked_loan.save(
         update_fields=['status', 'rejection_reason', 'reviewed_by', 'reviewed_at', 'updated_at']
     )
-    return loan
+    invalidate_company_caches(locked_loan.company_id)
+    return locked_loan
 
 
 @transaction.atomic
 def cancel_bordero(loan: Loan, *, user, reason: str) -> Loan:
     """Cancela formalmente um borderô em aberto/atraso e suas promissórias não quitadas."""
-    locked_loan = Loan.objects.select_for_update().get(pk=loan.pk)
+    locked_loan = Loan.objects.select_for_update(no_key=True).get(pk=loan.pk)
     if not locked_loan.can_be_cancelled:
         raise ValidationError('Apenas borderôs em aberto ou em atraso podem ser cancelados.')
 
@@ -246,6 +264,7 @@ def cancel_bordero(loan: Loan, *, user, reason: str) -> Loan:
             'updated_at',
         ]
     )
+    invalidate_company_caches(locked_loan.company_id)
     return locked_loan
 
 
@@ -278,3 +297,4 @@ def regenerate_unpaid_promissories(loan: Loan) -> None:
     loan.save()
     loan.payments.all().delete()
     _create_promissories_for_loan(loan, calc.schedule)
+    invalidate_company_caches(loan.company_id)

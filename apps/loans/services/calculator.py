@@ -1,8 +1,11 @@
 import calendar
+import re
 from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 
+from django.db import transaction
+from django.db.models.functions import Length
 from django.utils import timezone
 
 TWO_PLACES = Decimal('0.01')
@@ -50,19 +53,30 @@ def format_promissory_code(
 
 def generate_bordero_code(company, reference_date: date | None = None) -> str:
     from apps.loans.models import Loan
+    from apps.users.models import Company
 
     ref = reference_date or timezone.localdate()
     prefix = f'BRD-{ref.year}-'
-    existing_codes = (
-        Loan.objects.filter(company=company, code__startswith=prefix)
-        .values_list('code', flat=True)
-    )
-    max_seq = 0
-    for code in existing_codes:
-        tail = code.removeprefix(prefix)
-        if tail.isdigit():
-            max_seq = max(max_seq, int(tail))
-    return f'{prefix}{max_seq + 1:04d}'
+    numeric_pattern = rf'^{re.escape(prefix)}[0-9]+$'
+
+    with transaction.atomic():
+        # Serializa a emissão sequencial de códigos por empresa sem bloquear FKs (FOR NO KEY UPDATE)
+        Company.objects.select_for_update(no_key=True).filter(pk=company.pk).values_list(
+            'pk', flat=True
+        ).first()
+        last_code = (
+            Loan.objects.filter(
+                company=company,
+                code__startswith=prefix,
+                code__regex=numeric_pattern,
+            )
+            .annotate(code_len=Length('code'))
+            .order_by('-code_len', '-code')
+            .values_list('code', flat=True)
+            .first()
+        )
+        max_seq = int(last_code.removeprefix(prefix)) if last_code else 0
+        return f'{prefix}{max_seq + 1:04d}'
 
 
 class BorderoCalculatorService:

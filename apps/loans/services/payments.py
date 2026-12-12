@@ -11,9 +11,15 @@ from django.utils import timezone
 
 from apps.customers.services.trust_score import TrustScoreService
 from apps.loans.models import Loan, LoanPayment
+from apps.users.cache import invalidate_company_caches
 
 TWO_PLACES = Decimal('0.01')
 DEFAULT_OVERDUE_SYNC_TTL_SECONDS = 300
+SETTLE_IDEMPOTENCY_TTL_SECONDS = 300
+
+
+class DuplicateSettlementError(ValidationError):
+    """Sinaliza tentativa duplicada de baixa com a mesma chave de idempotência."""
 
 
 def _overdue_sync_cache_key(company_id: int, ref: date) -> str:
@@ -96,8 +102,13 @@ def sync_overdue_for_company(company=None, reference_date: date | None = None) -
     affected_loan_ids.update(partial_overdue_loans.values_list('id', flat=True))
 
     updated_loans = 0
+    affected_company_ids: set[int] = set()
+    if company is not None:
+        affected_company_ids.add(company.pk)
+
     if affected_loan_ids:
         for loan in Loan.objects.filter(id__in=affected_loan_ids):
+            affected_company_ids.add(loan.company_id)
             old_status = loan.status
             sync_bordero_status(loan, reference_date=ref)
             if loan.status != old_status:
@@ -107,6 +118,10 @@ def sync_overdue_for_company(company=None, reference_date: date | None = None) -
         company=company,
         reference_date=ref,
     )
+
+    if updated_payments or updated_loans or applied_penalties:
+        for cid in affected_company_ids:
+            invalidate_company_caches(cid)
 
     return {
         'updated_payments': updated_payments,
@@ -147,8 +162,22 @@ def ensure_overdue_synced(
 class PromissoryPaymentService:
     """Serviço transacional para baixa total, baixa parcial, estorno e pontuação de confiança."""
 
+    @staticmethod
+    def _sync_payment_instance(target: LoanPayment, source: LoanPayment, loan: Loan) -> None:
+        for attr in (
+            'paid_amount',
+            'paid_date',
+            'late_fee_amount',
+            'discount_amount',
+            'payment_method',
+            'notes',
+            'status',
+            'updated_at',
+        ):
+            setattr(target, attr, getattr(source, attr))
+        target.loan = loan
+
     @classmethod
-    @transaction.atomic
     def settle(
         cls,
         *,
@@ -161,84 +190,129 @@ class PromissoryPaymentService:
         notes: str = '',
         user=None,
         on_settled: Callable[[SettlementResult], None] | None = None,
+        idempotency_key: str | None = None,
     ) -> SettlementResult:
-        if payment.loan.status in {
-            Loan.STATUS_CANCELLED,
-            Loan.STATUS_REJECTED,
-            Loan.STATUS_PENDING_APPROVAL,
-        }:
-            raise ValidationError(
-                'Não é possível registrar baixa em uma nota promissória de borderô inativo.'
-            )
-        if payment.status == LoanPayment.STATUS_PAID:
-            raise ValidationError('Esta nota promissória já está quitada.')
-        if payment.status == LoanPayment.STATUS_CANCELLED:
-            raise ValidationError('Não é possível dar baixa em uma nota promissória cancelada.')
-
-        amount_now = Decimal(str(received_amount)).quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
-        if amount_now <= Decimal('0.00'):
-            raise ValidationError('O valor recebido deve ser maior que zero.')
-
-        pay_date = paid_date or timezone.localdate()
-        days_late = max(0, (pay_date - payment.due_date).days)
-
-        if late_fee_amount is not None:
-            fee = Decimal(str(late_fee_amount)).quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
-            if fee < Decimal('0.00'):
-                raise ValidationError('Multa/mora não pode ser negativa.')
-            payment.late_fee_amount = fee
-
-        if discount_amount is not None:
-            disc = Decimal(str(discount_amount)).quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
-            if disc < Decimal('0.00'):
-                raise ValidationError('Desconto não pode ser negativo.')
-            payment.discount_amount = disc
-
-        previous_paid = payment.paid_amount or Decimal('0.00')
-        new_paid_total = (previous_paid + amount_now).quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
-
-        payment.paid_amount = new_paid_total
-        payment.paid_date = pay_date
-        payment.payment_method = payment_method or LoanPayment.METHOD_PIX
-        if notes:
-            payment.notes = (
-                f'{payment.notes}\n{notes}'.strip() if payment.notes else notes.strip()
+        idem_cache_key = (
+            f'djangiota:settle_idem:{payment.pk}:{idempotency_key}' if idempotency_key else None
+        )
+        if idem_cache_key and not cache.add(
+            idem_cache_key, 1, timeout=SETTLE_IDEMPOTENCY_TTL_SECONDS
+        ):
+            raise DuplicateSettlementError(
+                'Esta baixa já foi registrada ou está em processamento.'
             )
 
-        expected = payment.expected_total
-        was_fully_paid = new_paid_total >= expected
-        payment.status = (
-            LoanPayment.STATUS_PAID if was_fully_paid else LoanPayment.STATUS_PARTIALLY_PAID
-        )
-        payment.save()
+        try:
+            with transaction.atomic():
+                # Ordem estrita de lock: Loan -> LoanPayment -> Debtor (FOR NO KEY UPDATE + self)
+                locked_loan = (
+                    Loan.objects.select_for_update(no_key=True, of=('self',))
+                    .select_related('debtor')
+                    .get(pk=payment.loan_id)
+                )
+                locked_payment = LoanPayment.objects.select_for_update(no_key=True).get(
+                    pk=payment.pk
+                )
+                locked_payment.loan = locked_loan
 
-        loan = sync_bordero_status(payment.loan, reference_date=pay_date)
-        base_result = SettlementResult(
-            payment=payment,
-            loan=loan,
-            was_fully_paid=was_fully_paid,
-            loan_fully_paid=loan.status == Loan.STATUS_PAID,
-            amount_received_now=amount_now,
-            days_overdue_at_payment=days_late,
-        )
+                if locked_loan.status in {
+                    Loan.STATUS_CANCELLED,
+                    Loan.STATUS_REJECTED,
+                    Loan.STATUS_PENDING_APPROVAL,
+                }:
+                    raise ValidationError(
+                        'Não é possível registrar baixa em uma nota promissória de borderô inativo.'
+                    )
+                if locked_payment.status == LoanPayment.STATUS_PAID:
+                    raise ValidationError('Esta nota promissória já está quitada.')
+                if locked_payment.status == LoanPayment.STATUS_CANCELLED:
+                    raise ValidationError(
+                        'Não é possível dar baixa em uma nota promissória cancelada.'
+                    )
 
-        trust_events = tuple(
-            TrustScoreService.on_promissory_settled(base_result, user=user)
-        )
-        result = SettlementResult(
-            payment=base_result.payment,
-            loan=base_result.loan,
-            was_fully_paid=base_result.was_fully_paid,
-            loan_fully_paid=base_result.loan_fully_paid,
-            amount_received_now=base_result.amount_received_now,
-            days_overdue_at_payment=base_result.days_overdue_at_payment,
-            trust_events=trust_events,
-        )
+                amount_now = Decimal(str(received_amount)).quantize(
+                    TWO_PLACES, rounding=ROUND_HALF_UP
+                )
+                if amount_now <= Decimal('0.00'):
+                    raise ValidationError('O valor recebido deve ser maior que zero.')
 
-        if on_settled is not None:
-            on_settled(result)
+                pay_date = paid_date or timezone.localdate()
+                days_late = max(0, (pay_date - locked_payment.due_date).days)
 
-        return result
+                if late_fee_amount is not None:
+                    fee = Decimal(str(late_fee_amount)).quantize(
+                        TWO_PLACES, rounding=ROUND_HALF_UP
+                    )
+                    if fee < Decimal('0.00'):
+                        raise ValidationError('Multa/mora não pode ser negativa.')
+                    locked_payment.late_fee_amount = fee
+
+                if discount_amount is not None:
+                    disc = Decimal(str(discount_amount)).quantize(
+                        TWO_PLACES, rounding=ROUND_HALF_UP
+                    )
+                    if disc < Decimal('0.00'):
+                        raise ValidationError('Desconto não pode ser negativo.')
+                    locked_payment.discount_amount = disc
+
+                previous_paid = locked_payment.paid_amount or Decimal('0.00')
+                new_paid_total = (previous_paid + amount_now).quantize(
+                    TWO_PLACES, rounding=ROUND_HALF_UP
+                )
+
+                locked_payment.paid_amount = new_paid_total
+                locked_payment.paid_date = pay_date
+                locked_payment.payment_method = payment_method or LoanPayment.METHOD_PIX
+                if notes:
+                    locked_payment.notes = (
+                        f'{locked_payment.notes}\n{notes}'.strip()
+                        if locked_payment.notes
+                        else notes.strip()
+                    )
+
+                expected = locked_payment.expected_total
+                was_fully_paid = new_paid_total >= expected
+                locked_payment.status = (
+                    LoanPayment.STATUS_PAID
+                    if was_fully_paid
+                    else LoanPayment.STATUS_PARTIALLY_PAID
+                )
+                locked_payment.save()
+
+                loan = sync_bordero_status(locked_loan, reference_date=pay_date)
+                cls._sync_payment_instance(payment, locked_payment, loan)
+
+                base_result = SettlementResult(
+                    payment=locked_payment,
+                    loan=loan,
+                    was_fully_paid=was_fully_paid,
+                    loan_fully_paid=loan.status == Loan.STATUS_PAID,
+                    amount_received_now=amount_now,
+                    days_overdue_at_payment=days_late,
+                )
+
+                trust_events = tuple(
+                    TrustScoreService.on_promissory_settled(base_result, user=user)
+                )
+                result = SettlementResult(
+                    payment=base_result.payment,
+                    loan=base_result.loan,
+                    was_fully_paid=base_result.was_fully_paid,
+                    loan_fully_paid=base_result.loan_fully_paid,
+                    amount_received_now=base_result.amount_received_now,
+                    days_overdue_at_payment=base_result.days_overdue_at_payment,
+                    trust_events=trust_events,
+                )
+
+                if on_settled is not None:
+                    on_settled(result)
+
+                invalidate_company_caches(loan.company_id)
+                return result
+        except Exception:
+            if idem_cache_key:
+                cache.delete(idem_cache_key)
+            raise
 
     @classmethod
     @transaction.atomic
@@ -249,30 +323,45 @@ class PromissoryPaymentService:
         user=None,
         on_reversed: Callable[[LoanPayment], None] | None = None,
     ) -> LoanPayment:
-        if payment.loan.status == Loan.STATUS_CANCELLED:
+        locked_loan = (
+            Loan.objects.select_for_update(no_key=True, of=('self',))
+            .select_related('debtor')
+            .get(pk=payment.loan_id)
+        )
+        locked_payment = LoanPayment.objects.select_for_update(no_key=True).get(pk=payment.pk)
+        locked_payment.loan = locked_loan
+
+        if locked_loan.status == Loan.STATUS_CANCELLED:
             raise ValidationError(
                 'Não é possível estornar notas promissórias de um borderô cancelado.'
             )
-        if payment.status not in {LoanPayment.STATUS_PAID, LoanPayment.STATUS_PARTIALLY_PAID}:
+        if locked_payment.status not in {
+            LoanPayment.STATUS_PAID,
+            LoanPayment.STATUS_PARTIALLY_PAID,
+        }:
             raise ValidationError(
                 'Apenas notas promissórias pagas ou parciais podem ser estornadas.'
             )
 
         today = timezone.localdate()
-        payment.paid_amount = None
-        payment.paid_date = None
-        payment.late_fee_amount = Decimal('0.00')
-        payment.discount_amount = Decimal('0.00')
-        payment.payment_method = ''
-        payment.status = (
-            LoanPayment.STATUS_OVERDUE if payment.due_date < today else LoanPayment.STATUS_PENDING
+        locked_payment.paid_amount = None
+        locked_payment.paid_date = None
+        locked_payment.late_fee_amount = Decimal('0.00')
+        locked_payment.discount_amount = Decimal('0.00')
+        locked_payment.payment_method = ''
+        locked_payment.status = (
+            LoanPayment.STATUS_OVERDUE
+            if locked_payment.due_date < today
+            else LoanPayment.STATUS_PENDING
         )
-        payment.save()
+        locked_payment.save()
 
-        sync_bordero_status(payment.loan, reference_date=today)
-        TrustScoreService.on_promissory_reversed(payment, user=user)
+        loan = sync_bordero_status(locked_loan, reference_date=today)
+        cls._sync_payment_instance(payment, locked_payment, loan)
+        TrustScoreService.on_promissory_reversed(locked_payment, user=user)
 
         if on_reversed is not None:
-            on_reversed(payment)
+            on_reversed(locked_payment)
 
-        return payment
+        invalidate_company_caches(loan.company_id)
+        return locked_payment

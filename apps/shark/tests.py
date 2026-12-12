@@ -3,8 +3,11 @@ from datetime import date, timedelta
 from decimal import Decimal
 
 from django.contrib.auth import get_user_model
+from django.core.cache import cache
 from django.core.management import call_command
+from django.db import connection
 from django.test import Client, TestCase
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 
 from apps.customers.models import Debtor
@@ -17,6 +20,8 @@ User = get_user_model()
 
 class SharkAdvisorApiTest(TestCase):
     def setUp(self):
+        cache.clear()
+        self.addCleanup(cache.clear)
         self.user = User.objects.create_user(username='boss', password='password123')
         self.company_a = Company.objects.create(name='Carteira Tubarão')
         self.company_b = Company.objects.create(name='Carteira Isolada')
@@ -151,6 +156,77 @@ class SharkAdvisorApiTest(TestCase):
         self.assertContains(resp, 'djangiota-shark-stage')
         self.assertContains(resp, 'Radar de Confiança')
         self.assertContains(resp, 'Fluxo de Caixa: Previsto')
+
+    def test_shark_briefing_is_cached_per_company_and_invalidated_on_mutations(self):
+        today = date.today()
+        self.client.login(username='boss', password='password123')
+        session = self.client.session
+        session['current_company_id'] = self.company_a.id
+        session.save()
+
+        # Primeira chamada aquece o cache do briefing da company_a
+        first = self.client.get(reverse('shark:briefing'))
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(first.json()['mood'], 'calm')
+
+        # Segunda chamada consecutiva atende 100% pelo cache (0 queries em Loan/LoanPayment/Trust)
+        with CaptureQueriesContext(connection) as cached_ctx:
+            second = self.client.get(reverse('shark:briefing'))
+        self.assertEqual(second.status_code, 200)
+        business_sql = [
+            q['sql']
+            for q in cached_ctx.captured_queries
+            if any(
+                tbl in q['sql']
+                for tbl in (
+                    'loans_loan',
+                    'loans_loanpayment',
+                    'customers_debtor',
+                    'customers_trustscoreevent',
+                )
+            )
+        ]
+        self.assertEqual(business_sql, [])
+
+        # Criar um pedido pendente invalida o cache imediatamente
+        create_proposal(
+            company=self.company_a,
+            debtor=self.debtor_a,
+            amount_borrowed=Decimal('800.00'),
+            interest_rate=Decimal('8.00'),
+            num_installments=2,
+            loan_date=today,
+            first_payment_date=today + timedelta(days=30),
+        )
+        after_mutation = self.client.get(reverse('shark:briefing'))
+        self.assertEqual(after_mutation.status_code, 200)
+        self.assertEqual(after_mutation.json()['mood'], 'alert')
+        self.assertEqual(after_mutation.json()['summary']['pending_proposals_count'], 1)
+
+        # Renomear cliente invalida o cache do Shark (não exibe nome antigo)
+        upd_resp = self.client.post(
+            reverse('customers:client_update', args=(self.debtor_a.pk,)),
+            {'name': 'Cliente A Renomeado', 'trust_score': 500},
+        )
+        self.assertEqual(upd_resp.status_code, 302)
+        after_rename = self.client.get(reverse('shark:briefing')).json()
+        self.assertIn('Cliente A Renomeado', json.dumps(after_rename))
+
+        # Excluir cliente sem operações com upgrade recente invalida cache (evita CTA 404)
+        from apps.customers.services.trust_score import TrustScoreService
+
+        temp_vip = Debtor.objects.create(
+            company=self.company_a, name='VIP Temporário', trust_score=750
+        )
+        TrustScoreService.adjust_manually(
+            temp_vip, delta=50, reason='Promoção teste', user=self.user
+        )
+        before_del = self.client.get(reverse('shark:briefing')).json()
+        self.assertIn('VIP Tempor', json.dumps(before_del))
+        del_resp = self.client.post(reverse('customers:client_delete', args=(temp_vip.pk,)))
+        self.assertEqual(del_resp.status_code, 302)
+        after_del = self.client.get(reverse('shark:briefing')).json()
+        self.assertNotIn('VIP Tempor', json.dumps(after_del))
 
 
 class SeedDemoCommandTest(TestCase):

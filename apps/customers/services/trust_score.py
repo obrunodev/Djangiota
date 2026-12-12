@@ -6,6 +6,7 @@ from django.db.models import Sum
 from django.utils import timezone
 
 from apps.customers.models import Debtor, TrustScoreEvent
+from apps.users.cache import invalidate_company_caches
 
 
 class TrustScoreService:
@@ -51,25 +52,27 @@ class TrustScoreService:
         created_by=None,
         idempotency_key: str = '',
     ) -> TrustScoreEvent | None:
+        locked_debtor = Debtor.objects.select_for_update(no_key=True).get(pk=debtor.pk)
         if idempotency_key and TrustScoreEvent.objects.filter(
             idempotency_key=idempotency_key
         ).exists():
             return None
 
-        locked_debtor = Debtor.objects.select_for_update().get(pk=debtor.pk)
         score_before = locked_debtor.trust_score
         score_after = max(0, min(1000, score_before + int(points_delta)))
         effective_delta = score_after - score_before
 
         locked_debtor.trust_score = score_after
-        locked_debtor.save()
+        locked_debtor.save(
+            update_fields=['trust_score', 'trust_tier', 'trust_level', 'updated_at']
+        )
 
         # Mantém a instância em memória sincronizada
         debtor.trust_score = locked_debtor.trust_score
         debtor.trust_tier = locked_debtor.trust_tier
         debtor.trust_level = locked_debtor.trust_level
 
-        return TrustScoreEvent.objects.create(
+        event = TrustScoreEvent.objects.create(
             debtor=locked_debtor,
             company=locked_debtor.company,
             event_type=event_type,
@@ -82,6 +85,8 @@ class TrustScoreService:
             idempotency_key=idempotency_key,
             created_by=created_by,
         )
+        invalidate_company_caches(locked_debtor.company_id)
+        return event
 
     @classmethod
     @transaction.atomic
@@ -97,6 +102,7 @@ class TrustScoreService:
 
         paid_date = payment.paid_date or timezone.localdate()
         delta_days = (paid_date - payment.due_date).days
+        settlement_idem_key = f'settle-payment-{payment.pk}'
 
         if delta_days < 0:
             event = cls.apply_delta(
@@ -110,6 +116,7 @@ class TrustScoreService:
                 loan=loan,
                 payment=payment,
                 created_by=user,
+                idempotency_key=settlement_idem_key,
             )
             if event:
                 events.append(event)
@@ -122,6 +129,7 @@ class TrustScoreService:
                 loan=loan,
                 payment=payment,
                 created_by=user,
+                idempotency_key=settlement_idem_key,
             )
             if event:
                 events.append(event)
@@ -148,6 +156,7 @@ class TrustScoreService:
                     loan=loan,
                     payment=payment,
                     created_by=user,
+                    idempotency_key=settlement_idem_key,
                 )
                 if event:
                     events.append(event)
@@ -207,6 +216,12 @@ class TrustScoreService:
             )
             if rev:
                 events.append(rev)
+
+        # Libera a chave de idempotência da baixa para permitir futura re-quitação
+        settlement_idem_key = f'settle-payment-{payment.pk}'
+        TrustScoreEvent.objects.filter(idempotency_key=settlement_idem_key).update(
+            idempotency_key=''
+        )
 
         # Se o borderô havia ganhado bônus de quitação limpa, reverte também
         clean_key = f'clean-bordero-{loan.pk}'
@@ -288,7 +303,7 @@ class TrustScoreService:
             debtor_ids = sorted(grouped.keys())
             locked_debtors = {
                 debtor.pk: debtor
-                for debtor in Debtor.objects.select_for_update()
+                for debtor in Debtor.objects.select_for_update(no_key=True)
                 .filter(pk__in=debtor_ids)
                 .order_by('pk')
             }
@@ -335,6 +350,8 @@ class TrustScoreService:
 
             if new_events:
                 TrustScoreEvent.objects.bulk_create(new_events)
+                for cid in {ev.company_id for ev in new_events}:
+                    invalidate_company_caches(cid)
 
         return len(new_events)
 

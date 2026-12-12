@@ -1171,3 +1171,250 @@ class BorderoProposalAndPromissoryFlowTest(TestCase):
                         f'{expected_names - present_indexes}'
                     ),
                 )
+
+    def test_htmx_simulator_skips_sidebar_queries_and_caches_nav_counts(self):
+        self.client.login(username='credor_a', password='password123')
+        session = self.client.session
+        session['current_company_id'] = self.company_a.id
+        session.save()
+        today = timezone.localdate()
+
+        # Requisição HTMX parcial ao simulador não deve consultar badges da sidebar
+        with CaptureQueriesContext(connection) as hx_ctx:
+            sim_resp = self.client.post(
+                reverse('loan-simulate'),
+                {
+                    'debtor': self.debtor_a.pk,
+                    'amount_borrowed': '1.000,00',
+                    'interest_rate': '8,00',
+                    'interest_type': Loan.INTEREST_FIXED_PERCENT,
+                    'installment_frequency': Loan.FREQ_MONTHLY,
+                    'num_installments': '2',
+                    'loan_date': today.isoformat(),
+                    'first_payment_date': (today + timedelta(days=30)).isoformat(),
+                },
+                HTTP_HX_REQUEST='true',
+            )
+        self.assertEqual(sim_resp.status_code, 200)
+        nav_count_queries = [
+            q['sql']
+            for q in hx_ctx.captured_queries
+            if 'COUNT(' in q['sql'].upper() and 'loans_loan' in q['sql'].lower()
+        ]
+        self.assertEqual(nav_count_queries, [])
+
+        # Página normal aquece cache de badges; visita seguinte evita queries de contagem na sidebar
+        detail_url = reverse('loan-detail', args=(self.loan_a.pk,))
+        resp_cold = self.client.get(detail_url)
+        self.assertEqual(resp_cold.status_code, 200)
+        self.assertEqual(resp_cold.context['nav_pending_proposals_count'], 0)
+
+        with CaptureQueriesContext(connection) as warm_ctx:
+            resp_warm = self.client.get(detail_url)
+        self.assertEqual(resp_warm.status_code, 200)
+        sidebar_count_queries = [
+            q['sql']
+            for q in warm_ctx.captured_queries
+            if 'COUNT(' in q['sql'].upper() and 'loans_loan' in q['sql'].lower()
+        ]
+        self.assertEqual(sidebar_count_queries, [])
+
+        # Mutação (novo pedido) invalida o cache dos badges imediatamente
+        proposal = create_proposal(
+            company=self.company_a,
+            debtor=self.debtor_a,
+            amount_borrowed=Decimal('500.00'),
+            interest_rate=Decimal('5.00'),
+            num_installments=1,
+            loan_date=today,
+            first_payment_date=today + timedelta(days=30),
+        )
+        resp_after_create = self.client.get(detail_url)
+        self.assertEqual(resp_after_create.context['nav_pending_proposals_count'], 1)
+
+        reject_proposal(proposal, user=self.user_a, reason='Cancelado no teste')
+        resp_after_reject = self.client.get(detail_url)
+        self.assertEqual(resp_after_reject.context['nav_pending_proposals_count'], 0)
+
+    def test_generate_bordero_code_handles_over_9999_and_non_numeric_codes_in_single_lookup(self):
+        from .services.calculator import generate_bordero_code
+
+        today = timezone.localdate()
+        prefix = f'BRD-{today.year}-'
+
+        # Insere código legado não-numérico longo e código 9999 para testar ordenação Length+code
+        Loan.objects.create(
+            company=self.company_a,
+            debtor=self.debtor_a,
+            code=f'{prefix}CUSTOM-SPECIAL-999999',
+            amount_borrowed=Decimal('100.00'),
+            interest_rate=Decimal('0.00'),
+            num_installments=1,
+            loan_date=today,
+            first_payment_date=today + timedelta(days=30),
+            status=Loan.STATUS_ACTIVE,
+        )
+        Loan.objects.create(
+            company=self.company_a,
+            debtor=self.debtor_a,
+            code=f'{prefix}9999',
+            amount_borrowed=Decimal('100.00'),
+            interest_rate=Decimal('0.00'),
+            num_installments=1,
+            loan_date=today,
+            first_payment_date=today + timedelta(days=30),
+            status=Loan.STATUS_ACTIVE,
+        )
+
+        with CaptureQueriesContext(connection) as ctx:
+            next_code = generate_bordero_code(self.company_a, reference_date=today)
+        self.assertEqual(next_code, f'{prefix}10000')
+        loan_selects = [q['sql'] for q in ctx.captured_queries if 'loans_loan' in q['sql'].lower()]
+        self.assertEqual(len(loan_selects), 1)
+        self.assertIn('LIMIT 1', loan_selects[0].upper())
+
+        # Confirma que após 10000 o próximo é 10001 (não volta para 9999)
+        Loan.objects.create(
+            company=self.company_a,
+            debtor=self.debtor_a,
+            code=next_code,
+            amount_borrowed=Decimal('100.00'),
+            interest_rate=Decimal('0.00'),
+            num_installments=1,
+            loan_date=today,
+            first_payment_date=today + timedelta(days=30),
+            status=Loan.STATUS_ACTIVE,
+        )
+        self.assertEqual(
+            generate_bordero_code(self.company_a, reference_date=today),
+            f'{prefix}10001',
+        )
+
+    def test_settlement_row_lock_stale_instance_and_double_click_idempotency(self):
+        from apps.customers.models import TrustScoreEvent
+
+        from .services.payments import DuplicateSettlementError
+
+        today = timezone.localdate()
+        np1 = self.loan_a.payments.order_by('installment_number').first()
+        # Simula segunda requisição carregando instância obsoleta antes da primeira quitação
+        stale_np1 = LoanPayment.objects.select_related('loan', 'loan__debtor').get(pk=np1.pk)
+
+        PromissoryPaymentService.settle(
+            payment=np1,
+            received_amount=np1.amount,
+            paid_date=today,
+            user=self.user_a,
+        )
+        # Segunda chamada com instância stale DEVE recarregar linha travada e rejeitar sem duplicar
+        with self.assertRaises(ValidationError):
+            PromissoryPaymentService.settle(
+                payment=stale_np1,
+                received_amount=np1.amount,
+                paid_date=today,
+                user=self.user_a,
+            )
+        self.assertEqual(
+            TrustScoreEvent.objects.filter(
+                payment=np1,
+                event_type__in=[
+                    TrustScoreEvent.EVENT_EARLY_PAYMENT,
+                    TrustScoreEvent.EVENT_ON_TIME_PAYMENT,
+                    TrustScoreEvent.EVENT_LATE_PAYMENT,
+                ],
+            ).count(),
+            1,
+        )
+
+        # Estorno libera chave de idempotência para nova quitação pontuar normalmente
+        self.debtor_a.refresh_from_db()
+        score_after_first_settle = self.debtor_a.trust_score
+        PromissoryPaymentService.reverse(payment=np1, user=self.user_a)
+        np1.refresh_from_db()
+        self.debtor_a.refresh_from_db()
+        self.assertEqual(np1.status, LoanPayment.STATUS_PENDING)
+        self.assertLess(self.debtor_a.trust_score, score_after_first_settle)
+
+        # Duplo clique em baixa parcial com mesma idempotency_key bloqueia duplicação
+        PromissoryPaymentService.settle(
+            payment=np1,
+            received_amount=Decimal('200.00'),
+            paid_date=today,
+            user=self.user_a,
+            idempotency_key='click-abc-123',
+        )
+        with self.assertRaises(DuplicateSettlementError):
+            PromissoryPaymentService.settle(
+                payment=np1,
+                received_amount=Decimal('200.00'),
+                paid_date=today,
+                user=self.user_a,
+                idempotency_key='click-abc-123',
+            )
+        np1.refresh_from_db()
+        self.assertEqual(np1.paid_amount, Decimal('200.00'))
+
+        # Mesmo fluxo via HTTP POST com idempotency_token do formulário (+ header anti-bfcache)
+        self.client.login(username='credor_a', password='password123')
+        settle_url = reverse('promissory-settle', args=(np1.pk,))
+        get_resp = self.client.get(settle_url)
+        self.assertIn('no-store', get_resp.headers.get('Cache-Control', ''))
+        token = get_resp.context['form'].initial['idempotency_token']
+        self.assertTrue(token)
+
+        payload = {
+            'received_amount': '100,00',
+            'paid_date': today.isoformat(),
+            'late_fee_amount': '0,00',
+            'discount_amount': '0,00',
+            'payment_method': LoanPayment.METHOD_PIX,
+            'notes': 'Parcial HTTP',
+            'idempotency_token': token,
+        }
+        first_post = self.client.post(settle_url, payload)
+        self.assertRedirects(first_post, reverse('loan-detail', args=(self.loan_a.pk,)))
+        dup_post = self.client.post(settle_url, payload)
+        self.assertRedirects(dup_post, reverse('loan-detail', args=(self.loan_a.pk,)))
+
+        np1.refresh_from_db()
+        self.assertEqual(np1.paid_amount, Decimal('300.00'))
+
+        # Conclui a re-quitação restante (R$ 250,00) e valida novo evento e score restaurado
+        res_resettle = PromissoryPaymentService.settle(
+            payment=np1,
+            received_amount=Decimal('250.00'),
+            paid_date=today,
+            user=self.user_a,
+        )
+        self.assertTrue(res_resettle.was_fully_paid)
+        self.debtor_a.refresh_from_db()
+        self.assertEqual(self.debtor_a.trust_score, score_after_first_settle)
+        self.assertEqual(
+            TrustScoreEvent.objects.filter(
+                payment=np1,
+                event_type__in=[
+                    TrustScoreEvent.EVENT_EARLY_PAYMENT,
+                    TrustScoreEvent.EVENT_ON_TIME_PAYMENT,
+                    TrustScoreEvent.EVENT_LATE_PAYMENT,
+                ],
+            ).count(),
+            2,
+        )
+
+    def test_settings_config_supports_optional_redis_url_and_conn_max_age(self):
+        from core.config import Settings
+
+        local_cfg = Settings(SECRET_KEY='test', REDIS_URL='', DB_CONN_MAX_AGE='')
+        self.assertFalse(local_cfg.use_redis)
+        self.assertIsNone(local_cfg.REDIS_URL)
+        self.assertEqual(local_cfg.DB_CONN_MAX_AGE, 60)
+
+        prod_cfg = Settings(
+            SECRET_KEY='test',
+            REDIS_URL='redis://redis:6379/1',
+            DB_CONN_MAX_AGE='120',
+            DB_NAME='djangiota',
+        )
+        self.assertTrue(prod_cfg.use_redis)
+        self.assertTrue(prod_cfg.use_postgres)
+        self.assertEqual(prod_cfg.DB_CONN_MAX_AGE, 120)
