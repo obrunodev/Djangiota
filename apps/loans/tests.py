@@ -1491,3 +1491,227 @@ class BorderoProposalAndPromissoryFlowTest(TestCase):
             self.assertEqual(mock_calc.call_count, 1)
             emitted.refresh_from_db()
             self.assertEqual(emitted.amount_borrowed, Decimal('900.00'))
+
+    def test_quick_settle_modal_batch_settle_live_proposal_and_alpine_confirm_modals(self):
+        self.client.login(username='credor_a', password='password123')
+        session = self.client.session
+        session['current_company_id'] = self.company_a.id
+        session.save()
+        today = timezone.localdate()
+
+        np1, np2 = list(self.loan_a.payments.order_by('installment_number'))
+        np_b = self.loan_b.payments.first()
+
+        # 1) Modal HTMX de baixa rápida (GET -> partial sem base.html, com atalhos e config JSON)
+        settle_url = reverse('promissory-settle', args=(np1.pk,))
+        modal_get = self.client.get(
+            f'{settle_url}?modal=1&next={reverse("promissory-list")}?tab=open',
+            HTTP_HX_REQUEST='true',
+        )
+        self.assertEqual(modal_get.status_code, 200)
+        modal_html = modal_get.content.decode()
+        self.assertNotIn('<!DOCTYPE html>', modal_html)
+        self.assertIn('settle-config-data', modal_html)
+        self.assertIn('Quitar total', modal_html)
+        self.assertIn('Zerar multa', modal_html)
+        self.assertIn('50% (parcial)', modal_html)
+
+        # POST inválido no modal retorna 200 com erro inline no partial (sem redirecionar)
+        bad_modal_post = self.client.post(
+            settle_url,
+            {
+                'modal': '1',
+                'next': f'{reverse("promissory-list")}?tab=open',
+                'received_amount': '0,00',
+                'paid_date': today.isoformat(),
+                'late_fee_amount': '0,00',
+                'discount_amount': '0,00',
+                'payment_method': LoanPayment.METHOD_PIX,
+                'notes': '',
+            },
+            HTTP_HX_REQUEST='true',
+        )
+        self.assertEqual(bad_modal_post.status_code, 200)
+        self.assertNotIn('HX-Redirect', bad_modal_post.headers)
+
+        # POST válido no modal retorna 204 + HX-Redirect seguro (bloqueando open redirect)
+        ok_modal_post = self.client.post(
+            settle_url,
+            {
+                'modal': '1',
+                'next': 'https://evil.example.com/steal',
+                'received_amount': '550,00',
+                'paid_date': today.isoformat(),
+                'late_fee_amount': '0,00',
+                'discount_amount': '0,00',
+                'payment_method': LoanPayment.METHOD_PIX,
+                'notes': 'Baixa via modal',
+            },
+            HTTP_HX_REQUEST='true',
+        )
+        self.assertEqual(ok_modal_post.status_code, 204)
+        self.assertEqual(ok_modal_post.headers['HX-Redirect'], reverse('promissory-list'))
+        np1.refresh_from_db()
+        self.assertEqual(np1.status, LoanPayment.STATUS_PAID)
+
+        # GET no modal após quitada exibe aviso amigável sem erro
+        closed_modal = self.client.get(f'{settle_url}?modal=1', HTTP_HX_REQUEST='true')
+        self.assertEqual(closed_modal.status_code, 200)
+        self.assertContains(closed_modal, 'não está mais em aberto')
+
+        # 2) Baixa em lote: rejeita GET (405), aplica multa sugerida opcional e isola multi-tenant
+        batch_url = reverse('promissory-batch-settle')
+        self.assertEqual(self.client.get(batch_url).status_code, 405)
+
+        overdue_loan = emit_bordero_directly(
+            company=self.company_a,
+            debtor=self.debtor_a,
+            user=self.user_a,
+            amount_borrowed=Decimal('500.00'),
+            interest_rate=Decimal('0.00'),
+            num_installments=1,
+            loan_date=today - timedelta(days=40),
+            first_payment_date=today - timedelta(days=10),
+            late_fee_percent=Decimal('2.00'),
+            daily_interest_percent=Decimal('0.100'),
+        )
+        overdue_np = overdue_loan.payments.first()
+        expected_overdue_total = overdue_np.estimated_total_to_pay(today)
+        self.assertGreater(expected_overdue_total, Decimal('500.00'))
+
+        batch_resp = self.client.post(
+            batch_url,
+            {
+                'payment_ids': [str(np2.pk), str(overdue_np.pk), str(np_b.pk)],
+                'paid_date': today.isoformat(),
+                'payment_method': LoanPayment.METHOD_PIX,
+                'apply_suggested_fees': 'on',
+                'next': f'{reverse("promissory-list")}?tab=open',
+            },
+        )
+        self.assertRedirects(batch_resp, f'{reverse("promissory-list")}?tab=open')
+        np2.refresh_from_db()
+        overdue_np.refresh_from_db()
+        np_b.refresh_from_db()
+        self.assertEqual(np2.status, LoanPayment.STATUS_PAID)
+        self.assertEqual(overdue_np.status, LoanPayment.STATUS_PAID)
+        self.assertEqual(overdue_np.paid_amount, expected_overdue_total)
+        # Promissória de outra empresa (company_b) NUNCA pode ser alterada pelo lote
+        self.assertEqual(np_b.status, LoanPayment.STATUS_PENDING)
+
+        # Baixa em lote sem multa sugerida + proteção contra open redirect + limite de 100 itens
+        overdue_loan_2 = emit_bordero_directly(
+            company=self.company_a,
+            debtor=self.debtor_a,
+            user=self.user_a,
+            amount_borrowed=Decimal('400.00'),
+            interest_rate=Decimal('0.00'),
+            num_installments=1,
+            loan_date=today - timedelta(days=40),
+            first_payment_date=today - timedelta(days=10),
+            late_fee_percent=Decimal('5.00'),
+            daily_interest_percent=Decimal('0.100'),
+        )
+        overdue_np_2 = overdue_loan_2.payments.first()
+        no_fee_resp = self.client.post(
+            batch_url,
+            {
+                'payment_ids': [str(overdue_np_2.pk)],
+                'paid_date': today.isoformat(),
+                'payment_method': LoanPayment.METHOD_PIX,
+                'next': 'https://evil.example.com/phish',
+            },
+        )
+        self.assertRedirects(no_fee_resp, reverse('promissory-list'))
+        overdue_np_2.refresh_from_db()
+        self.assertEqual(overdue_np_2.status, LoanPayment.STATUS_PAID)
+        self.assertEqual(overdue_np_2.paid_amount, Decimal('400.00'))
+        self.assertEqual(overdue_np_2.late_fee_amount, Decimal('0.00'))
+
+        too_many_resp = self.client.post(
+            batch_url,
+            {
+                'payment_ids': [str(i) for i in range(1, 102)],
+                'paid_date': today.isoformat(),
+                'payment_method': LoanPayment.METHOD_PIX,
+            },
+        )
+        self.assertRedirects(too_many_resp, reverse('promissory-list'))
+
+        # 3) proposal_review conecta simulador HTMX ao vivo e ignora debtor adulterado no POST
+        other_debtor = Debtor.objects.create(company=self.company_a, name='Outro Sacado')
+        proposal = create_proposal(
+            company=self.company_a,
+            debtor=self.debtor_a,
+            amount_borrowed=Decimal('700.00'),
+            interest_rate=Decimal('8.00'),
+            num_installments=2,
+            loan_date=today,
+            first_payment_date=today + timedelta(days=30),
+        )
+        review_url = reverse('proposal-review', args=(proposal.pk,))
+        review_resp = self.client.get(review_url)
+        self.assertEqual(review_resp.status_code, 200)
+        review_html = review_resp.content.decode()
+        self.assertIn('id="proposal-approve-form"', review_html)
+        self.assertIn(f'name="debtor" value="{self.debtor_a.pk}"', review_html)
+        self.assertIn(f'hx-post="{reverse("loan-simulate")}"', review_html)
+        self.assertIn('hx-include="#proposal-approve-form"', review_html)
+
+        approve_tampered = self.client.post(
+            review_url,
+            {
+                'action': 'approve',
+                'debtor': str(other_debtor.pk),
+                'amount_borrowed': '700,00',
+                'interest_rate': '8.00',
+                'interest_type': Loan.INTEREST_FIXED_PERCENT,
+                'installment_frequency': Loan.FREQ_MONTHLY,
+                'num_installments': '2',
+                'loan_date': today.isoformat(),
+                'first_payment_date': (today + timedelta(days=30)).isoformat(),
+                'late_fee_percent': '2.00',
+                'daily_interest_percent': '0.033',
+                'purpose': '',
+                'notes': '',
+            },
+        )
+        self.assertRedirects(approve_tampered, reverse('loan-detail', args=(proposal.pk,)))
+        proposal.refresh_from_db()
+        self.assertEqual(proposal.debtor_id, self.debtor_a.pk)
+
+        create_form_resp = self.client.get(reverse('loan-create'))
+        self.assertEqual(create_form_resp.status_code, 200)
+        create_html = create_form_resp.content.decode()
+        self.assertIn('debtor-options-data', create_html)
+        self.assertIn('djangiotaDebtorCombobox', create_html)
+        self.assertIn(reverse('customers:client_quick_create'), create_html)
+
+        # POST inválido com aspas em debtor NÃO injeta expressão dentro de x-data
+        xss_attempt = self.client.post(
+            reverse('loan-create'),
+            {
+                'debtor': "1',x:alert(1),y:'",
+                'amount_borrowed': '500,00',
+                'interest_rate': '5.00',
+                'interest_type': Loan.INTEREST_FIXED_PERCENT,
+                'installment_frequency': Loan.FREQ_MONTHLY,
+                'num_installments': '1',
+                'loan_date': today.isoformat(),
+                'first_payment_date': (today + timedelta(days=30)).isoformat(),
+                'late_fee_percent': '2.00',
+                'daily_interest_percent': '0.033',
+            },
+        )
+        self.assertEqual(xss_attempt.status_code, 200)
+        xss_html = xss_attempt.content.decode()
+        self.assertNotIn("initialId: '1'", xss_html)
+        self.assertIn('data-initial-id="1&#x27;,x:alert(1),y:&#x27;"', xss_html)
+
+        # 4) loan_detail substitui confirm() nativo por modal Alpine acessível
+        detail_resp = self.client.get(reverse('loan-detail', args=(self.loan_a.pk,)))
+        self.assertEqual(detail_resp.status_code, 200)
+        detail_html = detail_resp.content.decode()
+        self.assertNotIn('return confirm(', detail_html)
+        self.assertIn('djangiotaConfirmModal', detail_html)
+        self.assertIn('open-confirm-action', detail_html)

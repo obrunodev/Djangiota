@@ -7,6 +7,7 @@ app_name = 'customers'
 urlpatterns = [
     path('', views.debtor_list, name='client_list'),
     path('novo/', views.debtor_create, name='client_create'),
+    path('novo-rapido/', views.debtor_quick_create, name='client_quick_create'),
     path('bonificacao/', views.bonus_policy_settings, name='bonus_policy'),
     path('<int:pk>/', views.debtor_detail, name='client_detail'),
     path('<int:pk>/editar/', views.debtor_update, name='client_update'),

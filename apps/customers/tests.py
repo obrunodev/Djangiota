@@ -410,6 +410,48 @@ class CustomerMultiTenantAndFichaTest(TestCase):
         # Garante que o overdue_loan continua consistente
         self.assertEqual(overdue_loan.status, Loan.STATUS_OVERDUE)
 
+    def test_quick_debtor_create_validates_cpf_multitenant_and_returns_json(self):
+        self.client.login(username='credor_a', password='password123')
+        url = reverse('customers:client_quick_create')
+
+        # GET rejeitado (405)
+        self.assertEqual(self.client.get(url).status_code, 405)
+
+        # CPF duplicado na mesma carteira retorna 400 JSON
+        dup_resp = self.client.post(
+            url,
+            {'name': 'Duplicado Rápido', 'document': '529.982.247-25', 'whatsapp': ''},
+        )
+        self.assertEqual(dup_resp.status_code, 400)
+        dup_data = dup_resp.json()
+        self.assertFalse(dup_data['ok'])
+        self.assertIn('document', dup_data['errors'])
+
+        # Cadastro válido retorna 201 com payload completo e TrustScoreEvent inicial
+        ok_resp = self.client.post(
+            url,
+            {
+                'name': 'Novo Cliente Inline',
+                'document': '11.222.333/0001-81',
+                'whatsapp': '11988887777',
+                'email': 'inline@example.com',
+            },
+        )
+        self.assertEqual(ok_resp.status_code, 201)
+        data = ok_resp.json()
+        self.assertTrue(data['ok'])
+        self.assertEqual(data['debtor']['name'], 'Novo Cliente Inline')
+        self.assertEqual(data['debtor']['document'], '11.222.333/0001-81')
+        self.assertEqual(data['debtor']['raw_document'], '11222333000181')
+        self.assertEqual(data['debtor']['trust_score'], 500)
+        created = Debtor.objects.get(pk=data['debtor']['id'], company=self.company_a)
+        self.assertEqual(created.whatsapp, '(11) 98888-7777')
+        self.assertTrue(
+            TrustScoreEvent.objects.filter(
+                debtor=created, event_type=TrustScoreEvent.EVENT_INITIAL
+            ).exists()
+        )
+
 
 class TrustRatingEngineTest(TestCase):
     def setUp(self):

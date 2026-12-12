@@ -2,6 +2,7 @@ from decimal import ROUND_HALF_UP, Decimal
 
 from django.contrib import messages
 from django.core.exceptions import ValidationError
+from django.db import IntegrityError, transaction
 from django.db.models import (
     Count,
     DecimalField,
@@ -15,6 +16,7 @@ from django.db.models import (
     Value,
 )
 from django.db.models.functions import Coalesce
+from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from django.views.decorators.http import require_POST
@@ -28,6 +30,7 @@ from .forms import (
     CompanyBonusPolicyForm,
     DebtorForm,
     ManualTrustAdjustmentForm,
+    QuickDebtorForm,
 )
 from .models import CompanyBonusPolicy, Debtor, TrustScoreEvent
 from .services.bonus_policy import BonusPolicyService
@@ -307,6 +310,65 @@ def debtor_create(request):
         request,
         'customers/client_form.html',
         {'form': form, 'company': company},
+    )
+
+
+@company_required
+@require_POST
+def debtor_quick_create(request):
+    """Cria cliente rapidamente via JSON para seleção imediata no formulário de Borderô/Pedido."""
+    company = resolve_current_company(request)
+    form = QuickDebtorForm(request.POST, company=company)
+    if not form.is_valid():
+        errors = {
+            field: [str(msg) for msg in field_errors]
+            for field, field_errors in form.errors.items()
+        }
+        return JsonResponse({'ok': False, 'errors': errors}, status=400)
+
+    try:
+        with transaction.atomic():
+            debtor = form.save(commit=False)
+            debtor.company = company
+            debtor.trust_score = 500
+            debtor.save()
+            TrustScoreEvent.objects.create(
+                debtor=debtor,
+                company=company,
+                event_type=TrustScoreEvent.EVENT_INITIAL,
+                points_delta=0,
+                score_before=debtor.trust_score,
+                score_after=debtor.trust_score,
+                reason=f'Cadastro rápido do cliente com {debtor.trust_score} pontos.',
+                created_by=request.user,
+            )
+    except IntegrityError:
+        return JsonResponse(
+            {
+                'ok': False,
+                'errors': {
+                    'document': [
+                        'Já existe um cliente cadastrado com este CPF/CNPJ nesta carteira.'
+                    ]
+                },
+            },
+            status=400,
+        )
+    invalidate_company_caches(company.id)
+    return JsonResponse(
+        {
+            'ok': True,
+            'debtor': {
+                'id': debtor.pk,
+                'name': debtor.name,
+                'document': debtor.formatted_document,
+                'raw_document': debtor.document,
+                'trust_score': debtor.trust_score,
+                'trust_tier_label': debtor.get_trust_tier_display(),
+                'is_blocked': debtor.is_blocked,
+            },
+        },
+        status=201,
     )
 
 

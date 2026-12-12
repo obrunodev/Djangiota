@@ -26,6 +26,11 @@ urlpatterns = [
     ),
     # Notas Promissórias
     path('promissorias/', views.promissory_list, name='promissory-list'),
+    path(
+        'promissorias/baixar-lote/',
+        views.promissory_batch_settle,
+        name='promissory-batch-settle',
+    ),
     path('promissorias/<int:pk>/baixar/', views.promissory_settle, name='promissory-settle'),
     path('promissorias/<int:pk>/estornar/', views.promissory_reverse, name='promissory-reverse'),
     path('promissorias/<int:pk>/imprimir/', views.promissory_print, name='promissory-print'),

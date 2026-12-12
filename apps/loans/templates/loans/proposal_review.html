@@ -33,9 +33,10 @@
             </p>
         </div>
 
-        <form method="post" class="space-y-5" novalidate>
+        <form id="proposal-approve-form" method="post" class="space-y-5" novalidate>
             {% csrf_token %}
             <input type="hidden" name="action" value="approve" />
+            <input type="hidden" name="debtor" value="{{ proposal.debtor_id }}" />
 
             {% if review_form.non_field_errors %}
             <div class="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-medium text-rose-800">
@@ -71,9 +72,29 @@
         </form>
     </div>
 
-    <!-- Lateral: Prévia + Recusa -->
+    <!-- Lateral: Prévia (HTMX ao vivo) + Recusa -->
     <div class="lg:col-span-5 space-y-6">
-        {% include 'loans/partials/simulation_preview.html' with simulation=simulation selected_debtor=proposal.debtor bonus_eval=bonus_eval %}
+        <div class="relative">
+            <div
+                id="proposal-sim-indicator"
+                role="status"
+                class="htmx-indicator pointer-events-none absolute right-4 top-4 z-10 inline-flex items-center gap-1.5 rounded-full bg-abyss-900/90 px-2.5 py-1 text-[11px] font-semibold text-emerald-300 shadow-sm"
+            >
+                Atualizando...
+            </div>
+            <div
+                id="proposal-simulation-preview"
+                aria-live="polite"
+                hx-post="{% url 'loan-simulate' %}"
+                hx-include="#proposal-approve-form"
+                hx-trigger="change from:#proposal-approve-form, input delay:350ms from:#proposal-approve-form"
+                hx-swap="innerHTML"
+                hx-sync="this:replace"
+                hx-indicator="#proposal-sim-indicator"
+            >
+                {% include 'loans/partials/simulation_preview.html' with simulation=simulation selected_debtor=proposal.debtor bonus_eval=bonus_eval %}
+            </div>
+        </div>
 
         <div class="rounded-2xl border border-rose-200 bg-white p-6 shadow-xs">
             <h3 class="text-sm font-bold text-rose-800">Recusar pedido</h3>

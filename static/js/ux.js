@@ -1,0 +1,727 @@
+(function () {
+    function round2(value) {
+        return Math.round(Number(value) * 100 + 1e-9) / 100;
+    }
+
+    function parseBrl(raw) {
+        if (raw === null || raw === undefined) return 0;
+        if (typeof raw === 'number') return Number.isFinite(raw) ? raw : 0;
+        const cleaned = String(raw).trim().replace(/R\$/g, '').replace(/\s+/g, '');
+        if (!cleaned) return 0;
+        const normalized = cleaned.includes(',')
+            ? cleaned.replace(/\./g, '').replace(',', '.')
+            : cleaned;
+        const num = Number.parseFloat(normalized);
+        return Number.isFinite(num) ? Math.max(0, num) : 0;
+    }
+
+    function formatBrl(value) {
+        const safe = Math.max(0, round2(value));
+        const [intPart, decPart] = safe.toFixed(2).split('.');
+        return `${intPart.replace(/\B(?=(\d{3})+(?!\d))/g, '.')},${decPart}`;
+    }
+
+    function parseIsoUtc(isoStr) {
+        if (!isoStr || typeof isoStr !== 'string') return null;
+        const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoStr.trim());
+        if (!match) return null;
+        const y = Number(match[1]);
+        const m = Number(match[2]);
+        const d = Number(match[3]);
+        return Date.UTC(y, m - 1, d);
+    }
+
+    function formatIsoToBr(isoStr) {
+        const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(isoStr || '').trim());
+        if (!match) return isoStr || '';
+        return `${match[3]}/${match[2]}/${match[1]}`;
+    }
+
+    function computeDaysOverdue(dueDateIso, paidDateIso) {
+        const dueUtc = parseIsoUtc(dueDateIso);
+        const paidUtc = parseIsoUtc(paidDateIso);
+        if (dueUtc === null || paidUtc === null) return 0;
+        return Math.max(0, Math.round((paidUtc - dueUtc) / 86400000));
+    }
+
+    function computePendingSuggestedFee({
+        amount,
+        alreadyPaid,
+        recordedFee,
+        dueDateIso,
+        paidDateIso,
+        lateFeePercent,
+        dailyInterestPercent,
+    }) {
+        if (recordedFee > 0) return 0;
+        const days = computeDaysOverdue(dueDateIso, paidDateIso);
+        if (days <= 0) return 0;
+        const base = Math.max(0, round2(amount - alreadyPaid));
+        const fine = base * (lateFeePercent / 100);
+        const mora = base * (dailyInterestPercent / 100) * days;
+        return round2(fine + mora);
+    }
+
+    function normalizeSearch(value) {
+        return String(value || '')
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .toLowerCase()
+            .trim();
+    }
+
+    function onlyDigits(value) {
+        return String(value || '').replace(/\D/g, '');
+    }
+
+    function readJsonScript(id, fallback) {
+        const el = document.getElementById(id);
+        if (!el) return fallback;
+        try {
+            return JSON.parse(el.textContent || '');
+        } catch {
+            return fallback;
+        }
+    }
+
+    function getCookieCsrf(root) {
+        const formInput = root && root.closest && root.closest('form')
+            ? root.closest('form').querySelector('input[name="csrfmiddlewaretoken"]')
+            : null;
+        if (formInput && formInput.value) return formInput.value;
+        const scopedInput = (root || document).querySelector('input[name="csrfmiddlewaretoken"]');
+        if (scopedInput && scopedInput.value) return scopedInput.value;
+        const docInput = document.querySelector('input[name="csrfmiddlewaretoken"]');
+        if (docInput && docInput.value) return docInput.value;
+        const match = document.cookie.match(/(?:^|;\s*)csrftoken=([^;]+)/);
+        return match ? decodeURIComponent(match[1]) : '';
+    }
+
+    function trapTabInModal(container, event) {
+        if (event.key !== 'Tab' || !container) return;
+        const focusable = Array.from(
+            container.querySelectorAll(
+                'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+            )
+        ).filter((el) => el.offsetParent !== null);
+        if (!focusable.length) return;
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        if (event.shiftKey && document.activeElement === first) {
+            event.preventDefault();
+            last.focus();
+        } else if (!event.shiftKey && document.activeElement === last) {
+            event.preventDefault();
+            first.focus();
+        }
+    }
+
+    function registerAlpineComponents() {
+        if (!window.Alpine || window.Alpine.__djangiotaUxRegistered) return;
+        window.Alpine.__djangiotaUxRegistered = true;
+
+        window.Alpine.data('djangiotaQuickSettleModal', () => ({
+            open: true,
+            submitting: false,
+            openerEl: null,
+
+            init() {
+                this.openerEl = document.activeElement;
+                this.$nextTick(() => {
+                    const preferred =
+                        this.$refs.dialog &&
+                        (this.$refs.dialog.querySelector('input[name="received_amount"]') ||
+                            this.$refs.dialog.querySelector('a, button'));
+                    if (preferred && typeof preferred.focus === 'function') {
+                        preferred.focus();
+                    }
+                });
+            },
+
+            onKeydown(event) {
+                if (!this.open) return;
+                if (event.key === 'Escape') {
+                    event.preventDefault();
+                    this.close();
+                    return;
+                }
+                trapTabInModal(this.$refs.dialog, event);
+            },
+
+            close() {
+                if (!this.open || this.submitting) return;
+                this.open = false;
+                const el = this.$root;
+                const target = this.openerEl;
+                this.openerEl = null;
+                setTimeout(() => {
+                    if (el && el.isConnected) el.remove();
+                    if (target && target.isConnected && typeof target.focus === 'function') {
+                        target.focus();
+                    }
+                }, 150);
+            },
+        }));
+
+        window.Alpine.data('djangiotaSettleForm', (configId) => ({
+            submitting: false,
+            amount: 0,
+            alreadyPaid: 0,
+            recordedFee: 0,
+            dueDate: '',
+            lateFeePercent: 0,
+            dailyInterestPercent: 0,
+            daysOverdue: 0,
+            suggestedFee: 0,
+            currentFee: 0,
+            currentDiscount: 0,
+            currentReceived: 0,
+            netTotal: 0,
+
+            init() {
+                const cfg = readJsonScript(configId, {});
+                this.amount = parseBrl(cfg.amount);
+                this.alreadyPaid = parseBrl(cfg.alreadyPaid);
+                this.recordedFee = parseBrl(cfg.recordedFee);
+                this.dueDate = cfg.dueDate || '';
+                this.lateFeePercent = parseBrl(cfg.lateFeePercent);
+                this.dailyInterestPercent = parseBrl(cfg.dailyInterestPercent);
+
+                this.$nextTick(() => {
+                    this.readFromInputs();
+                    this.recomputeDateMetrics();
+                    this.recomputeNetTotal();
+                });
+            },
+
+            _input(name) {
+                return this.$root.querySelector(`[name="${name}"]`);
+            },
+
+            readFromInputs() {
+                const feeEl = this._input('late_fee_amount');
+                const discEl = this._input('discount_amount');
+                const recEl = this._input('received_amount');
+                this.currentFee = feeEl ? parseBrl(feeEl.value) : 0;
+                this.currentDiscount = discEl ? parseBrl(discEl.value) : 0;
+                this.currentReceived = recEl ? parseBrl(recEl.value) : 0;
+            },
+
+            recomputeDateMetrics() {
+                const dateEl = this._input('paid_date');
+                const paidIso = dateEl ? dateEl.value : '';
+                this.daysOverdue = computeDaysOverdue(this.dueDate, paidIso);
+                this.suggestedFee = computePendingSuggestedFee({
+                    amount: this.amount,
+                    alreadyPaid: this.alreadyPaid,
+                    recordedFee: this.recordedFee,
+                    dueDateIso: this.dueDate,
+                    paidDateIso: paidIso,
+                    lateFeePercent: this.lateFeePercent,
+                    dailyInterestPercent: this.dailyInterestPercent,
+                });
+            },
+
+            recomputeNetTotal() {
+                this.netTotal = Math.max(
+                    0,
+                    round2(this.amount + this.currentFee - this.currentDiscount - this.alreadyPaid)
+                );
+            },
+
+            setFieldCurrency(name, value) {
+                const el = this._input(name);
+                if (!el) return;
+                el.value = formatBrl(value);
+            },
+
+            onPaidDateChange() {
+                this.readFromInputs();
+                const prevNetTotal = this.netTotal;
+                const wasTrackingFull = Math.abs(this.currentReceived - prevNetTotal) < 0.01;
+
+                this.recomputeDateMetrics();
+                if (this.recordedFee <= 0) {
+                    this.currentFee = this.suggestedFee;
+                    this.setFieldCurrency('late_fee_amount', this.currentFee);
+                }
+                this.recomputeNetTotal();
+                if (wasTrackingFull) {
+                    this.currentReceived = this.netTotal;
+                    this.setFieldCurrency('received_amount', this.currentReceived);
+                }
+            },
+
+            onFeeOrDiscountInput() {
+                const prevNetTotal = this.netTotal;
+                this.readFromInputs();
+                const wasTrackingFull = Math.abs(this.currentReceived - prevNetTotal) < 0.01;
+                this.recomputeNetTotal();
+                if (wasTrackingFull) {
+                    this.currentReceived = this.netTotal;
+                    this.setFieldCurrency('received_amount', this.currentReceived);
+                }
+            },
+
+            onReceivedInput() {
+                this.readFromInputs();
+            },
+
+            applyFull() {
+                this.readFromInputs();
+                this.recomputeNetTotal();
+                this.currentReceived = this.netTotal;
+                this.setFieldCurrency('received_amount', this.currentReceived);
+            },
+
+            zeroFee() {
+                const prevNetTotal = this.netTotal;
+                this.readFromInputs();
+                const wasTrackingFull = Math.abs(this.currentReceived - prevNetTotal) < 0.01;
+                this.currentFee = 0;
+                this.setFieldCurrency('late_fee_amount', 0);
+                this.recomputeNetTotal();
+                if (wasTrackingFull || this.currentReceived > this.netTotal) {
+                    this.currentReceived = this.netTotal;
+                    this.setFieldCurrency('received_amount', this.currentReceived);
+                }
+            },
+
+            applyHalf() {
+                this.readFromInputs();
+                this.recomputeNetTotal();
+                const half = round2(this.netTotal / 2);
+                this.currentReceived = half;
+                this.setFieldCurrency('received_amount', half);
+            },
+
+            onAfterHtmxRequest(event) {
+                const xhr = event && event.detail ? event.detail.xhr : null;
+                if (!xhr || !xhr.getResponseHeader('HX-Redirect')) {
+                    this.submitting = false;
+                    this.$dispatch('quick-settle-submitting', false);
+                }
+            },
+
+            get remainingAfter() {
+                return Math.max(0, round2(this.netTotal - this.currentReceived));
+            },
+
+            get overpaidAmount() {
+                return Math.max(0, round2(this.currentReceived - this.netTotal));
+            },
+
+            get isPartialPreview() {
+                return this.currentReceived > 0 && this.remainingAfter > 0;
+            },
+
+            fmt(value) {
+                return `R$ ${formatBrl(value)}`;
+            },
+        }));
+
+        window.Alpine.data('djangiotaBatchSettle', (initialDateIso) => ({
+            selectedIds: [],
+            itemsById: {},
+            paidDate: initialDateIso || '',
+            paymentMethod: 'pix',
+            applyFees: true,
+            confirmOpen: false,
+            submitting: false,
+            openerEl: null,
+
+            init() {
+                this.refreshMap();
+            },
+
+            refreshMap() {
+                const map = {};
+                this.$root.querySelectorAll('input[data-batch-payment]').forEach((cb) => {
+                    map[String(cb.value)] = {
+                        remaining: parseBrl(cb.dataset.amount),
+                        nominal: parseBrl(cb.dataset.nominal),
+                        alreadyPaid: parseBrl(cb.dataset.alreadyPaid),
+                        recordedFee: parseBrl(cb.dataset.recordedFee),
+                        discount: parseBrl(cb.dataset.discount),
+                        dueDate: cb.dataset.dueDate || '',
+                        lateFeePercent: parseBrl(cb.dataset.lateFeePercent),
+                        dailyInterestPercent: parseBrl(cb.dataset.dailyInterestPercent),
+                    };
+                });
+                this.itemsById = map;
+            },
+
+            get allIds() {
+                return Object.keys(this.itemsById);
+            },
+
+            get selectedCount() {
+                return this.selectedIds.length;
+            },
+
+            get isAllSelected() {
+                return this.allIds.length > 0 && this.selectedIds.length === this.allIds.length;
+            },
+
+            itemTotalForDate(item) {
+                if (!item) return 0;
+                if (!this.applyFees) return item.remaining;
+                const pendingFee = computePendingSuggestedFee({
+                    amount: item.nominal,
+                    alreadyPaid: item.alreadyPaid,
+                    recordedFee: item.recordedFee,
+                    dueDateIso: item.dueDate,
+                    paidDateIso: this.paidDate,
+                    lateFeePercent: item.lateFeePercent,
+                    dailyInterestPercent: item.dailyInterestPercent,
+                });
+                const effectiveFee = round2(item.recordedFee + pendingFee);
+                return Math.max(
+                    0,
+                    round2(item.nominal + effectiveFee - item.discount - item.alreadyPaid)
+                );
+            },
+
+            get formattedSelectedTotal() {
+                const total = this.selectedIds.reduce(
+                    (acc, id) => acc + this.itemTotalForDate(this.itemsById[String(id)]),
+                    0
+                );
+                return `R$ ${formatBrl(total)}`;
+            },
+
+            get formattedPaidDate() {
+                return formatIsoToBr(this.paidDate);
+            },
+
+            get paymentMethodLabel() {
+                const current = this.paymentMethod;
+                const select = this.$refs.methodSelect;
+                if (!select) return current;
+                const opt = Array.from(select.options).find((o) => o.value === current);
+                return opt ? opt.text : current;
+            },
+
+            toggleAll(checked) {
+                this.selectedIds = checked ? [...this.allIds] : [];
+            },
+
+            clearSelection() {
+                this.selectedIds = [];
+                this.confirmOpen = false;
+            },
+
+            openConfirm() {
+                if (this.selectedCount === 0 || this.submitting) return;
+                this.openerEl = document.activeElement;
+                this.confirmOpen = true;
+                this.$nextTick(() => {
+                    if (this.$refs.batchCancelBtn) this.$refs.batchCancelBtn.focus();
+                });
+            },
+
+            closeConfirm() {
+                if (this.submitting) return;
+                this.confirmOpen = false;
+                const target = this.openerEl;
+                this.openerEl = null;
+                if (target && target.isConnected && typeof target.focus === 'function') {
+                    this.$nextTick(() => target.focus());
+                }
+            },
+
+            onConfirmKeydown(event) {
+                if (!this.confirmOpen) return;
+                if (event.key === 'Escape') {
+                    event.preventDefault();
+                    this.closeConfirm();
+                    return;
+                }
+                trapTabInModal(this.$refs.batchConfirmDialog, event);
+            },
+
+            submitBatch() {
+                if (this.submitting || this.selectedCount === 0) return;
+                this.submitting = true;
+                if (this.$refs.batchForm) {
+                    this.$refs.batchForm.submit();
+                }
+            },
+        }));
+
+        window.Alpine.data('djangiotaDebtorCombobox', (opts) => ({
+            debtors: [],
+            selectedId: '',
+            query: '',
+            open: false,
+            highlightedIndex: 0,
+            quickCreateUrl: '',
+            quickModalOpen: false,
+            quickSubmitting: false,
+            quickErrors: {},
+            quickGeneralError: '',
+            quickName: '',
+            quickEmail: '',
+            quickOpenerEl: null,
+
+            init() {
+                this.debtors = readJsonScript(opts.configId, []);
+                this.quickCreateUrl = opts.quickCreateUrl || '';
+                const initialId = String(this.$root.dataset.initialId || '').trim();
+                if (initialId) {
+                    const found = this.debtors.find((d) => String(d.id) === initialId);
+                    if (found) {
+                        this.selectedId = String(found.id);
+                        this.query = found.name;
+                    }
+                }
+            },
+
+            get selectedDebtor() {
+                if (!this.selectedId) return null;
+                return this.debtors.find((d) => String(d.id) === String(this.selectedId)) || null;
+            },
+
+            get filteredDebtors() {
+                const q = normalizeSearch(this.query);
+                const qDigits = onlyDigits(this.query);
+                if (!q) return this.debtors;
+                if (this.selectedDebtor && normalizeSearch(this.selectedDebtor.name) === q) {
+                    return this.debtors;
+                }
+                return this.debtors.filter((d) => {
+                    const nameMatch = normalizeSearch(d.name).includes(q);
+                    const docMatch =
+                        qDigits.length > 0 &&
+                        (String(d.raw_document || '').includes(qDigits) ||
+                            onlyDigits(d.document || '').includes(qDigits));
+                    return nameMatch || docMatch;
+                });
+            },
+
+            get activeDescendantId() {
+                if (!this.open) return null;
+                const item = this.filteredDebtors[this.highlightedIndex];
+                return item ? `debtor-option-${item.id}` : null;
+            },
+
+            openDropdown() {
+                this.open = true;
+                this.highlightedIndex = 0;
+            },
+
+            closeDropdown() {
+                this.open = false;
+                if (this.selectedDebtor) {
+                    this.query = this.selectedDebtor.name;
+                } else if (!this.selectedId) {
+                    this.query = '';
+                }
+            },
+
+            onInput() {
+                this.open = true;
+                this.highlightedIndex = 0;
+                if (
+                    this.selectedDebtor &&
+                    normalizeSearch(this.query) !== normalizeSearch(this.selectedDebtor.name)
+                ) {
+                    this.selectedId = '';
+                    this.notifyHiddenChange();
+                }
+            },
+
+            moveHighlight(step) {
+                if (!this.open) {
+                    this.open = true;
+                    this.highlightedIndex = 0;
+                    return;
+                }
+                const list = this.filteredDebtors;
+                if (!list.length) return;
+                this.highlightedIndex = (this.highlightedIndex + step + list.length) % list.length;
+                this.$nextTick(() => {
+                    const activeId = this.activeDescendantId;
+                    const optEl = activeId ? document.getElementById(activeId) : null;
+                    if (optEl && typeof optEl.scrollIntoView === 'function') {
+                        optEl.scrollIntoView({ block: 'nearest' });
+                    }
+                });
+            },
+
+            selectHighlighted() {
+                const list = this.filteredDebtors;
+                if (this.open && list[this.highlightedIndex]) {
+                    this.selectDebtor(list[this.highlightedIndex]);
+                }
+            },
+
+            selectDebtor(debtor) {
+                this.selectedId = String(debtor.id);
+                this.query = debtor.name;
+                this.open = false;
+                this.$nextTick(() => this.notifyHiddenChange());
+            },
+
+            clearSelection() {
+                this.selectedId = '';
+                this.query = '';
+                this.open = true;
+                this.highlightedIndex = 0;
+                this.$nextTick(() => {
+                    this.notifyHiddenChange();
+                    if (this.$refs.searchInput) this.$refs.searchInput.focus();
+                });
+            },
+
+            notifyHiddenChange() {
+                if (this.$refs.hiddenInput) {
+                    this.$refs.hiddenInput.value = this.selectedId;
+                    this.$refs.hiddenInput.dispatchEvent(new Event('change', { bubbles: true }));
+                }
+            },
+
+            openQuickModal() {
+                this.quickOpenerEl = document.activeElement;
+                this.open = false;
+                this.quickErrors = {};
+                this.quickGeneralError = '';
+                this.quickName =
+                    this.query && (!this.selectedDebtor || this.query !== this.selectedDebtor.name)
+                        ? this.query.trim()
+                        : '';
+                this.quickEmail = '';
+                this.quickModalOpen = true;
+                this.$nextTick(() => {
+                    if (this.$refs.quickDocInput) this.$refs.quickDocInput.value = '';
+                    if (this.$refs.quickWhatsappInput) this.$refs.quickWhatsappInput.value = '';
+                    if (window.DjangiotaMasks && this.$refs.quickModalDialog) {
+                        window.DjangiotaMasks.bindMasks(this.$refs.quickModalDialog);
+                    }
+                    if (this.$refs.quickNameInput) this.$refs.quickNameInput.focus();
+                });
+            },
+
+            closeQuickModal({ restoreFocus = true } = {}) {
+                if (this.quickSubmitting) return;
+                this.quickModalOpen = false;
+                this.quickErrors = {};
+                this.quickGeneralError = '';
+                const target = restoreFocus ? this.quickOpenerEl : this.$refs.searchInput;
+                this.quickOpenerEl = null;
+                if (target && target.isConnected && typeof target.focus === 'function') {
+                    this.$nextTick(() => target.focus());
+                }
+            },
+
+            onQuickModalKeydown(event) {
+                if (!this.quickModalOpen) return;
+                if (event.key === 'Escape') {
+                    event.preventDefault();
+                    this.closeQuickModal();
+                    return;
+                }
+                trapTabInModal(this.$refs.quickModalDialog, event);
+            },
+
+            async submitQuickDebtor() {
+                if (this.quickSubmitting) return;
+                this.quickSubmitting = true;
+                this.quickErrors = {};
+                this.quickGeneralError = '';
+
+                const docVal = this.$refs.quickDocInput ? this.$refs.quickDocInput.value : '';
+                const waVal = this.$refs.quickWhatsappInput
+                    ? this.$refs.quickWhatsappInput.value
+                    : '';
+
+                const formData = new FormData();
+                formData.append('name', this.quickName.trim());
+                formData.append('document', String(docVal || '').trim());
+                formData.append('whatsapp', String(waVal || '').trim());
+                formData.append('email', this.quickEmail.trim());
+
+                try {
+                    const resp = await fetch(this.quickCreateUrl, {
+                        method: 'POST',
+                        headers: {
+                            'X-CSRFToken': getCookieCsrf(this.$root),
+                            'X-Requested-With': 'XMLHttpRequest',
+                        },
+                        credentials: 'same-origin',
+                        body: formData,
+                    });
+                    const data = await resp.json();
+                    if (!resp.ok || !data.ok) {
+                        this.quickErrors = data.errors || {};
+                        if (!Object.keys(this.quickErrors).length) {
+                            this.quickGeneralError =
+                                'Não foi possível cadastrar o cliente. Verifique os dados.';
+                        }
+                        return;
+                    }
+                    const created = data.debtor;
+                    this.debtors.push(created);
+                    this.debtors.sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+                    this.selectDebtor(created);
+                    this.quickSubmitting = false;
+                    this.closeQuickModal({ restoreFocus: false });
+                } catch {
+                    this.quickGeneralError = 'Erro de comunicação ao cadastrar o cliente.';
+                } finally {
+                    this.quickSubmitting = false;
+                }
+            },
+        }));
+
+        window.Alpine.data('djangiotaConfirmModal', () => ({
+            open: false,
+            title: '',
+            description: '',
+            confirmLabel: 'Confirmar',
+            variant: 'rose',
+            actionUrl: '',
+            submitting: false,
+            openerEl: null,
+
+            openModal(detail) {
+                this.openerEl = document.activeElement;
+                this.title = detail.title || 'Confirmar ação';
+                this.description = detail.description || '';
+                this.confirmLabel = detail.confirmLabel || 'Confirmar';
+                this.variant = detail.variant || 'rose';
+                this.actionUrl = detail.actionUrl || '';
+                this.submitting = false;
+                this.open = true;
+                this.$nextTick(() => {
+                    if (this.$refs.cancelBtn) this.$refs.cancelBtn.focus();
+                });
+            },
+
+            closeModal() {
+                if (this.submitting) return;
+                this.open = false;
+                const target = this.openerEl;
+                this.openerEl = null;
+                if (target && target.isConnected && typeof target.focus === 'function') {
+                    this.$nextTick(() => target.focus());
+                }
+            },
+
+            onKeydown(event) {
+                if (!this.open) return;
+                if (event.key === 'Escape') {
+                    event.preventDefault();
+                    this.closeModal();
+                    return;
+                }
+                trapTabInModal(this.$refs.confirmDialog, event);
+            },
+        }));
+    }
+
+    document.addEventListener('alpine:init', registerAlpineComponents);
+    if (window.Alpine) {
+        registerAlpineComponents();
+    }
+})();

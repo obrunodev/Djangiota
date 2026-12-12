@@ -4,12 +4,14 @@ from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 from django.contrib import messages
 from django.core.exceptions import ValidationError
+from django.db import transaction
 from django.db.models import Count, IntegerField, OuterRef, Q, Subquery, Sum, Value
 from django.db.models.functions import Coalesce, TruncMonth
-from django.http import HttpResponseRedirect
+from django.http import HttpResponse, HttpResponseRedirect
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse, reverse_lazy
 from django.utils import timezone
+from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_POST
 from django.views.generic import DeleteView, DetailView, ListView, UpdateView
@@ -27,6 +29,7 @@ from apps.users.mixins import (
 from .forms import (
     BorderoCancelForm,
     BorderoForm,
+    PromissoryBatchSettleForm,
     PromissorySettleForm,
     ProposalRejectForm,
     parse_brl_decimal_str,
@@ -47,6 +50,36 @@ from .services.payments import (
     ensure_overdue_synced,
 )
 from .utils.currency_words import currency_to_words_ptbr, date_to_words_ptbr
+
+MAX_BATCH_SETTLE_ITEMS = 100
+
+
+def _safe_redirect_url(request, candidate: str | None, fallback_url: str) -> str:
+    if candidate and url_has_allowed_host_and_scheme(
+        url=candidate,
+        allowed_hosts={request.get_host()},
+        require_https=request.is_secure(),
+    ):
+        return candidate
+    return fallback_url
+
+
+def _debtor_combobox_options(company) -> list[dict]:
+    return [
+        {
+            'id': debtor.pk,
+            'name': debtor.name,
+            'document': debtor.formatted_document,
+            'raw_document': debtor.document,
+            'trust_score': debtor.trust_score,
+            'trust_tier_label': debtor.get_trust_tier_display(),
+            'is_blocked': debtor.is_blocked,
+        }
+        for debtor in company.debtors.only(
+            'id', 'name', 'document', 'trust_score', 'trust_tier', 'is_blocked'
+        ).order_by('name', 'id')
+    ]
+
 
 # ---------------------------------------------------------------------------
 # Simulador em tempo real (HTMX)
@@ -242,6 +275,7 @@ def proposal_create(request):
             'submit_label': 'Registrar pedido pendente',
             'cancel_url': reverse_lazy('proposal-list'),
             'is_proposal_mode': True,
+            'debtor_options': _debtor_combobox_options(company),
         },
     )
 
@@ -550,6 +584,7 @@ def loan_create(request):
             'submit_label': 'Emitir borderô e promissórias',
             'cancel_url': reverse_lazy('loan-list'),
             'is_proposal_mode': False,
+            'debtor_options': _debtor_combobox_options(company),
         },
     )
 
@@ -641,6 +676,9 @@ class LoanUpdateView(CompanyScopedQuerysetMixin, UpdateView):
         )
         context['submit_label'] = 'Salvar alterações'
         context['cancel_url'] = reverse_lazy('loan-detail', kwargs={'pk': self.object.pk})
+        company = self.get_current_company()
+        is_locked = bool(context['form'].is_structurally_locked)
+        context['debtor_options'] = [] if is_locked else _debtor_combobox_options(company)
         return context
 
 
@@ -807,23 +845,203 @@ def promissory_list(request):
             'search': search,
             'counts': counts,
             'today': today,
+            'today_iso': today.isoformat(),
+            'payment_method_choices': LoanPayment.PAYMENT_METHOD_CHOICES,
         },
     )
 
 
 @company_required
+@require_POST
+def promissory_batch_settle(request):
+    """Quita em lote múltiplas Notas Promissórias em aberto selecionadas na Central."""
+    company = resolve_current_company(request)
+    redirect_url = _safe_redirect_url(
+        request,
+        request.POST.get('next'),
+        reverse('promissory-list'),
+    )
+
+    raw_ids = request.POST.getlist('payment_ids')
+    unique_ids: list[int] = []
+    seen: set[int] = set()
+    for raw_id in raw_ids:
+        raw_str = str(raw_id).strip()
+        if raw_str.isdigit():
+            pid = int(raw_str)
+            if pid > 0 and pid not in seen:
+                seen.add(pid)
+                unique_ids.append(pid)
+
+    if not unique_ids:
+        messages.warning(request, 'Selecione ao menos uma nota promissória em aberto para baixar.')
+        return redirect(redirect_url)
+
+    if len(unique_ids) > MAX_BATCH_SETTLE_ITEMS:
+        messages.error(
+            request,
+            f'O limite máximo é de {MAX_BATCH_SETTLE_ITEMS} notas promissórias por lote.',
+        )
+        return redirect(redirect_url)
+
+    form = PromissoryBatchSettleForm(request.POST)
+    if not form.is_valid():
+        for field_errors in form.errors.values():
+            for err in field_errors:
+                messages.error(request, err)
+        return redirect(redirect_url)
+
+    cd = form.cleaned_data
+    paid_date = cd['paid_date']
+    payment_method = cd['payment_method']
+    apply_suggested_fees = bool(cd.get('apply_suggested_fees'))
+    notes = (cd.get('notes') or '').strip()
+
+    settled_count = 0
+    total_received = Decimal('0.00')
+    two_places = Decimal('0.01')
+
+    with transaction.atomic():
+        open_filter = LoanPayment.objects.filter(
+            pk__in=unique_ids,
+            loan__company=company,
+            loan__status__in=[Loan.STATUS_ACTIVE, Loan.STATUS_OVERDUE],
+            status__in=[
+                LoanPayment.STATUS_PENDING,
+                LoanPayment.STATUS_OVERDUE,
+                LoanPayment.STATUS_PARTIALLY_PAID,
+            ],
+        )
+        # Pré-trava na ordem canônica (Loan -> LoanPayment -> Debtor) por PK crescente
+        # para eliminar TOCTOU e deadlocks AB-BA sob concorrência no PostgreSQL
+        candidate_refs = list(
+            LoanPayment.objects.filter(pk__in=unique_ids, loan__company=company).values_list(
+                'loan_id', 'loan__debtor_id'
+            )
+        )
+        loan_ids = sorted({loan_id for loan_id, _ in candidate_refs})
+        debtor_ids = sorted({debtor_id for _, debtor_id in candidate_refs})
+
+        if loan_ids:
+            list(
+                Loan.objects.filter(pk__in=loan_ids, company=company)
+                .order_by('pk')
+                .select_for_update(no_key=True)
+                .values_list('pk', flat=True)
+            )
+        payments = list(
+            open_filter.select_for_update(no_key=True, of=('self',))
+            .select_related('loan', 'loan__debtor')
+            .order_by('pk')
+        )
+        if debtor_ids:
+            list(
+                Debtor.objects.filter(pk__in=debtor_ids, company=company)
+                .order_by('pk')
+                .select_for_update(no_key=True)
+                .values_list('pk', flat=True)
+            )
+
+        for payment in payments:
+            if not payment.is_open or payment.loan.status not in {
+                Loan.STATUS_ACTIVE,
+                Loan.STATUS_OVERDUE,
+            }:
+                continue
+            if apply_suggested_fees:
+                pending_fee = payment.pending_suggested_fee(reference_date=paid_date)
+                target_fee = (payment.late_fee_amount + pending_fee).quantize(
+                    two_places, rounding=ROUND_HALF_UP
+                )
+                amount_to_receive = payment.estimated_total_to_pay(reference_date=paid_date)
+            else:
+                target_fee = payment.late_fee_amount
+                amount_to_receive = payment.remaining_amount
+
+            if amount_to_receive <= Decimal('0.00'):
+                continue
+
+            try:
+                res = PromissoryPaymentService.settle(
+                    payment=payment,
+                    received_amount=amount_to_receive,
+                    paid_date=paid_date,
+                    late_fee_amount=target_fee,
+                    payment_method=payment_method,
+                    notes=notes,
+                    user=request.user,
+                )
+            except ValidationError:
+                continue
+            settled_count += 1
+            total_received += res.amount_received_now
+
+    skipped_count = len(unique_ids) - settled_count
+    if settled_count > 0:
+        formatted_total = (
+            f'{total_received.quantize(two_places, rounding=ROUND_HALF_UP):,.2f}'
+            .replace(',', 'X')
+            .replace('.', ',')
+            .replace('X', '.')
+        )
+        noun = (
+            'nota promissória quitada' if settled_count == 1 else 'notas promissórias quitadas'
+        )
+        suffix = (
+            f' ({skipped_count} ignorada(s) por já estarem encerradas).'
+            if skipped_count > 0
+            else '.'
+        )
+        messages.success(
+            request,
+            f'Baixa em lote concluída: {settled_count} {noun} totalizando '
+            f'R$ {formatted_total}{suffix}',
+        )
+    else:
+        messages.warning(
+            request,
+            'Nenhuma das notas promissórias selecionadas estava elegível para baixa em lote.',
+        )
+
+    return redirect(redirect_url)
+
+
+@company_required
 @never_cache
 def promissory_settle(request, pk):
-    """Baixa individual (total ou parcial) de uma Nota Promissória."""
+    """Baixa individual (total ou parcial) de uma Nota Promissória (página completa ou modal)."""
     company = resolve_current_company(request)
+    is_modal = request.headers.get('HX-Request') == 'true' and (
+        request.GET.get('modal') == '1' or request.POST.get('modal') == '1'
+    )
     payment = get_object_or_404(
         LoanPayment.objects.select_related('loan', 'loan__debtor'),
         pk=pk,
         loan__company=company,
     )
+    raw_next = request.POST.get('next') or request.GET.get('next')
+    fallback_url = (
+        reverse('promissory-list')
+        if is_modal
+        else reverse('loan-detail', args=(payment.loan_id,))
+    )
+    redirect_url = _safe_redirect_url(request, raw_next, fallback_url)
+
     if not payment.is_open:
-        messages.info(request, f'A Nota Promissória {payment.display_code} não está em aberto.')
-        return redirect('loan-detail', pk=payment.loan_id)
+        notice = f'A Nota Promissória {payment.display_code} não está mais em aberto.'
+        if is_modal:
+            return render(
+                request,
+                'loans/partials/promissory_settle_modal.html',
+                {
+                    'payment': payment,
+                    'loan': payment.loan,
+                    'closed_notice': notice,
+                    'next_url': redirect_url,
+                },
+            )
+        messages.info(request, notice)
+        return redirect(redirect_url)
 
     today = timezone.localdate()
     suggested_fee = payment.pending_suggested_fee(reference_date=today)
@@ -852,7 +1070,9 @@ def promissory_settle(request, pk):
                     f'A baixa da Nota Promissória {payment.display_code} já foi registrada ou '
                     'está em processamento. Confira o saldo atualizado abaixo.',
                 )
-                return redirect('loan-detail', pk=payment.loan_id)
+                if is_modal:
+                    return HttpResponse(status=204, headers={'HX-Redirect': redirect_url})
+                return redirect(redirect_url)
             except ValidationError as exc:
                 form.add_error(None, exc.message if hasattr(exc, 'message') else str(exc))
             else:
@@ -881,7 +1101,9 @@ def promissory_settle(request, pk):
                         f'Pagamento parcial de R$ {result.amount_received_now:.2f} registrado na '
                         f'Nota Promissória {payment.display_code}.',
                     )
-                return redirect('loan-detail', pk=payment.loan_id)
+                if is_modal:
+                    return HttpResponse(status=204, headers={'HX-Redirect': redirect_url})
+                return redirect(redirect_url)
     else:
         form = PromissorySettleForm(
             initial={
@@ -894,15 +1116,32 @@ def promissory_settle(request, pk):
             }
         )
 
+    settle_config = {
+        'amount': f'{payment.amount:.2f}',
+        'alreadyPaid': f'{(payment.paid_amount or Decimal("0.00")):.2f}',
+        'recordedFee': f'{payment.late_fee_amount:.2f}',
+        'dueDate': payment.due_date.isoformat(),
+        'lateFeePercent': f'{payment.loan.late_fee_percent:.2f}',
+        'dailyInterestPercent': f'{payment.loan.daily_interest_percent:.3f}',
+    }
+
+    template_name = (
+        'loans/partials/promissory_settle_modal.html'
+        if is_modal
+        else 'loans/promissory_settle_form.html'
+    )
     return render(
         request,
-        'loans/promissory_settle_form.html',
+        template_name,
         {
             'form': form,
             'payment': payment,
             'loan': payment.loan,
             'days_overdue': payment.days_overdue(today),
             'suggested_fee': suggested_fee,
+            'is_modal': is_modal,
+            'next_url': redirect_url,
+            'settle_config': settle_config,
         },
     )
 

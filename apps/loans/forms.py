@@ -318,5 +318,30 @@ class PromissorySettleForm(forms.Form):
         return self.cleaned_data.get('discount_amount') or Decimal('0.00')
 
 
+class PromissoryBatchSettleForm(forms.Form):
+    """Formulário para quitação em lote de múltiplas Notas Promissórias em aberto."""
+
+    paid_date = forms.DateField(
+        label='Data do recebimento',
+        widget=forms.DateInput(format='%Y-%m-%d', attrs={'type': 'date', 'class': INPUT_CSS}),
+    )
+    payment_method = forms.ChoiceField(
+        label='Forma de pagamento',
+        choices=LoanPayment.PAYMENT_METHOD_CHOICES,
+        initial=LoanPayment.METHOD_PIX,
+        widget=forms.Select(attrs={'class': INPUT_CSS}),
+    )
+    apply_suggested_fees = forms.BooleanField(
+        label='Incluir multa/mora sugerida nos títulos atrasados',
+        required=False,
+        initial=True,
+    )
+    notes = forms.CharField(
+        label='Observações do lote',
+        required=False,
+        max_length=255,
+    )
+
+
 # Aliases para retrocompatibilidade
 LoanForm = BorderoForm

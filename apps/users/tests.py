@@ -125,6 +125,15 @@ class CompanySwitchingTest(TestCase):
         self.client.post(reverse('users:switch_company', args=(self.company_other.id,)))
         self.assertEqual(self.client.session.get('current_company_id'), self.company_a.id)
 
+    def test_switch_company_rejects_get_method(self):
+        session = self.client.session
+        session['current_company_id'] = self.company_a.id
+        session.save()
+
+        resp = self.client.get(reverse('users:switch_company', args=(self.company_b.id,)))
+        self.assertEqual(resp.status_code, 405)
+        self.assertEqual(self.client.session.get('current_company_id'), self.company_a.id)
+
     def test_current_company_context_processor(self):
         session = self.client.session
         session['current_company_id'] = self.company_a.id

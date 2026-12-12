@@ -7,6 +7,7 @@ from django.contrib.auth.views import LoginView, LogoutView
 from django.shortcuts import redirect, render
 from django.urls import Resolver404, resolve, reverse, reverse_lazy
 from django.utils.http import url_has_allowed_host_and_scheme
+from django.views.decorators.http import require_POST
 
 from .forms import CompanyForm, LoginForm, RegisterForm
 from .mixins import resolve_current_company
@@ -125,6 +126,7 @@ def _safe_post_switch_redirect(next_url: str) -> str:
 
 
 @login_required
+@require_POST
 def switch_company(request, company_id):
     company = request.user.get_companies().filter(pk=company_id).first()
     if company:
@@ -133,7 +135,7 @@ def switch_company(request, company_id):
     else:
         messages.error(request, 'Você não tem permissão para acessar esta carteira.')
 
-    next_url = request.POST.get('next') or request.GET.get('next')
+    next_url = request.POST.get('next')
     if next_url and url_has_allowed_host_and_scheme(
         url=next_url,
         allowed_hosts={request.get_host()},

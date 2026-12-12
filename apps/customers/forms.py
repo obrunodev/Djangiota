@@ -131,6 +131,73 @@ class DebtorForm(forms.ModelForm):
         return digits
 
 
+class QuickDebtorForm(forms.ModelForm):
+    """Cadastro rápido inline de cliente a partir do formulário de Pedido/Borderô."""
+
+    class Meta:
+        model = Debtor
+        fields = ['name', 'document', 'whatsapp', 'email']
+        labels = {
+            'name': 'Nome completo / Razão social',
+            'document': 'CPF ou CNPJ (opcional)',
+            'whatsapp': 'WhatsApp (opcional)',
+            'email': 'E-mail (opcional)',
+        }
+        widgets = {
+            'name': forms.TextInput(
+                attrs={
+                    'class': INPUT_CSS,
+                    'placeholder': 'Ex.: João da Silva',
+                    'autocomplete': 'off',
+                }
+            ),
+            'document': forms.TextInput(
+                attrs={
+                    'class': INPUT_CSS,
+                    'placeholder': '000.000.000-00 ou 00.000.000/0000-00',
+                    'data-mask': 'cpf-cnpj',
+                    'maxlength': '18',
+                    'inputmode': 'numeric',
+                    'autocomplete': 'off',
+                }
+            ),
+            'whatsapp': forms.TextInput(
+                attrs={
+                    'class': INPUT_CSS,
+                    'placeholder': '(11) 99999-9999',
+                    'data-mask': 'phone',
+                    'maxlength': '19',
+                    'inputmode': 'tel',
+                    'autocomplete': 'tel',
+                }
+            ),
+            'email': forms.EmailInput(
+                attrs={
+                    'class': INPUT_CSS,
+                    'placeholder': 'cliente@email.com',
+                }
+            ),
+        }
+
+    def __init__(self, *args, **kwargs):
+        self.company = kwargs.pop('company', None)
+        super().__init__(*args, **kwargs)
+
+    def clean_whatsapp(self):
+        return format_phone_br(self.cleaned_data.get('whatsapp', ''))
+
+    def clean_document(self):
+        raw = self.cleaned_data.get('document', '')
+        validate_cpf_cnpj(raw)
+        digits = normalize_digits(raw)
+        if digits and self.company is not None:
+            if Debtor.objects.filter(company=self.company, document=digits).exists():
+                raise forms.ValidationError(
+                    'Já existe um cliente cadastrado com este CPF/CNPJ nesta carteira.'
+                )
+        return digits
+
+
 class ManualTrustAdjustmentForm(forms.Form):
     delta = forms.IntegerField(
         label='Variação de pontos (-200 a +200)',

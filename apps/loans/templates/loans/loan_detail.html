@@ -213,20 +213,39 @@
                                         {% endif %}
                                     {% endif %}
                                     {% if payment.status != 'cancelled' %}
-                                    <form method="post" action="{% url 'promissory-rotate-token' payment.pk %}" onsubmit="return confirm('Gerar novo link seguro? O link enviado anteriormente deixará de funcionar.');">
-                                        {% csrf_token %}
-                                        <button type="submit" class="rounded-lg border border-slate-200 px-2 py-1.5 text-xs font-semibold text-slate-500 hover:bg-slate-100" title="Revogar link anterior e gerar novo">
-                                            ↻ Link
-                                        </button>
-                                    </form>
+                                    <button
+                                        type="button"
+                                        x-data
+                                        @click="$dispatch('open-confirm-action', {
+                                            title: 'Renovar link público de {{ payment.display_code|escapejs }}?',
+                                            description: 'Um novo link seguro será gerado imediatamente e o link anterior deixará de funcionar para o cliente.',
+                                            confirmLabel: 'Renovar link',
+                                            variant: 'amber',
+                                            actionUrl: '{% url 'promissory-rotate-token' payment.pk %}'
+                                        })"
+                                        class="rounded-lg border border-slate-200 px-2 py-1.5 text-xs font-semibold text-slate-600 transition hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400"
+                                        title="Revogar link anterior e gerar novo"
+                                        aria-label="Renovar link público de {{ payment.display_code }}"
+                                    >
+                                        ↻ Link
+                                    </button>
                                     {% endif %}
                                     {% if loan.status != 'cancelled' and payment.status == 'paid' or loan.status != 'cancelled' and payment.status == 'partially_paid' %}
-                                        <form method="post" action="{% url 'promissory-reverse' payment.pk %}" onsubmit="return confirm('Confirma o estorno da baixa desta nota promissória?');">
-                                            {% csrf_token %}
-                                            <button type="submit" class="rounded-lg border border-slate-200 px-2 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-100">
-                                                Estornar
-                                            </button>
-                                        </form>
+                                    <button
+                                        type="button"
+                                        x-data
+                                        @click="$dispatch('open-confirm-action', {
+                                            title: 'Estornar baixa de {{ payment.display_code|escapejs }}?',
+                                            description: 'O recebimento registrado será revertido, a nota promissória voltará para aberto/atraso e os pontos de confiança desta quitação serão estornados.',
+                                            confirmLabel: 'Confirmar estorno',
+                                            variant: 'rose',
+                                            actionUrl: '{% url 'promissory-reverse' payment.pk %}'
+                                        })"
+                                        class="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-600 transition hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
+                                        aria-label="Estornar baixa de {{ payment.display_code }}"
+                                    >
+                                        Estornar
+                                    </button>
                                     {% endif %}
                                 </div>
                             </td>
@@ -330,7 +349,7 @@
                 <button type="button" @click="open = false" class="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50">
                     Voltar
                 </button>
-                <button type="submit" class="rounded-xl bg-amber-600 px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-amber-500">
+                <button type="submit" class="rounded-xl bg-amber-700 px-4 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-amber-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600 focus-visible:ring-offset-2">
                     Confirmar cancelamento
                 </button>
             </div>
@@ -338,4 +357,71 @@
     </div>
 </div>
 {% endif %}
+
+<!-- Modal Acessível de Confirmação (Estorno e Renovação de Link) -->
+<div
+    x-data="djangiotaConfirmModal()"
+    @open-confirm-action.window="openModal($event.detail)"
+    @keydown.window="onKeydown($event)"
+    @pageshow.window="submitting = false"
+    x-show="open"
+    x-cloak
+    class="fixed inset-0 z-50 flex items-center justify-center p-4"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="confirm-action-title"
+    aria-describedby="confirm-action-desc"
+>
+    <div x-show="open" x-transition.opacity @click="closeModal()" class="fixed inset-0 bg-slate-950/60 backdrop-blur-xs"></div>
+    <div
+        x-ref="confirmDialog"
+        x-show="open"
+        x-transition
+        class="relative z-10 w-full max-w-md max-h-[90vh] overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl space-y-4"
+    >
+        <div class="flex items-start justify-between gap-3">
+            <div>
+                <h3 id="confirm-action-title" class="text-base font-bold text-slate-900" x-text="title"></h3>
+                <p id="confirm-action-desc" class="mt-1.5 text-xs leading-relaxed text-slate-600" x-text="description"></p>
+            </div>
+            <button
+                type="button"
+                @click="closeModal()"
+                :disabled="submitting"
+                class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-slate-500 transition hover:bg-slate-100 hover:text-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 disabled:opacity-50"
+                aria-label="Fechar confirmação"
+            >
+                <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
+            </button>
+        </div>
+
+        <form
+            method="post"
+            :action="actionUrl"
+            @submit="if (submitting) { $event.preventDefault(); return; } submitting = true"
+            class="flex flex-wrap items-center justify-end gap-2 border-t border-slate-100 pt-3"
+        >
+            {% csrf_token %}
+            <button
+                type="button"
+                x-ref="cancelBtn"
+                @click="closeModal()"
+                :disabled="submitting"
+                class="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400"
+            >
+                Voltar
+            </button>
+            <button
+                type="submit"
+                :disabled="submitting"
+                :aria-busy="submitting.toString()"
+                :class="variant === 'amber'
+                    ? 'bg-amber-700 hover:bg-amber-600 focus-visible:ring-amber-600'
+                    : 'bg-rose-600 hover:bg-rose-500 focus-visible:ring-rose-500'"
+                class="rounded-xl px-4 py-2 text-xs font-semibold text-white shadow-xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-75"
+                x-text="submitting ? 'Processando...' : confirmLabel"
+            ></button>
+        </form>
+    </div>
+</div>
 {% endblock %}
