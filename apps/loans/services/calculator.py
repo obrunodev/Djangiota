@@ -79,6 +79,34 @@ def generate_bordero_code(company, reference_date: date | None = None) -> str:
         return f'{prefix}{max_seq + 1:04d}'
 
 
+def generate_receipt_code(company, reference_date: date | None = None) -> str:
+    """Gera código sequencial O(1) de recibo por empresa/ano (REC-YYYY-NNNNNN)."""
+    from apps.loans.models import PaymentTransaction
+    from apps.users.models import Company
+
+    ref = reference_date or timezone.localdate()
+    prefix = f'REC-{ref.year}-'
+    numeric_pattern = rf'^{re.escape(prefix)}[0-9]+$'
+
+    with transaction.atomic():
+        Company.objects.select_for_update(no_key=True).filter(pk=company.pk).values_list(
+            'pk', flat=True
+        ).first()
+        last_code = (
+            PaymentTransaction.objects.filter(
+                company=company,
+                receipt_code__startswith=prefix,
+                receipt_code__regex=numeric_pattern,
+            )
+            .annotate(code_len=Length('receipt_code'))
+            .order_by('-code_len', '-receipt_code')
+            .values_list('receipt_code', flat=True)
+            .first()
+        )
+        max_seq = int(last_code.removeprefix(prefix)) if last_code else 0
+        return f'{prefix}{max_seq + 1:06d}'
+
+
 class BorderoCalculatorService:
     """Motor financeiro determinístico para simulação e emissão de Borderôs e Promissórias."""
 

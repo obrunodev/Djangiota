@@ -11,6 +11,8 @@
 {% endblock %}
 
 {% block content %}
+{% include 'loans/partials/recent_receipt_banner.html' %}
+
 <!-- Abas de Contas a Receber -->
 <div class="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-2">
     {% if month_filter or tab == 'all' %}

@@ -8,6 +8,7 @@ from apps.users.forms import INPUT_CSS
 
 from .models import Loan, LoanPayment
 from .services.calculator import BorderoCalculatorService
+from .validators import validate_proof_file
 
 
 def parse_brl_decimal_str(value):
@@ -293,6 +294,24 @@ class PromissorySettleForm(forms.Form):
         choices=LoanPayment.PAYMENT_METHOD_CHOICES,
         initial=LoanPayment.METHOD_PIX,
         widget=forms.Select(attrs={'class': INPUT_CSS}),
+    )
+    proof_file = forms.FileField(
+        label='Comprovante digital (opcional)',
+        required=False,
+        validators=[validate_proof_file],
+        widget=forms.ClearableFileInput(
+            attrs={
+                'accept': '.jpg,.jpeg,.png,.webp,.pdf',
+                'class': (
+                    'block w-full min-w-0 max-w-full overflow-hidden min-h-[44px] rounded-xl '
+                    'border border-slate-300 bg-white px-3 py-2 text-xs text-slate-700 '
+                    'file:mr-3 file:rounded-lg file:border-0 file:bg-slate-100 '
+                    'file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-slate-800 '
+                    'hover:file:bg-slate-200 focus:border-emerald-500 focus:outline-none '
+                    'focus:ring-2 focus:ring-emerald-500/20'
+                ),
+            }
+        ),
     )
     notes = forms.CharField(
         label='Observações do recebimento',

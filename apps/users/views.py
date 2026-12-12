@@ -162,7 +162,9 @@ def _safe_post_switch_redirect(next_url: str) -> str:
         return reverse('users:company_list')
     if match.url_name and match.url_name.startswith('proposal-'):
         return reverse('proposal-list')
-    if match.url_name and match.url_name.startswith('promissory-'):
+    if match.url_name and (
+        match.url_name.startswith('promissory-') or match.url_name.startswith('receipt-')
+    ):
         return reverse('promissory-list')
     if match.url_name and (
         match.url_name.startswith('loan-') or match.url_name.startswith('bordero-')

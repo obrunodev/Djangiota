@@ -1,7 +1,7 @@
 from django.contrib import admin
 from django.utils.html import format_html
 
-from .models import Loan, LoanPayment
+from .models import Loan, LoanPayment, PaymentTransaction
 from .templatetags.currency_tags import format_brl
 
 
@@ -136,3 +136,29 @@ class LoanPaymentAdmin(admin.ModelAdmin):
         )
 
     status_display.short_description = 'Status'
+
+
+@admin.register(PaymentTransaction)
+class PaymentTransactionAdmin(admin.ModelAdmin):
+    list_display = (
+        'display_code',
+        'payment',
+        'company',
+        'amount_display',
+        'paid_at',
+        'payment_method',
+        'recorded_by',
+        'is_active_display',
+    )
+    list_filter = ('payment_method', 'paid_at', 'company')
+    search_fields = ('receipt_code', 'payment__promissory_code', 'payment__loan__debtor__name')
+    readonly_fields = ('receipt_code', 'public_token', 'created_at', 'reversed_at', 'reversed_by')
+    date_hierarchy = 'paid_at'
+
+    @admin.display(description='Valor')
+    def amount_display(self, obj):
+        return format_brl(obj.amount)
+
+    @admin.display(boolean=True, description='Ativo')
+    def is_active_display(self, obj):
+        return obj.is_active

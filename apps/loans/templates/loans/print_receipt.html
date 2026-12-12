@@ -1,0 +1,112 @@
+{% extends "base_print.html" %}
+{% load currency_tags %}
+
+{% block title %}Recibo {{ tx.display_code }} — {{ company.name }}{% endblock %}
+{% block toolbar_title %}Recibo de Pagamento {{ tx.display_code }}{% endblock %}
+
+{% block content %}
+<article class="page-break-avoid relative overflow-hidden rounded-2xl border-2 border-slate-900 bg-white p-5 sm:p-8 print:p-8 shadow-sm print:overflow-visible print:rounded-none print:shadow-none">
+    <!-- Cabeçalho Formal -->
+    <header class="flex flex-wrap items-start justify-between gap-4 border-b-2 border-slate-900 pb-5">
+        <div>
+            <div class="flex flex-wrap items-center gap-2">
+                <p class="text-xs font-bold uppercase tracking-[0.2em] text-slate-600">
+                    {% if tx.is_reversed %}Comprovante Estornado{% elif payment.status == 'paid' and tx.amount >= payment.expected_total %}Comprovante de Quitação{% else %}Comprovante de Recebimento{% endif %}
+                </p>
+                {% if tx.is_reversed %}
+                <span class="rounded-md border-2 border-rose-700 bg-rose-50 px-2.5 py-0.5 text-[11px] font-black uppercase tracking-wider text-rose-900">
+                    ESTORNADO
+                </span>
+                {% endif %}
+            </div>
+            <h1 class="mt-1 text-2xl font-black tracking-tight text-slate-900">RECIBO DE PAGAMENTO</h1>
+            <p class="mt-1 text-sm font-bold text-slate-700">{{ company.name }}</p>
+        </div>
+        <div class="sm:text-right print:text-right space-y-1">
+            <p class="text-sm font-extrabold text-slate-900">{{ tx.display_code }}</p>
+            <div class="inline-block rounded-lg border-2 {% if tx.is_reversed %}border-rose-700 bg-rose-50{% else %}border-slate-900 bg-slate-50{% endif %} px-3.5 py-1.5">
+                <span class="block text-[10px] font-semibold uppercase {% if tx.is_reversed %}text-rose-900{% else %}text-slate-600{% endif %}">
+                    {% if tx.is_reversed %}Valor Estornado{% else %}Valor Recebido{% endif %}
+                </span>
+                <strong class="text-lg font-black {% if tx.is_reversed %}line-through text-rose-800{% else %}text-slate-900{% endif %}">{{ tx.amount|brl }}</strong>
+            </div>
+        </div>
+    </header>
+
+    {% if tx.is_reversed %}
+    <div role="alert" class="mt-5 rounded-xl border-2 border-rose-700 bg-rose-50 px-4 py-3 text-xs font-bold text-rose-900">
+        RECIBO ESTORNADO em {{ tx.reversed_at|date:"d/m/Y H:i" }}{% if tx.reversed_by %} por {{ tx.reversed_by.username }}{% endif %} — Sem validade como comprovante de quitação. Documento mantido apenas para fins de auditoria.
+    </div>
+    {% endif %}
+
+    <!-- Declaração Formal -->
+    <section class="mt-6 space-y-3 text-sm leading-relaxed text-slate-800">
+        <p>
+            {% if tx.is_reversed %}
+            Registro histórico do lançamento estornado de <strong>{{ debtor.name }}</strong>{% if debtor.formatted_document %}, inscrito(a) no CPF/CNPJ <strong>{{ debtor.formatted_document }}</strong>{% endif %},
+            na importância de
+            {% else %}
+            Recebemos de <strong>{{ debtor.name }}</strong>{% if debtor.formatted_document %}, inscrito(a) no CPF/CNPJ <strong>{{ debtor.formatted_document }}</strong>{% endif %},
+            a importância de
+            {% endif %}
+            <strong class="uppercase">{{ amount_words }}</strong>
+            (<strong>{{ tx.amount|brl }}</strong>), em <strong>{{ paid_at_words }}</strong>,
+            por meio de <strong>{{ tx.get_payment_method_display }}</strong>, referente ao pagamento da Nota Promissória
+            <strong>{{ payment.display_code }}</strong>
+            (parcela {{ payment.installment_number }}/{{ loan.num_installments }} do Borderô <strong>{{ loan.display_code }}</strong>).
+        </p>
+        {% if tx.notes %}
+        <p class="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-700 whitespace-pre-line break-words">
+            <strong>Observações:</strong> {{ tx.notes }}
+        </p>
+        {% endif %}
+    </section>
+
+    <!-- Demonstrativo da Parcela -->
+    <section class="mt-6 grid grid-cols-2 sm:grid-cols-4 print:grid-cols-4 gap-3 text-xs">
+        <div class="rounded-lg border border-slate-200 p-3">
+            <p class="text-[10px] font-semibold uppercase text-slate-600">Valor Nominal NP</p>
+            <p class="mt-1 text-sm font-bold text-slate-900">{{ payment.amount|brl }}</p>
+        </div>
+        <div class="rounded-lg border border-slate-200 p-3">
+            <p class="text-[10px] font-semibold uppercase text-slate-600">
+                {% if tx.is_reversed %}Valor Estornado{% else %}Valor deste Recibo{% endif %}
+            </p>
+            <p class="mt-1 text-sm font-bold {% if tx.is_reversed %}line-through text-rose-700{% else %}text-emerald-700{% endif %}">{{ tx.amount|brl }}</p>
+        </div>
+        <div class="rounded-lg border border-slate-200 p-3">
+            <p class="text-[10px] font-semibold uppercase text-slate-600">Forma / Data</p>
+            <p class="mt-1 text-sm font-bold text-slate-900">{{ tx.get_payment_method_display }}</p>
+            <p class="text-[11px] text-slate-600">{{ tx.paid_at|date:"d/m/Y" }}</p>
+        </div>
+        <div class="rounded-lg border border-slate-200 p-3">
+            <p class="text-[10px] font-semibold uppercase text-slate-600">Situação da NP</p>
+            {% if payment.status == 'cancelled' %}
+            <p class="mt-1 text-sm font-bold text-slate-600">Cancelada</p>
+            {% elif payment.status == 'paid' %}
+            <p class="mt-1 text-sm font-bold text-emerald-700">Quitada</p>
+            {% else %}
+            <p class="mt-1 text-sm font-bold text-amber-700">{{ payment.remaining_amount|brl }}</p>
+            <p class="text-[11px] text-slate-600">Saldo em aberto</p>
+            {% endif %}
+        </div>
+    </section>
+
+    <!-- Assinatura -->
+    <footer class="mt-10 pt-4">
+        <p class="text-xs text-slate-600">
+            Recibo emitido eletronicamente em {{ paid_at_words }}{% if tx.recorded_by %} • Operador: {{ tx.recorded_by.get_full_name|default:tx.recorded_by.username }}{% endif %}.
+        </p>
+        <div class="mt-10 grid grid-cols-1 sm:grid-cols-2 print:grid-cols-2 gap-8 sm:gap-10 text-center text-xs">
+            <div>
+                <div class="border-t border-slate-900 pt-2 font-bold text-slate-900">{{ company.name }}</div>
+                <div class="text-slate-600">Credor / Recebedor</div>
+            </div>
+            <div>
+                <div class="border-t border-slate-900 pt-2 font-bold text-slate-900">{{ debtor.name }}</div>
+                <div class="text-slate-600">Pagador / Sacado</div>
+            </div>
+        </div>
+    </footer>
+</article>
+{% endblock %}

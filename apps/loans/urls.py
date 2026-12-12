@@ -46,6 +46,27 @@ urlpatterns = [
         views.promissory_rotate_token,
         name='promissory-rotate-token',
     ),
+    # Ledger de Recebimentos, Recibos Digitais e Estorno Granular
+    path(
+        'recibos/<int:pk>/imprimir/',
+        views.payment_transaction_receipt_print,
+        name='receipt-print',
+    ),
+    path(
+        'recibos/<int:pk>/whatsapp/',
+        views.payment_transaction_whatsapp_redirect,
+        name='receipt-whatsapp',
+    ),
+    path(
+        'recibos/<int:pk>/comprovante/',
+        views.payment_transaction_proof,
+        name='receipt-proof',
+    ),
+    path(
+        'recibos/<int:pk>/estornar/',
+        views.payment_transaction_reverse,
+        name='receipt-reverse',
+    ),
     # Rota legada mantida por compatibilidade
     path('loans/<int:loan_id>/payment/', views.loan_payment_create, name='loan-payment-create'),
 ]

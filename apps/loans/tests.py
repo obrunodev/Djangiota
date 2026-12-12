@@ -1429,18 +1429,18 @@ class BorderoProposalAndPromissoryFlowTest(TestCase):
         session.save()
         today = timezone.localdate()
 
-        # 1) LoanDetailView: <= 8 queries mesmo em cache frio e <= 5 em cache quente (0 writes)
+        # 1) LoanDetailView: <= 9 queries mesmo em cache frio e <= 6 em cache quente (inclui ledger)
         detail_url = reverse('loan-detail', args=(self.loan_a.pk,))
         with CaptureQueriesContext(connection) as cold_detail_ctx:
             cold_resp = self.client.get(detail_url)
         self.assertEqual(cold_resp.status_code, 200)
-        self.assertLessEqual(len(cold_detail_ctx), 8)
+        self.assertLessEqual(len(cold_detail_ctx), 9)
         self.assertTrue(cold_resp.context['can_be_deleted'])
 
         with CaptureQueriesContext(connection) as warm_detail_ctx:
             warm_resp = self.client.get(detail_url)
         self.assertEqual(warm_resp.status_code, 200)
-        self.assertLessEqual(len(warm_detail_ctx), 5)
+        self.assertLessEqual(len(warm_detail_ctx), 6)
         self.assertEqual(warm_resp.context['paid_amount'], Decimal('0.00'))
         self.assertEqual(warm_resp.context['remaining_amount'], Decimal('1100.00'))
 
@@ -2286,3 +2286,521 @@ class PixEmvAndPublicPromissoryTests(TestCase):
         wa_resp_b = self.client.get(reverse('promissory-whatsapp', args=(np_b.pk,)))
         self.assertEqual(wa_resp_b.status_code, 302)
         self.assertNotIn('br.gov.bcb.pix', unquote(wa_resp_b['Location']))
+
+
+class PaymentTransactionLedgerTests(TestCase):
+    """Testes para FEAT-02 (#33): Ledger de recebimentos, recibos, comprovante e estorno."""
+
+    def setUp(self):
+        cache.clear()
+        self.addCleanup(cache.clear)
+        self.user_a = User.objects.create_user(username='ledger_a', password='password123')
+        self.company_a = Company.objects.create(name='Carteira Ledger A')
+        CompanyMembership.objects.create(user=self.user_a, company=self.company_a, role='owner')
+        self.debtor_a = Debtor.objects.create(
+            company=self.company_a,
+            name='Fernanda Ledger',
+            document='52998224725',
+            whatsapp='11988881111',
+        )
+
+        self.user_b = User.objects.create_user(username='ledger_b', password='password123')
+        self.company_b = Company.objects.create(name='Carteira Ledger B')
+        CompanyMembership.objects.create(user=self.user_b, company=self.company_b, role='owner')
+
+        today = date.today()
+        self.loan_a = emit_bordero_directly(
+            company=self.company_a,
+            debtor=self.debtor_a,
+            user=self.user_a,
+            amount_borrowed=Decimal('1000.00'),
+            interest_rate=Decimal('0.00'),
+            interest_type=Loan.INTEREST_FIXED_PERCENT,
+            num_installments=1,
+            loan_date=add_months(today.replace(day=1), -1),
+            first_payment_date=today + timedelta(days=5),
+        )
+        self.payment_a = self.loan_a.payments.first()
+
+    def test_partial_payments_across_months_dashboard_cashflow_and_granular_reversal(self):
+        from apps.loans.models import PaymentTransaction
+
+        today = date.today()
+        prev_month = add_months(today.replace(day=1), -1)
+        prev_pay_date = prev_month + timedelta(days=4)
+        curr_pay_date = today
+
+        # Baixa parcial 1 no mês passado via PIX (R$ 400,00)
+        res1 = PromissoryPaymentService.settle(
+            payment=self.payment_a,
+            received_amount=Decimal('400.00'),
+            paid_date=prev_pay_date,
+            payment_method=LoanPayment.METHOD_PIX,
+            notes='Entrada parcial PIX',
+            user=self.user_a,
+        )
+        tx1 = res1.transaction
+        self.assertIsNotNone(tx1)
+        self.assertTrue(tx1.receipt_code.startswith(f'REC-{prev_pay_date.year}-'))
+
+        # Baixa parcial 2 no mês atual em Dinheiro (R$ 600,00) -> quita a NP e o Borderô
+        res2 = PromissoryPaymentService.settle(
+            payment=self.payment_a,
+            received_amount=Decimal('600.00'),
+            paid_date=curr_pay_date,
+            payment_method=LoanPayment.METHOD_CASH,
+            notes='Saldo restante dinheiro',
+            user=self.user_a,
+        )
+        tx2 = res2.transaction
+        self.assertIsNotNone(tx2)
+        self.assertNotEqual(tx1.receipt_code, tx2.receipt_code)
+
+        self.payment_a.refresh_from_db()
+        self.loan_a.refresh_from_db()
+        self.debtor_a.refresh_from_db()
+        self.assertEqual(self.payment_a.status, LoanPayment.STATUS_PAID)
+        self.assertEqual(self.payment_a.paid_amount, Decimal('1000.00'))
+        self.assertEqual(self.loan_a.status, Loan.STATUS_PAID)
+        score_after_full = self.debtor_a.trust_score
+        self.assertGreater(score_after_full, 500)
+
+        # Dashboard contabiliza R$ 400 no mês anterior e R$ 600 no mês atual (não R$ 1.000 no atual)
+        self.client.login(username='ledger_a', password='password123')
+        dash_resp = self.client.get(reverse('loan-dashboard'))
+        self.assertEqual(dash_resp.status_code, 200)
+        self.assertEqual(dash_resp.context['stats']['received_this_month'], Decimal('600.00'))
+        months_by_key = {m['month_key']: m for m in dash_resp.context['chart_months']}
+        prev_key = f'{prev_month.year:04d}-{prev_month.month:02d}'
+        curr_key = f'{today.year:04d}-{today.month:02d}'
+        self.assertEqual(months_by_key[prev_key]['received'], Decimal('400.00'))
+        self.assertEqual(months_by_key[curr_key]['received'], Decimal('600.00'))
+
+        # Drill-down por mês encontra a promissória em AMBOS os meses sem duplicar contagem
+        prev_drill = self.client.get(f"{reverse('promissory-list')}?month={prev_key}")
+        self.assertEqual(prev_drill.context['counts']['all'], 1)
+        curr_drill = self.client.get(f"{reverse('promissory-list')}?month={curr_key}")
+        self.assertEqual(curr_drill.context['counts']['all'], 1)
+
+        # Estorno granular APENAS do lançamento 2 (R$ 600) via POST
+        rev_resp = self.client.post(reverse('receipt-reverse', args=(tx2.pk,)))
+        self.assertRedirects(rev_resp, reverse('loan-detail', args=(self.loan_a.pk,)))
+
+        tx1.refresh_from_db()
+        tx2.refresh_from_db()
+        self.payment_a.refresh_from_db()
+        self.loan_a.refresh_from_db()
+        self.debtor_a.refresh_from_db()
+
+        self.assertTrue(tx1.is_active)
+        self.assertTrue(tx2.is_reversed)
+        self.assertEqual(tx2.reversed_by, self.user_a)
+        self.assertEqual(self.payment_a.status, LoanPayment.STATUS_PARTIALLY_PAID)
+        self.assertEqual(self.payment_a.paid_amount, Decimal('400.00'))
+        self.assertEqual(self.payment_a.paid_date, prev_pay_date)
+        self.assertEqual(self.payment_a.payment_method, LoanPayment.METHOD_PIX)
+        self.assertEqual(self.loan_a.status, Loan.STATUS_ACTIVE)
+        # Pontos da quitação foram revertidos ao reabrir a parcela
+        self.assertEqual(self.debtor_a.trust_score, 500)
+
+        # Dashboard após estorno granular: mês atual volta a R$ 0,00; mês anterior mantém R$ 400,00
+        dash_after = self.client.get(reverse('loan-dashboard'))
+        self.assertEqual(dash_after.context['stats']['received_this_month'], Decimal('0.00'))
+        months_after = {m['month_key']: m for m in dash_after.context['chart_months']}
+        self.assertEqual(months_after[prev_key]['received'], Decimal('400.00'))
+
+        # Re-estornar tx2 falha com ValidationError
+        with self.assertRaises(ValidationError):
+            PromissoryPaymentService.reverse_transaction(tx=tx2, user=self.user_a)
+
+        # Ambas as transações permanecem na trilha de auditoria do banco
+        self.assertEqual(PaymentTransaction.objects.filter(payment=self.payment_a).count(), 2)
+
+    def test_proof_file_upload_validation_secure_serving_and_digital_receipts(self):
+        import tempfile
+        from urllib.parse import unquote
+
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from django.test import override_settings
+
+        from apps.loans.models import PaymentTransaction
+
+        valid_png = b'\x89PNG\r\n\x1a\n' + b'\x00' * 32
+        spoofed_png = b'<html><script>alert(1)</script></html>'
+
+        with tempfile.TemporaryDirectory() as tmp_media:
+            with override_settings(MEDIA_ROOT=tmp_media):
+                self.client.login(username='ledger_a', password='password123')
+                settle_url = reverse('promissory-settle', args=(self.payment_a.pk,))
+
+                # 1) Arquivo .png adulterado (magic bytes HTML) é rejeitado
+                bad_resp = self.client.post(
+                    settle_url,
+                    {
+                        'received_amount': '300,00',
+                        'paid_date': date.today().isoformat(),
+                        'late_fee_amount': '0,00',
+                        'discount_amount': '0,00',
+                        'payment_method': LoanPayment.METHOD_PIX,
+                        'proof_file': SimpleUploadedFile(
+                            'fake.png', spoofed_png, content_type='image/png'
+                        ),
+                    },
+                )
+                self.assertEqual(bad_resp.status_code, 200)
+                self.assertIn('proof_file', bad_resp.context['form'].errors)
+                self.assertEqual(PaymentTransaction.objects.count(), 0)
+
+                # 2) Extensão proibida (.svg) é rejeitada
+                svg_resp = self.client.post(
+                    settle_url,
+                    {
+                        'received_amount': '300,00',
+                        'paid_date': date.today().isoformat(),
+                        'late_fee_amount': '0,00',
+                        'discount_amount': '0,00',
+                        'payment_method': LoanPayment.METHOD_PIX,
+                        'proof_file': SimpleUploadedFile(
+                            'x.svg', b'<svg></svg>', content_type='image/svg+xml'
+                        ),
+                    },
+                )
+                self.assertEqual(svg_resp.status_code, 200)
+                self.assertIn('proof_file', svg_resp.context['form'].errors)
+
+                # 3) Comprovante PNG válido é salvo e redireciona com banner de recibo
+                ok_resp = self.client.post(
+                    settle_url,
+                    {
+                        'received_amount': '300,00',
+                        'paid_date': date.today().isoformat(),
+                        'late_fee_amount': '0,00',
+                        'discount_amount': '0,00',
+                        'payment_method': LoanPayment.METHOD_PIX,
+                        'notes': 'Comprovante enviado',
+                        'proof_file': SimpleUploadedFile(
+                            'comprovante.png', valid_png, content_type='image/png'
+                        ),
+                    },
+                )
+                self.assertRedirects(
+                    ok_resp,
+                    reverse('loan-detail', args=(self.loan_a.pk,)),
+                    fetch_redirect_response=False,
+                )
+                tx = PaymentTransaction.objects.get(payment=self.payment_a)
+                self.assertTrue(bool(tx.proof_file.name))
+
+                # Banner pós-baixa aparece no detalhe do borderô com botão de WhatsApp do recibo
+                detail_resp = self.client.get(reverse('loan-detail', args=(self.loan_a.pk,)))
+                detail_html = detail_resp.content.decode()
+                self.assertIn('Recibo Digital pronto para envio', detail_html)
+                self.assertIn(tx.display_code, detail_html)
+                self.assertIn(reverse('receipt-proof', args=(tx.pk,)), detail_html)
+                # 2º GET não repete o banner one-shot
+                detail_resp_2 = self.client.get(reverse('loan-detail', args=(self.loan_a.pk,)))
+                self.assertNotIn('Recibo Digital pronto para envio', detail_resp_2.content.decode())
+
+                # Download autenticado do comprovante pela empresa A funciona com headers seguros
+                proof_resp = self.client.get(reverse('receipt-proof', args=(tx.pk,)))
+                self.assertEqual(proof_resp.status_code, 200)
+                self.assertEqual(proof_resp['Content-Type'], 'image/png')
+                self.assertEqual(proof_resp['X-Content-Type-Options'], 'nosniff')
+                self.assertIn('no-store', proof_resp['Cache-Control'])
+                proof_resp.close()
+
+                # Recibo A4 + WhatsApp funcionam para a empresa A
+                print_resp = self.client.get(reverse('receipt-print', args=(tx.pk,)))
+                self.assertEqual(print_resp.status_code, 200)
+                self.assertIn(tx.display_code, print_resp.content.decode())
+                self.assertIn('R$ 300,00', print_resp.content.decode())
+
+                wa_resp = self.client.get(reverse('receipt-whatsapp', args=(tx.pk,)))
+                self.assertEqual(wa_resp.status_code, 302)
+                decoded_wa = unquote(wa_resp['Location'])
+                self.assertIn(tx.display_code, decoded_wa)
+                self.assertIn(reverse('public-receipt-view', args=(tx.public_token,)), decoded_wa)
+
+                # Isolamento multi-tenant: usuário B recebe 404 em comprovante, recibo e estorno
+                self.client.login(username='ledger_b', password='password123')
+                self.assertEqual(
+                    self.client.get(reverse('receipt-proof', args=(tx.pk,))).status_code, 404
+                )
+                self.assertEqual(
+                    self.client.get(reverse('receipt-print', args=(tx.pk,))).status_code, 404
+                )
+                self.assertEqual(
+                    self.client.post(reverse('receipt-reverse', args=(tx.pk,))).status_code, 404
+                )
+
+                # Via Pública do Recibo (/recibo/<token>/) acessível anonimamente com LGPD
+                self.client.logout()
+                pub_resp = self.client.get(
+                    reverse('public-receipt-view', args=(tx.public_token,))
+                )
+                self.assertEqual(pub_resp.status_code, 200)
+                self.assertIn('noindex', pub_resp['X-Robots-Tag'])
+                self.assertIn('no-store', pub_resp['Cache-Control'])
+                self.assertEqual(pub_resp['Referrer-Policy'], 'no-referrer')
+                pub_html = pub_resp.content.decode()
+                self.assertIn(tx.display_code, pub_html)
+                self.assertIn('R$ 300,00', pub_html)
+                self.assertIn('***.982.247-**', pub_html)
+                self.assertNotIn('52998224725', pub_html)
+                self.assertNotIn('comprovante', pub_html.lower().split('comprovante oficial')[0])
+
+    def test_backfill_migration_creates_transactions_idempotently(self):
+        from importlib import import_module
+
+        from django.apps import apps as django_apps
+
+        from apps.loans.models import PaymentTransaction
+
+        backfill_mod = import_module('apps.loans.migrations.0007_backfill_payment_transactions')
+        today = date.today()
+
+        # Simula pagamento legado já marcado como pago sem PaymentTransaction
+        self.payment_a.status = LoanPayment.STATUS_PAID
+        self.payment_a.paid_amount = Decimal('1000.00')
+        self.payment_a.paid_date = today
+        self.payment_a.payment_method = LoanPayment.METHOD_TRANSFER
+        self.payment_a.save()
+        self.assertEqual(PaymentTransaction.objects.filter(payment=self.payment_a).count(), 0)
+
+        backfill_mod.backfill_payment_transactions(django_apps, None)
+        txs = list(PaymentTransaction.objects.filter(payment=self.payment_a))
+        self.assertEqual(len(txs), 1)
+        self.assertEqual(txs[0].amount, Decimal('1000.00'))
+        self.assertEqual(txs[0].payment_method, LoanPayment.METHOD_TRANSFER)
+        self.assertTrue(txs[0].receipt_code.startswith(f'REC-{today.year}-'))
+
+        # Reexecutar backfill é 100% idempotente (não duplica registros)
+        backfill_mod.backfill_payment_transactions(django_apps, None)
+        self.assertEqual(PaymentTransaction.objects.filter(payment=self.payment_a).count(), 1)
+
+    def test_granular_reversal_edge_cases_fee_waiver_re_settlement_and_cancelled_receipt(self):
+        from apps.loans.models import PaymentTransaction
+
+        today = date.today()
+
+        # 1) Regressão contábil: tx1 (+50 multa) -> tx2 (-50 zerou multa) -> estorna tx1 ->
+        #    tx3 (+20 nova multa) NÃO pode ser engolida pelo -50 da tx2
+        tx1 = PromissoryPaymentService.settle(
+            payment=self.payment_a,
+            received_amount=Decimal('400.00'),
+            paid_date=today,
+            late_fee_amount=Decimal('50.00'),
+            payment_method=LoanPayment.METHOD_PIX,
+            user=self.user_a,
+        ).transaction
+        tx2 = PromissoryPaymentService.settle(
+            payment=self.payment_a,
+            received_amount=Decimal('200.00'),
+            paid_date=today,
+            late_fee_amount=Decimal('0.00'),
+            payment_method=LoanPayment.METHOD_CASH,
+            user=self.user_a,
+        ).transaction
+        self.payment_a.refresh_from_db()
+        self.assertEqual(self.payment_a.late_fee_amount, Decimal('0.00'))
+
+        # Estornar tx2 que zerou multa restaura multa de R$ 50 da tx1
+        PromissoryPaymentService.reverse_transaction(tx=tx2, user=self.user_a)
+        self.payment_a.refresh_from_db()
+        self.assertEqual(self.payment_a.late_fee_amount, Decimal('50.00'))
+        self.assertEqual(self.payment_a.paid_amount, Decimal('400.00'))
+
+        # Refaz tx2b zerando multa, depois estorna tx1 e aplica tx3 com nova multa de R$ 20
+        tx2b = PromissoryPaymentService.settle(
+            payment=self.payment_a,
+            received_amount=Decimal('200.00'),
+            paid_date=today,
+            late_fee_amount=Decimal('0.00'),
+            payment_method=LoanPayment.METHOD_CASH,
+            user=self.user_a,
+        ).transaction
+        PromissoryPaymentService.reverse_transaction(tx=tx1, user=self.user_a)
+        PromissoryPaymentService.settle(
+            payment=self.payment_a,
+            received_amount=Decimal('100.00'),
+            paid_date=today,
+            late_fee_amount=Decimal('20.00'),
+            payment_method=LoanPayment.METHOD_PIX,
+            user=self.user_a,
+        )
+        self.payment_a.refresh_from_db()
+        self.assertEqual(self.payment_a.late_fee_amount, Decimal('20.00'))
+        self.assertEqual(self.payment_a.paid_amount, Decimal('300.00'))
+
+        # 2) Re-quitação após estorno parcial restaura PAID + score
+        PromissoryPaymentService.settle(
+            payment=self.payment_a,
+            received_amount=Decimal('720.00'),
+            paid_date=today,
+            late_fee_amount=Decimal('20.00'),
+            payment_method=LoanPayment.METHOD_PIX,
+            user=self.user_a,
+        )
+        self.payment_a.refresh_from_db()
+        self.loan_a.refresh_from_db()
+        self.debtor_a.refresh_from_db()
+        self.assertEqual(self.payment_a.status, LoanPayment.STATUS_PAID)
+        self.assertEqual(self.loan_a.status, Loan.STATUS_PAID)
+        self.assertGreater(self.debtor_a.trust_score, 500)
+
+        # 3) Estorno da única transação de uma parcela devolve status PENDING/OVERDUE limpo
+        single_loan = emit_bordero_directly(
+            company=self.company_a,
+            debtor=self.debtor_a,
+            user=self.user_a,
+            amount_borrowed=Decimal('500.00'),
+            interest_rate=Decimal('0.00'),
+            interest_type=Loan.INTEREST_FIXED_PERCENT,
+            num_installments=1,
+            loan_date=today,
+            first_payment_date=today + timedelta(days=10),
+        )
+        single_np = single_loan.payments.first()
+        only_tx = PromissoryPaymentService.settle(
+            payment=single_np,
+            received_amount=Decimal('200.00'),
+            paid_date=today,
+            payment_method=LoanPayment.METHOD_PIX,
+            user=self.user_a,
+        ).transaction
+        PromissoryPaymentService.reverse_transaction(tx=only_tx, user=self.user_a)
+        single_np.refresh_from_db()
+        self.assertEqual(single_np.status, LoanPayment.STATUS_PENDING)
+        self.assertIsNone(single_np.paid_amount)
+        self.assertIsNone(single_np.paid_date)
+        self.assertEqual(single_np.payment_method, '')
+
+        # Recibo público de lançamento estornado exibe alerta de estorno e WA bloqueia envio
+        pub_rev_html = self.client.get(
+            reverse('public-receipt-view', args=(only_tx.public_token,))
+        ).content.decode()
+        self.assertIn('RECIBO ESTORNADO', pub_rev_html)
+        self.assertIn('Valor estornado', pub_rev_html)
+
+        self.client.login(username='ledger_a', password='password123')
+        wa_rev = self.client.get(reverse('receipt-whatsapp', args=(only_tx.pk,)))
+        self.assertRedirects(wa_rev, reverse('loan-detail', args=(single_loan.pk,)))
+
+        # Isolamento multi-tenant em receipt-whatsapp
+        self.client.login(username='ledger_b', password='password123')
+        self.assertEqual(
+            self.client.get(reverse('receipt-whatsapp', args=(tx2b.pk,))).status_code, 404
+        )
+
+        # 4) Cancelar borderô com pagamento parcial bloqueia estorno e recibo público mostra
+        #    "Parcela cancelada" (nunca "Parcela 100% quitada")
+        cancel_loan = emit_bordero_directly(
+            company=self.company_a,
+            debtor=self.debtor_a,
+            user=self.user_a,
+            amount_borrowed=Decimal('600.00'),
+            interest_rate=Decimal('0.00'),
+            interest_type=Loan.INTEREST_FIXED_PERCENT,
+            num_installments=1,
+            loan_date=today,
+            first_payment_date=today + timedelta(days=10),
+        )
+        cancel_np = cancel_loan.payments.first()
+        cancel_tx = PromissoryPaymentService.settle(
+            payment=cancel_np,
+            received_amount=Decimal('250.00'),
+            paid_date=today,
+            payment_method=LoanPayment.METHOD_PIX,
+            user=self.user_a,
+        ).transaction
+        cancel_bordero(cancel_loan, user=self.user_a, reason='Cancelamento teste')
+
+        with self.assertRaises(ValidationError):
+            PromissoryPaymentService.reverse_transaction(tx=cancel_tx, user=self.user_a)
+
+        pub_cancel_html = self.client.get(
+            reverse('public-receipt-view', args=(cancel_tx.public_token,))
+        ).content.decode()
+        self.assertIn('Parcela cancelada', pub_cancel_html)
+        self.assertNotIn('Parcela 100% quitada', pub_cancel_html)
+
+        # 5) Baixa em lote gera PaymentTransaction no ledger para cada parcela liquidada
+        batch_loan = emit_bordero_directly(
+            company=self.company_a,
+            debtor=self.debtor_a,
+            user=self.user_a,
+            amount_borrowed=Decimal('400.00'),
+            interest_rate=Decimal('0.00'),
+            interest_type=Loan.INTEREST_FIXED_PERCENT,
+            num_installments=2,
+            loan_date=today,
+            first_payment_date=today + timedelta(days=5),
+        )
+        batch_ids = [str(p.pk) for p in batch_loan.payments.all()]
+        self.client.login(username='ledger_a', password='password123')
+        self.client.post(
+            reverse('promissory-batch-settle'),
+            {
+                'payment_ids': batch_ids,
+                'paid_date': today.isoformat(),
+                'payment_method': LoanPayment.METHOD_PIX,
+                'apply_suggested_fees': 'on',
+            },
+        )
+        self.assertEqual(
+            PaymentTransaction.objects.filter(
+                payment__loan=batch_loan, reversed_at__isnull=True
+            ).count(),
+            2,
+        )
+
+    def test_proof_validator_limits_formats_and_byte_integrity(self):
+        import tempfile
+
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from django.test import override_settings
+
+        from apps.loans.validators import MAX_PROOF_FILE_SIZE_BYTES, validate_proof_file
+
+        # Arquivo vazio (0 bytes) e > 5 MB rejeitados
+        with self.assertRaises(ValidationError):
+            validate_proof_file(
+                SimpleUploadedFile('vazio.pdf', b'', content_type='application/pdf')
+            )
+        oversized = b'%PDF-1.4' + (b'0' * MAX_PROOF_FILE_SIZE_BYTES)
+        with self.assertRaises(ValidationError):
+            validate_proof_file(
+                SimpleUploadedFile('grande.pdf', oversized, content_type='application/pdf')
+            )
+
+        # JPG, WEBP e PDF válidos passam validação e preservam bytes exatos após cursor reset
+        valid_samples = [
+            ('foto.jpg', b'\xff\xd8\xff\xe0' + b'A' * 32, 'image/jpeg'),
+            ('recibo.webp', b'RIFF\x24\x00\x00\x00WEBP' + b'B' * 24, 'image/webp'),
+            ('comprovante.pdf', b'%PDF-1.4\n%test-pdf-payload', 'application/pdf'),
+        ]
+        for fname, payload, ctype in valid_samples:
+            fobj = SimpleUploadedFile(fname, payload, content_type=ctype)
+            validate_proof_file(fobj)
+            self.assertEqual(fobj.read(), payload)
+
+        with tempfile.TemporaryDirectory() as tmp_media:
+            with override_settings(MEDIA_ROOT=tmp_media):
+                pdf_bytes = b'%PDF-1.4\n%comprovante-exato-bytes'
+                tx = PromissoryPaymentService.settle(
+                    payment=self.payment_a,
+                    received_amount=Decimal('250.00'),
+                    paid_date=date.today(),
+                    payment_method=LoanPayment.METHOD_PIX,
+                    proof_file=SimpleUploadedFile(
+                        'comp.pdf', pdf_bytes, content_type='application/pdf'
+                    ),
+                    user=self.user_a,
+                ).transaction
+                self.client.login(username='ledger_a', password='password123')
+                resp = self.client.get(reverse('receipt-proof', args=(tx.pk,)))
+                self.assertEqual(resp.status_code, 200)
+                self.assertEqual(resp['Content-Type'], 'application/pdf')
+                served_bytes = b''.join(resp.streaming_content)
+                resp.close()
+                self.assertEqual(served_bytes, pdf_bytes)

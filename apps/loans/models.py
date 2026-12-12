@@ -8,6 +8,7 @@ from django.db.models.functions import Coalesce, Greatest
 from django.utils import timezone
 
 from .services.calculator import BorderoCalculatorService
+from .validators import payment_proof_upload_to, validate_proof_file
 
 
 def generate_public_token() -> str:
@@ -645,3 +646,170 @@ class LoanPayment(models.Model):
 
     def __str__(self):
         return f'{self.display_code} — {self.loan.debtor.name}'
+
+
+class PaymentTransaction(models.Model):
+    """Ledger imutável de recebimentos (baixas parciais ou totais) com recibo e estorno granular."""
+
+    payment = models.ForeignKey(
+        LoanPayment,
+        on_delete=models.CASCADE,
+        related_name='transactions',
+        verbose_name='Nota Promissória',
+    )
+    company = models.ForeignKey(
+        'users.Company',
+        on_delete=models.CASCADE,
+        related_name='payment_transactions',
+        verbose_name='Empresa',
+    )
+    amount = models.DecimalField(
+        'Valor recebido',
+        max_digits=10,
+        decimal_places=2,
+        help_text='Valor efetivamente recebido neste lançamento.',
+    )
+    late_fee_part = models.DecimalField(
+        'Variação de multa/mora',
+        max_digits=10,
+        decimal_places=2,
+        default=Decimal('0.00'),
+        help_text='Encargos adicionados (ou ajustados) à promissória neste lançamento.',
+    )
+    discount_part = models.DecimalField(
+        'Variação de desconto',
+        max_digits=10,
+        decimal_places=2,
+        default=Decimal('0.00'),
+        help_text='Desconto concedido (ou ajustado) à promissória neste lançamento.',
+    )
+    paid_at = models.DateField(
+        'Data do recebimento',
+        help_text='Data real em que o dinheiro entrou no caixa.',
+    )
+    payment_method = models.CharField(
+        'Forma de pagamento',
+        max_length=20,
+        choices=LoanPayment.PAYMENT_METHOD_CHOICES,
+        default=LoanPayment.METHOD_PIX,
+    )
+    receipt_code = models.CharField(
+        'Código do recibo',
+        max_length=24,
+        blank=True,
+        default='',
+        db_index=True,
+        help_text='Código sequencial do recibo (ex.: REC-2026-000001).',
+    )
+    public_token = models.CharField(
+        'Token público do recibo',
+        max_length=48,
+        unique=True,
+        default=generate_public_token,
+        editable=False,
+        db_index=True,
+        help_text='Token criptográfico para compartilhamento seguro do Recibo Digital.',
+    )
+    proof_file = models.FileField(
+        'Comprovante digital',
+        upload_to=payment_proof_upload_to,
+        validators=[validate_proof_file],
+        blank=True,
+        null=True,
+        help_text='Comprovante PIX/transferência opcional (JPG, PNG, WEBP ou PDF até 5 MB).',
+    )
+    notes = models.TextField(
+        'Observações',
+        blank=True,
+        default='',
+    )
+    recorded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='recorded_payment_transactions',
+        verbose_name='Registrado por',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    reversed_at = models.DateTimeField(
+        'Estornado em',
+        null=True,
+        blank=True,
+    )
+    reversed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='reversed_payment_transactions',
+        verbose_name='Estornado por',
+    )
+
+    class Meta:
+        ordering = ['-paid_at', '-created_at', '-id']
+        verbose_name = 'Lançamento de Recebimento'
+        verbose_name_plural = 'Ledger de Recebimentos'
+        constraints = [
+            models.UniqueConstraint(
+                fields=['company', 'receipt_code'],
+                condition=~Q(receipt_code=''),
+                name='unique_receipt_code_per_company',
+            ),
+        ]
+        indexes = [
+            models.Index(fields=['company', 'paid_at'], name='ptx_company_paid_at_idx'),
+            models.Index(fields=['payment', 'reversed_at'], name='ptx_payment_rev_idx'),
+        ]
+
+    @property
+    def is_reversed(self) -> bool:
+        return self.reversed_at is not None
+
+    @property
+    def is_active(self) -> bool:
+        return self.reversed_at is None
+
+    @property
+    def display_code(self) -> str:
+        return self.receipt_code or f'REC-#{self.pk}'
+
+    @property
+    def proof_extension(self) -> str:
+        if not self.proof_file or not self.proof_file.name:
+            return ''
+        import os
+
+        return os.path.splitext(self.proof_file.name)[1].lower()
+
+    @property
+    def proof_is_image(self) -> bool:
+        return self.proof_extension in {'.jpg', '.jpeg', '.png', '.webp'}
+
+    @property
+    def proof_is_pdf(self) -> bool:
+        return self.proof_extension == '.pdf'
+
+    def build_whatsapp_receipt_url(self, public_url: str = '') -> str:
+        amount_str = LoanPayment._fmt_brl(self.amount)
+        paid_str = self.paid_at.strftime('%d/%m/%Y')
+        method_label = self.get_payment_method_display()
+        link_block = (
+            f'\n\nAcesse seu Recibo Digital completo:\n{public_url}'
+            if public_url
+            else ''
+        )
+        msg = (
+            f'Olá {self.payment.loan.debtor.name}, obrigado pelo pagamento!\n\n'
+            f'Confirmamos o recebimento referente à Nota Promissória '
+            f'{self.payment.display_code} (Borderô {self.payment.loan.display_code}):\n'
+            f'• Recibo: {self.display_code}\n'
+            f'• Valor recebido: R$ {amount_str}\n'
+            f'• Data: {paid_str} ({method_label})'
+            f'{link_block}'
+        )
+        return self.payment.loan.debtor.get_whatsapp_link(msg)
+
+    def __str__(self):
+        status = ' [ESTORNADO]' if self.is_reversed else ''
+        return f'{self.display_code} — {self.payment.display_code} (R$ {self.amount}){status}'

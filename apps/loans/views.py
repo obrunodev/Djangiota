@@ -7,9 +7,9 @@ from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from django.contrib import messages
 from django.core.exceptions import ValidationError
 from django.db import transaction
-from django.db.models import Count, IntegerField, OuterRef, Q, Subquery, Sum, Value
+from django.db.models import Count, Exists, IntegerField, OuterRef, Q, Subquery, Sum, Value
 from django.db.models.functions import Coalesce, TruncMonth
-from django.http import HttpResponse, HttpResponseRedirect
+from django.http import FileResponse, Http404, HttpResponse, HttpResponseRedirect
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse, reverse_lazy
 from django.utils import timezone
@@ -27,6 +27,7 @@ from apps.users.mixins import (
     company_required,
     resolve_current_company,
 )
+from apps.users.models import Company
 
 from .forms import (
     BorderoCancelForm,
@@ -36,7 +37,7 @@ from .forms import (
     ProposalRejectForm,
     parse_brl_decimal_str,
 )
-from .models import Loan, LoanPayment, LoanPaymentQuerySet
+from .models import Loan, LoanPayment, LoanPaymentQuerySet, PaymentTransaction
 from .services.calculator import BorderoCalculatorService, add_months
 from .services.operations import (
     approve_proposal,
@@ -54,6 +55,7 @@ from .services.payments import (
 from .services.pix import PixChargeService
 from .templatetags.currency_tags import format_brl, format_brl_compact
 from .utils.currency_words import currency_to_words_ptbr, date_to_words_ptbr
+from .validators import ALLOWED_PROOF_CONTENT_TYPES
 
 MAX_BATCH_SETTLE_ITEMS = 100
 MONTH_PARAM_RE = re.compile(r'^(\d{4})-(0[1-9]|1[0-2])$')
@@ -565,6 +567,25 @@ class LoanDetailView(CompanyScopedQuerysetMixin, DetailView):
             p.status != LoanPayment.STATUS_CANCELLED for p in payments
         )
         context['cancel_form'] = BorderoCancelForm()
+
+        transactions = list(
+            PaymentTransaction.objects.filter(payment__loan=loan)
+            .select_related('payment', 'recorded_by', 'reversed_by')
+            .order_by('-paid_at', '-created_at', '-id')
+        )
+        for tx in transactions:
+            tx.payment.loan = loan
+        context['transactions'] = transactions
+        context['active_transactions_count'] = sum(1 for t in transactions if t.is_active)
+
+        last_tx_id = self.request.session.pop('last_receipt_tx_id', None)
+        if last_tx_id:
+            context['recent_receipt_tx'] = next(
+                (t for t in transactions if t.pk == last_tx_id and t.is_active),
+                None,
+            )
+        else:
+            context['recent_receipt_tx'] = None
         return context
 
 
@@ -828,9 +849,15 @@ def promissory_list(request):
             else:
                 month_filter = f'{year_num:04d}-{month_num:02d}'
                 month_label = f'{MONTH_NAMES_PT[month_num]}/{year_num}'
+                tx_in_month = PaymentTransaction.objects.filter(
+                    payment_id=OuterRef('pk'),
+                    reversed_at__isnull=True,
+                    paid_at__gte=m_start,
+                    paid_at__lt=m_end,
+                )
                 base_qs = base_qs.filter(
                     Q(due_date__gte=m_start, due_date__lt=m_end)
-                    | Q(paid_date__gte=m_start, paid_date__lt=m_end, paid_amount__isnull=False)
+                    | Exists(tx_in_month)
                 )
 
     tab = raw_tab or ('all' if month_filter else 'open')
@@ -907,6 +934,19 @@ def promissory_list(request):
         promissories_qs, 25, total_count=tab_total
     ).get_page(request.GET.get('page'))
 
+    recent_receipt_tx = None
+    last_tx_id = request.session.pop('last_receipt_tx_id', None)
+    if last_tx_id:
+        recent_receipt_tx = (
+            PaymentTransaction.objects.filter(
+                pk=last_tx_id,
+                company=company,
+                reversed_at__isnull=True,
+            )
+            .select_related('payment', 'payment__loan', 'payment__loan__debtor')
+            .first()
+        )
+
     return render(
         request,
         'loans/promissory_list.html',
@@ -922,6 +962,7 @@ def promissory_list(request):
             'today': today,
             'today_iso': today.isoformat(),
             'payment_method_choices': LoanPayment.PAYMENT_METHOD_CHOICES,
+            'recent_receipt_tx': recent_receipt_tx,
         },
     )
 
@@ -977,6 +1018,11 @@ def promissory_batch_settle(request):
     two_places = Decimal('0.01')
 
     with transaction.atomic():
+        # Pré-trava na ordem canônica (Company -> Loan -> LoanPayment -> Debtor) por PK crescente
+        # para eliminar TOCTOU e deadlocks AB-BA sob concorrência no PostgreSQL
+        Company.objects.select_for_update(no_key=True).filter(pk=company.pk).values_list(
+            'pk', flat=True
+        ).first()
         open_filter = LoanPayment.objects.filter(
             pk__in=unique_ids,
             loan__company=company,
@@ -987,8 +1033,7 @@ def promissory_batch_settle(request):
                 LoanPayment.STATUS_PARTIALLY_PAID,
             ],
         )
-        # Pré-trava na ordem canônica (Loan -> LoanPayment -> Debtor) por PK crescente
-        # para eliminar TOCTOU e deadlocks AB-BA sob concorrência no PostgreSQL
+        # Obtém referências antes de travar os borderôs e promissórias elegíveis
         candidate_refs = list(
             LoanPayment.objects.filter(pk__in=unique_ids, loan__company=company).values_list(
                 'loan_id', 'loan__debtor_id'
@@ -1118,7 +1163,7 @@ def promissory_settle(request, pk):
     remaining_with_fee = payment.estimated_total_to_pay(reference_date=today)
 
     if request.method == 'POST':
-        form = PromissorySettleForm(request.POST)
+        form = PromissorySettleForm(request.POST, request.FILES)
         if form.is_valid():
             cd = form.cleaned_data
             try:
@@ -1130,6 +1175,7 @@ def promissory_settle(request, pk):
                     discount_amount=cd['discount_amount'],
                     payment_method=cd['payment_method'],
                     notes=cd['notes'],
+                    proof_file=cd.get('proof_file'),
                     user=request.user,
                     idempotency_key=cd.get('idempotency_token') or None,
                 )
@@ -1145,6 +1191,13 @@ def promissory_settle(request, pk):
             except ValidationError as exc:
                 form.add_error(None, exc.message if hasattr(exc, 'message') else str(exc))
             else:
+                if result.transaction is not None:
+                    request.session['last_receipt_tx_id'] = result.transaction.pk
+                receipt_suffix = (
+                    f' | Recibo {result.transaction.display_code}'
+                    if result.transaction is not None
+                    else ''
+                )
                 trust_suffix = ''
                 if result.total_trust_delta != 0:
                     debtor = result.loan.debtor
@@ -1157,18 +1210,21 @@ def promissory_settle(request, pk):
                     messages.success(
                         request,
                         f'Nota Promissória {payment.display_code} quitada! '
-                        f'Borderô {result.loan.display_code} 100% liquidado.{trust_suffix}',
+                        f'Borderô {result.loan.display_code} 100% liquidado.'
+                        f'{receipt_suffix}{trust_suffix}',
                     )
                 elif result.was_fully_paid:
                     messages.success(
                         request,
-                        f'Nota Promissória {payment.display_code} quitada!{trust_suffix}',
+                        f'Nota Promissória {payment.display_code} quitada!'
+                        f'{receipt_suffix}{trust_suffix}',
                     )
                 else:
                     messages.success(
                         request,
                         f'Pagamento parcial de {format_brl(result.amount_received_now)} '
-                        f'registrado na Nota Promissória {payment.display_code}.',
+                        f'registrado na Nota Promissória {payment.display_code}.'
+                        f'{receipt_suffix}',
                     )
                 if is_modal:
                     return HttpResponse(status=204, headers={'HX-Redirect': redirect_url})
@@ -1194,6 +1250,12 @@ def promissory_settle(request, pk):
         'dailyInterestPercent': f'{payment.loan.daily_interest_percent:.3f}',
     }
 
+    existing_transactions = list(
+        payment.transactions.filter(reversed_at__isnull=True)
+        .select_related('recorded_by')
+        .order_by('-paid_at', '-created_at', '-id')
+    )
+
     template_name = (
         'loans/partials/promissory_settle_modal.html'
         if is_modal
@@ -1211,6 +1273,7 @@ def promissory_settle(request, pk):
             'is_modal': is_modal,
             'next_url': redirect_url,
             'settle_config': settle_config,
+            'existing_transactions': existing_transactions,
         },
     )
 
@@ -1235,6 +1298,167 @@ def promissory_reverse(request, pk):
             f'Baixa da Nota Promissória {payment.display_code} estornada com sucesso.',
         )
     return redirect('loan-detail', pk=payment.loan_id)
+
+
+# ---------------------------------------------------------------------------
+# Ledger de Recebimentos, Recibo Digital, Comprovante e Estorno Granular
+# ---------------------------------------------------------------------------
+
+
+@company_required
+@require_POST
+def payment_transaction_reverse(request, pk):
+    """Estorna granularmente um único lançamento parcial/total preservando o ledger."""
+    company = resolve_current_company(request)
+    tx = get_object_or_404(
+        PaymentTransaction.objects.select_related('payment', 'payment__loan'),
+        pk=pk,
+        company=company,
+    )
+    fallback_url = reverse('loan-detail', args=(tx.payment.loan_id,))
+    redirect_url = _safe_redirect_url(request, request.POST.get('next'), fallback_url)
+    try:
+        PromissoryPaymentService.reverse_transaction(tx=tx, user=request.user)
+    except ValidationError as exc:
+        messages.error(request, exc.message if hasattr(exc, 'message') else str(exc))
+    else:
+        messages.warning(
+            request,
+            f'Lançamento {tx.display_code} ({format_brl(tx.amount)}) estornado com sucesso. '
+            'Saldo e status da nota promissória foram recalculados.',
+        )
+    return redirect(redirect_url)
+
+
+@company_required
+def payment_transaction_receipt_print(request, pk):
+    """Recibo formal A4 print-ready referente a um lançamento de recebimento."""
+    company = resolve_current_company(request)
+    tx = get_object_or_404(
+        PaymentTransaction.objects.select_related(
+            'payment',
+            'payment__loan',
+            'payment__loan__debtor',
+            'company',
+            'recorded_by',
+            'reversed_by',
+        ),
+        pk=pk,
+        company=company,
+    )
+    return render(
+        request,
+        'loans/print_receipt.html',
+        {
+            'tx': tx,
+            'payment': tx.payment,
+            'loan': tx.payment.loan,
+            'debtor': tx.payment.loan.debtor,
+            'company': tx.company,
+            'amount_words': currency_to_words_ptbr(tx.amount),
+            'paid_at_words': date_to_words_ptbr(tx.paid_at),
+        },
+    )
+
+
+@company_required
+def payment_transaction_whatsapp_redirect(request, pk):
+    """Envia o link seguro do Recibo Digital diretamente no WhatsApp do sacado."""
+    company = resolve_current_company(request)
+    tx = get_object_or_404(
+        PaymentTransaction.objects.select_related(
+            'payment',
+            'payment__loan',
+            'payment__loan__debtor',
+        ),
+        pk=pk,
+        company=company,
+    )
+    fallback_url = reverse('loan-detail', args=(tx.payment.loan_id,))
+    if tx.is_reversed:
+        messages.warning(
+            request,
+            f'O recibo {tx.display_code} foi estornado e não pode ser enviado como quitação.',
+        )
+        return redirect(fallback_url)
+
+    public_url = request.build_absolute_uri(
+        reverse('public-receipt-view', args=(tx.public_token,))
+    )
+    wa_url = tx.build_whatsapp_receipt_url(public_url=public_url)
+    if not wa_url:
+        messages.warning(
+            request,
+            f'O cliente "{tx.payment.loan.debtor.name}" não possui WhatsApp cadastrado.',
+        )
+        return redirect(fallback_url)
+    return HttpResponseRedirect(wa_url)
+
+
+@company_required
+@require_GET
+@never_cache
+def payment_transaction_proof(request, pk):
+    """Serve o comprovante anexado de forma autenticada e isolada por carteira."""
+    company = resolve_current_company(request)
+    tx = get_object_or_404(
+        PaymentTransaction,
+        pk=pk,
+        company=company,
+    )
+    if not tx.proof_file or not tx.proof_file.name:
+        raise Http404('Comprovante não encontrado.')
+    try:
+        file_handle = tx.proof_file.open('rb')
+    except OSError as exc:
+        raise Http404('Arquivo de comprovante indisponível no servidor.') from exc
+
+    ext = tx.proof_extension
+    safe_ext = ext if ext in ALLOWED_PROOF_CONTENT_TYPES else ''
+    content_type = ALLOWED_PROOF_CONTENT_TYPES.get(safe_ext, 'application/octet-stream')
+    as_attachment = safe_ext == ''
+    safe_base = re.sub(r'[^A-Za-z0-9._-]', '-', f'comprovante-{tx.display_code}')
+    safe_filename = f'{safe_base}{safe_ext}'
+
+    response = FileResponse(
+        file_handle,
+        as_attachment=as_attachment,
+        filename=safe_filename,
+        content_type=content_type,
+    )
+    response['X-Content-Type-Options'] = 'nosniff'
+    response['Cache-Control'] = 'private, no-store, max-age=0'
+    return response
+
+
+def public_receipt_view(request, token):
+    """Via Digital pública e segura do Recibo de Pagamento (token 192 bits + LGPD)."""
+    tx = get_object_or_404(
+        PaymentTransaction.objects.select_related(
+            'payment',
+            'payment__loan',
+            'payment__loan__debtor',
+            'company',
+        ),
+        public_token=token,
+    )
+    response = render(
+        request,
+        'loans/public_receipt.html',
+        {
+            'tx': tx,
+            'payment': tx.payment,
+            'loan': tx.payment.loan,
+            'debtor': tx.payment.loan.debtor,
+            'company': tx.company,
+            'amount_words': currency_to_words_ptbr(tx.amount),
+            'paid_at_words': date_to_words_ptbr(tx.paid_at),
+        },
+    )
+    response['X-Robots-Tag'] = 'noindex, nofollow, noarchive'
+    response['Cache-Control'] = 'private, no-store, max-age=0'
+    response['Referrer-Policy'] = 'no-referrer'
+    return response
 
 
 @company_required
@@ -1589,15 +1813,15 @@ def loan_dashboard(request):
             two_places, rounding=ROUND_HALF_UP
         )
         for row in (
-            LoanPayment.objects.filter(
-                loan__company=company,
-                paid_date__gte=chart_start,
-                paid_date__lt=chart_end,
-                paid_amount__isnull=False,
+            PaymentTransaction.objects.filter(
+                company=company,
+                reversed_at__isnull=True,
+                paid_at__gte=chart_start,
+                paid_at__lt=chart_end,
             )
-            .annotate(month=TruncMonth('paid_date'))
+            .annotate(month=TruncMonth('paid_at'))
             .values('month')
-            .annotate(total=Sum('paid_amount'))
+            .annotate(total=Sum('amount'))
             .order_by()
         )
         if row['month'] is not None

@@ -1,0 +1,43 @@
+{% load currency_tags %}
+{% if recent_receipt_tx %}
+<section
+    aria-label="Recibo emitido"
+    class="rounded-2xl border border-emerald-300 bg-emerald-50/90 px-4 py-3.5 sm:px-5 shadow-xs flex flex-wrap items-center justify-between gap-3"
+>
+    <div class="min-w-0">
+        <p class="text-xs font-bold uppercase tracking-wider text-emerald-800">Recibo Digital pronto para envio</p>
+        <p class="mt-0.5 text-sm font-semibold text-emerald-950">
+            {{ recent_receipt_tx.display_code }} • {{ recent_receipt_tx.amount|brl }}
+            <span class="font-normal text-emerald-900">({{ recent_receipt_tx.payment.display_code }} • {{ recent_receipt_tx.get_payment_method_display }})</span>
+        </p>
+    </div>
+    <div class="flex flex-wrap items-center gap-2">
+        {% if recent_receipt_tx.payment.loan.debtor.whatsapp %}
+        <a
+            href="{% url 'receipt-whatsapp' recent_receipt_tx.pk %}"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="inline-flex min-h-[40px] items-center justify-center rounded-xl bg-emerald-700 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2"
+        >
+            Enviar Recibo no WhatsApp
+        </a>
+        {% endif %}
+        <a
+            href="{% url 'receipt-print' recent_receipt_tx.pk %}"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="inline-flex min-h-[40px] items-center justify-center rounded-xl border border-emerald-300 bg-white px-3.5 py-2 text-xs font-semibold text-emerald-900 transition hover:bg-emerald-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2"
+        >
+            Imprimir Recibo
+        </a>
+        <a
+            href="{% url 'public-receipt-view' recent_receipt_tx.public_token %}"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="inline-flex min-h-[40px] items-center justify-center rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 focus-visible:ring-offset-2"
+        >
+            Via Pública
+        </a>
+    </div>
+</section>
+{% endif %}

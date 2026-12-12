@@ -39,6 +39,8 @@
 {% endblock %}
 
 {% block content %}
+{% include 'loans/partials/recent_receipt_banner.html' %}
+
 {% if loan.status == 'cancelled' %}
 <div class="rounded-2xl border border-slate-300 bg-slate-100 px-5 py-4 text-sm text-slate-800 space-y-1">
     <div class="flex flex-wrap items-center justify-between gap-2">
@@ -273,6 +275,128 @@
                 </div>
             </div>
         </section>
+
+        <!-- Histórico de Recebimentos (Recibos, Comprovantes e Estorno Individual) -->
+        <section class="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-xs">
+            <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-5 sm:px-6 py-4">
+                <div>
+                    <h2 class="text-base font-bold text-slate-900">Histórico de Recebimentos</h2>
+                    <p class="text-xs text-slate-500">Lançamentos individuais, comprovantes anexados, recibos digitais e estorno individual por lançamento</p>
+                </div>
+                <span class="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-slate-700">
+                    {{ active_transactions_count }} ativo{{ active_transactions_count|pluralize }}
+                </span>
+            </div>
+
+            {% if transactions %}
+            <div class="divide-y divide-slate-100">
+                {% for tx in transactions %}
+                <article class="px-5 sm:px-6 py-4 flex flex-col md:flex-row lg:flex-col xl:flex-row xl:items-center justify-between gap-3 {% if tx.is_reversed %}bg-slate-50/80{% endif %}">
+                    <div class="min-w-0 space-y-1">
+                        <div class="flex flex-wrap items-center gap-2">
+                            <span class="text-sm font-extrabold {% if tx.is_reversed %}text-slate-600 line-through{% else %}text-slate-900{% endif %}">
+                                {{ tx.display_code }}
+                            </span>
+                            <span class="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-700">
+                                {{ tx.payment.display_code }}
+                            </span>
+                            {% if tx.is_reversed %}
+                            <span class="rounded-full bg-rose-100 px-2 py-0.5 text-[11px] font-semibold text-rose-800">
+                                Estornado
+                            </span>
+                            {% else %}
+                            <span class="rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">
+                                {{ tx.get_payment_method_display }}
+                            </span>
+                            {% endif %}
+                        </div>
+
+                        <p class="text-xs text-slate-600">
+                            <strong class="{% if tx.is_reversed %}text-slate-600 line-through{% else %}text-emerald-700{% endif %}">{{ tx.amount|brl }}</strong>
+                            • Recebido em {{ tx.paid_at|date:"d/m/Y" }}
+                            {% if tx.is_reversed %} • {{ tx.get_payment_method_display }}{% endif %}
+                            {% if tx.recorded_by %} • por {{ tx.recorded_by.username }}{% endif %}
+                        </p>
+
+                        {% if tx.notes %}
+                        <p class="text-xs text-slate-600 whitespace-pre-line break-words">{{ tx.notes }}</p>
+                        {% endif %}
+
+                        {% if tx.is_reversed %}
+                        <p class="text-[11px] font-semibold text-rose-700">
+                            Estornado em {{ tx.reversed_at|date:"d/m/Y H:i" }}{% if tx.reversed_by %} por {{ tx.reversed_by.username }}{% endif %}
+                        </p>
+                        {% endif %}
+                    </div>
+
+                    <div class="flex flex-wrap items-center gap-1.5 xl:shrink-0">
+                        {% if tx.proof_file %}
+                        <a
+                            href="{% url 'receipt-proof' tx.pk %}"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            aria-label="Abrir comprovante do lançamento {{ tx.display_code }}"
+                            class="inline-flex min-h-[40px] sm:min-h-[36px] items-center rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1.5 text-xs font-semibold text-sky-800 transition hover:bg-sky-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500"
+                        >
+                            Comprovante
+                        </a>
+                        {% endif %}
+                        <a
+                            href="{% url 'receipt-print' tx.pk %}"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            aria-label="Imprimir recibo {{ tx.display_code }}"
+                            class="inline-flex min-h-[40px] sm:min-h-[36px] items-center rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400"
+                        >
+                            Recibo
+                        </a>
+                        <a
+                            href="{% url 'public-receipt-view' tx.public_token %}"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            aria-label="Abrir link público do recibo {{ tx.display_code }}"
+                            class="inline-flex min-h-[40px] sm:min-h-[36px] items-center rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400"
+                        >
+                            Link
+                        </a>
+                        {% if tx.is_active and loan.debtor.whatsapp %}
+                        <a
+                            href="{% url 'receipt-whatsapp' tx.pk %}"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            aria-label="Enviar recibo {{ tx.display_code }} no WhatsApp"
+                            class="inline-flex min-h-[40px] sm:min-h-[36px] items-center rounded-lg border border-emerald-200 bg-emerald-50/70 px-2.5 py-1.5 text-xs font-semibold text-emerald-800 transition hover:bg-emerald-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+                        >
+                            WhatsApp
+                        </a>
+                        {% endif %}
+                        {% if tx.is_active and loan.status != 'cancelled' %}
+                        <button
+                            type="button"
+                            x-data
+                            @click="$dispatch('open-confirm-action', {
+                                title: 'Estornar lançamento {{ tx.display_code|escapejs }}?',
+                                description: 'Apenas este recebimento de {{ tx.amount|brl|escapejs }} será estornado, mantendo a trilha de auditoria e recalculando o saldo da nota promissória.',
+                                confirmLabel: 'Confirmar estorno',
+                                variant: 'rose',
+                                actionUrl: '{% url 'receipt-reverse' tx.pk %}'
+                            })"
+                            class="inline-flex min-h-[40px] sm:min-h-[36px] items-center rounded-lg border border-rose-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-rose-700 transition hover:bg-rose-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
+                            aria-label="Estornar lançamento {{ tx.display_code }}"
+                        >
+                            Estornar
+                        </button>
+                        {% endif %}
+                    </div>
+                </article>
+                {% endfor %}
+            </div>
+            {% else %}
+            <p class="px-6 py-8 text-center text-sm text-slate-500">
+                Nenhum recebimento registrado neste borderô ainda. Cada baixa total ou parcial aparecerá aqui com recibo digital e opção de estorno individual.
+            </p>
+            {% endif %}
+        </section>
     </div>
 
     <!-- Coluna Lateral -->
@@ -389,7 +513,7 @@
                 type="button"
                 @click="closeModal()"
                 :disabled="submitting"
-                class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-slate-500 transition hover:bg-slate-100 hover:text-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 disabled:opacity-50"
+                class="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-slate-500 transition hover:bg-slate-100 hover:text-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 disabled:opacity-50"
                 aria-label="Fechar confirmação"
             >
                 <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
@@ -408,7 +532,7 @@
                 x-ref="cancelBtn"
                 @click="closeModal()"
                 :disabled="submitting"
-                class="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400"
+                class="min-h-[40px] rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400"
             >
                 Voltar
             </button>
@@ -419,7 +543,7 @@
                 :class="variant === 'amber'
                     ? 'bg-amber-700 hover:bg-amber-600 focus-visible:ring-amber-600'
                     : 'bg-rose-600 hover:bg-rose-500 focus-visible:ring-rose-500'"
-                class="rounded-xl px-4 py-2 text-xs font-semibold text-white shadow-xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-75"
+                class="min-h-[40px] rounded-xl px-4 py-2 text-xs font-semibold text-white shadow-xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-75"
                 x-text="submitting ? 'Processando...' : confirmLabel"
             ></button>
         </form>

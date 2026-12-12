@@ -10,8 +10,11 @@ from django.db import transaction
 from django.utils import timezone
 
 from apps.customers.services.trust_score import TrustScoreService
-from apps.loans.models import Loan, LoanPayment
+from apps.loans.models import Loan, LoanPayment, PaymentTransaction
+from apps.loans.services.calculator import generate_receipt_code
+from apps.loans.validators import validate_proof_file
 from apps.users.cache import invalidate_company_caches
+from apps.users.models import Company
 
 TWO_PLACES = Decimal('0.01')
 DEFAULT_OVERDUE_SYNC_TTL_SECONDS = 300
@@ -35,6 +38,7 @@ class SettlementResult:
     amount_received_now: Decimal
     days_overdue_at_payment: int
     trust_events: tuple = field(default_factory=tuple)
+    transaction: PaymentTransaction | None = None
 
     @property
     def total_trust_delta(self) -> int:
@@ -177,6 +181,54 @@ class PromissoryPaymentService:
             setattr(target, attr, getattr(source, attr))
         target.loan = loan
 
+    @staticmethod
+    def _recalculate_payment_from_ledger(
+        locked_payment: LoanPayment,
+        *,
+        reference_date: date,
+    ) -> None:
+        """Recalcula paid_amount, encargos, data, forma e status a partir das transações ativas."""
+        active_txs = list(
+            locked_payment.transactions.filter(reversed_at__isnull=True).order_by(
+                'paid_at', 'created_at', 'id'
+            )
+        )
+        if active_txs:
+            total_paid = sum((t.amount for t in active_txs), Decimal('0.00')).quantize(
+                TWO_PLACES, rounding=ROUND_HALF_UP
+            )
+            total_fee = Decimal('0.00')
+            total_discount = Decimal('0.00')
+            for t in sorted(active_txs, key=lambda item: (item.created_at, item.pk)):
+                total_fee = max(Decimal('0.00'), total_fee + t.late_fee_part)
+                total_discount = max(Decimal('0.00'), total_discount + t.discount_part)
+            total_fee = total_fee.quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
+            total_discount = total_discount.quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
+            latest = active_txs[-1]
+
+            locked_payment.paid_amount = total_paid
+            locked_payment.paid_date = latest.paid_at
+            locked_payment.payment_method = latest.payment_method
+            locked_payment.late_fee_amount = total_fee
+            locked_payment.discount_amount = total_discount
+            locked_payment.status = (
+                LoanPayment.STATUS_PAID
+                if total_paid >= locked_payment.expected_total
+                else LoanPayment.STATUS_PARTIALLY_PAID
+            )
+        else:
+            locked_payment.paid_amount = None
+            locked_payment.paid_date = None
+            locked_payment.payment_method = ''
+            locked_payment.late_fee_amount = Decimal('0.00')
+            locked_payment.discount_amount = Decimal('0.00')
+            locked_payment.status = (
+                LoanPayment.STATUS_OVERDUE
+                if locked_payment.due_date < reference_date
+                else LoanPayment.STATUS_PENDING
+            )
+        locked_payment.save()
+
     @classmethod
     def settle(
         cls,
@@ -188,6 +240,7 @@ class PromissoryPaymentService:
         discount_amount: Decimal | None = None,
         payment_method: str = LoanPayment.METHOD_PIX,
         notes: str = '',
+        proof_file=None,
         user=None,
         on_settled: Callable[[SettlementResult], None] | None = None,
         idempotency_key: str | None = None,
@@ -203,11 +256,24 @@ class PromissoryPaymentService:
             )
 
         try:
+            if proof_file:
+                validate_proof_file(proof_file)
+
             with transaction.atomic():
-                # Ordem estrita de lock: Loan -> LoanPayment -> Debtor (FOR NO KEY UPDATE + self)
+                # Ordem estrita de lock: Company -> Loan -> LoanPayment -> Debtor
+                company_id = (
+                    Loan.objects.filter(pk=payment.loan_id)
+                    .values_list('company_id', flat=True)
+                    .first()
+                )
+                if company_id is not None:
+                    Company.objects.select_for_update(no_key=True).filter(
+                        pk=company_id
+                    ).values_list('pk', flat=True).first()
+
                 locked_loan = (
                     Loan.objects.select_for_update(no_key=True, of=('self',))
-                    .select_related('debtor')
+                    .select_related('debtor', 'company')
                     .get(pk=payment.loan_id)
                 )
                 locked_payment = LoanPayment.objects.select_for_update(no_key=True).get(
@@ -239,13 +305,17 @@ class PromissoryPaymentService:
                 pay_date = paid_date or timezone.localdate()
                 days_late = max(0, (pay_date - locked_payment.due_date).days)
 
+                old_fee = locked_payment.late_fee_amount or Decimal('0.00')
+                old_discount = locked_payment.discount_amount or Decimal('0.00')
+
                 if late_fee_amount is not None:
                     fee = Decimal(str(late_fee_amount)).quantize(
                         TWO_PLACES, rounding=ROUND_HALF_UP
                     )
                     if fee < Decimal('0.00'):
                         raise ValidationError('Multa/mora não pode ser negativa.')
-                    locked_payment.late_fee_amount = fee
+                else:
+                    fee = old_fee
 
                 if discount_amount is not None:
                     disc = Decimal(str(discount_amount)).quantize(
@@ -253,31 +323,59 @@ class PromissoryPaymentService:
                     )
                     if disc < Decimal('0.00'):
                         raise ValidationError('Desconto não pode ser negativo.')
-                    locked_payment.discount_amount = disc
+                else:
+                    disc = old_discount
 
+                # Backfill defensivo caso um registro legado tenha paid_amount sem ledger prévio
                 previous_paid = locked_payment.paid_amount or Decimal('0.00')
-                new_paid_total = (previous_paid + amount_now).quantize(
-                    TWO_PLACES, rounding=ROUND_HALF_UP
-                )
-
-                locked_payment.paid_amount = new_paid_total
-                locked_payment.paid_date = pay_date
-                locked_payment.payment_method = payment_method or LoanPayment.METHOD_PIX
-                if notes:
-                    locked_payment.notes = (
-                        f'{locked_payment.notes}\n{notes}'.strip()
-                        if locked_payment.notes
-                        else notes.strip()
+                if (
+                    previous_paid > Decimal('0.00')
+                    and not locked_payment.transactions.filter(reversed_at__isnull=True).exists()
+                ):
+                    legacy_date = locked_payment.paid_date or locked_payment.due_date
+                    PaymentTransaction.objects.create(
+                        payment=locked_payment,
+                        company=locked_loan.company,
+                        amount=previous_paid,
+                        late_fee_part=old_fee,
+                        discount_part=old_discount,
+                        paid_at=legacy_date,
+                        payment_method=locked_payment.payment_method or LoanPayment.METHOD_PIX,
+                        receipt_code=generate_receipt_code(
+                            locked_loan.company, reference_date=legacy_date
+                        ),
+                        notes=locked_payment.notes or '',
                     )
 
-                expected = locked_payment.expected_total
-                was_fully_paid = new_paid_total >= expected
-                locked_payment.status = (
-                    LoanPayment.STATUS_PAID
-                    if was_fully_paid
-                    else LoanPayment.STATUS_PARTIALLY_PAID
+                fee_delta = (fee - old_fee).quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
+                discount_delta = (disc - old_discount).quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
+                method = payment_method or LoanPayment.METHOD_PIX
+                clean_notes = (notes or '').strip()
+                receipt_code = generate_receipt_code(locked_loan.company, reference_date=pay_date)
+
+                tx = PaymentTransaction.objects.create(
+                    payment=locked_payment,
+                    company=locked_loan.company,
+                    amount=amount_now,
+                    late_fee_part=fee_delta,
+                    discount_part=discount_delta,
+                    paid_at=pay_date,
+                    payment_method=method,
+                    receipt_code=receipt_code,
+                    proof_file=proof_file,
+                    notes=clean_notes,
+                    recorded_by=user,
                 )
-                locked_payment.save()
+
+                if clean_notes:
+                    locked_payment.notes = (
+                        f'{locked_payment.notes}\n{clean_notes}'.strip()
+                        if locked_payment.notes
+                        else clean_notes
+                    )
+
+                cls._recalculate_payment_from_ledger(locked_payment, reference_date=pay_date)
+                was_fully_paid = locked_payment.status == LoanPayment.STATUS_PAID
 
                 loan = sync_bordero_status(locked_loan, reference_date=pay_date)
                 cls._sync_payment_instance(payment, locked_payment, loan)
@@ -289,6 +387,7 @@ class PromissoryPaymentService:
                     loan_fully_paid=loan.status == Loan.STATUS_PAID,
                     amount_received_now=amount_now,
                     days_overdue_at_payment=days_late,
+                    transaction=tx,
                 )
 
                 trust_events = tuple(
@@ -302,6 +401,7 @@ class PromissoryPaymentService:
                     amount_received_now=base_result.amount_received_now,
                     days_overdue_at_payment=base_result.days_overdue_at_payment,
                     trust_events=trust_events,
+                    transaction=tx,
                 )
 
                 if on_settled is not None:
@@ -313,6 +413,55 @@ class PromissoryPaymentService:
             if idem_cache_key:
                 cache.delete(idem_cache_key)
             raise
+
+    @classmethod
+    @transaction.atomic
+    def reverse_transaction(
+        cls,
+        *,
+        tx: PaymentTransaction,
+        user=None,
+    ) -> PaymentTransaction:
+        """Estorna granularmente um único lançamento preservando a trilha de auditoria."""
+        locked_loan = (
+            Loan.objects.select_for_update(no_key=True, of=('self',))
+            .select_related('debtor')
+            .get(pk=tx.payment.loan_id)
+        )
+        locked_payment = LoanPayment.objects.select_for_update(no_key=True).get(pk=tx.payment_id)
+        locked_payment.loan = locked_loan
+        locked_tx = PaymentTransaction.objects.select_for_update(no_key=True).get(pk=tx.pk)
+        locked_tx.payment = locked_payment
+
+        if locked_loan.status == Loan.STATUS_CANCELLED:
+            raise ValidationError(
+                'Não é possível estornar lançamentos de um borderô cancelado.'
+            )
+        if locked_payment.status == LoanPayment.STATUS_CANCELLED:
+            raise ValidationError(
+                'Não é possível estornar lançamentos de uma nota promissória cancelada.'
+            )
+        if locked_tx.reversed_at is not None:
+            raise ValidationError('Este lançamento de recebimento já foi estornado.')
+
+        was_paid_before = locked_payment.status == LoanPayment.STATUS_PAID
+        today = timezone.localdate()
+
+        locked_tx.reversed_at = timezone.now()
+        locked_tx.reversed_by = user
+        locked_tx.save(update_fields=['reversed_at', 'reversed_by'])
+
+        cls._recalculate_payment_from_ledger(locked_payment, reference_date=today)
+        loan = sync_bordero_status(locked_loan, reference_date=today)
+
+        if was_paid_before and locked_payment.status != LoanPayment.STATUS_PAID:
+            TrustScoreService.on_promissory_reversed(locked_payment, user=user)
+
+        tx.reversed_at = locked_tx.reversed_at
+        tx.reversed_by = locked_tx.reversed_by
+        tx.payment = locked_payment
+        invalidate_company_caches(loan.company_id)
+        return locked_tx
 
     @classmethod
     @transaction.atomic
@@ -343,18 +492,13 @@ class PromissoryPaymentService:
                 'Apenas notas promissórias pagas ou parciais podem ser estornadas.'
             )
 
+        now = timezone.now()
         today = timezone.localdate()
-        locked_payment.paid_amount = None
-        locked_payment.paid_date = None
-        locked_payment.late_fee_amount = Decimal('0.00')
-        locked_payment.discount_amount = Decimal('0.00')
-        locked_payment.payment_method = ''
-        locked_payment.status = (
-            LoanPayment.STATUS_OVERDUE
-            if locked_payment.due_date < today
-            else LoanPayment.STATUS_PENDING
+        locked_payment.transactions.filter(reversed_at__isnull=True).update(
+            reversed_at=now,
+            reversed_by=user,
         )
-        locked_payment.save()
+        cls._recalculate_payment_from_ledger(locked_payment, reference_date=today)
 
         loan = sync_bordero_status(locked_loan, reference_date=today)
         cls._sync_payment_instance(payment, locked_payment, loan)
