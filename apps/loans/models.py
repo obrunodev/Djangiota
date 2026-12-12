@@ -234,6 +234,11 @@ class Loan(models.Model):
                 name='unique_bordero_code_per_company',
             )
         ]
+        indexes = [
+            models.Index(fields=['company', 'status'], name='loan_company_status_idx'),
+            models.Index(fields=['company', '-loan_date'], name='loan_company_loan_date_idx'),
+            models.Index(fields=['company', 'debtor'], name='loan_company_debtor_idx'),
+        ]
 
     @property
     def display_code(self) -> str:
@@ -480,6 +485,12 @@ class LoanPayment(models.Model):
         unique_together = ('loan', 'installment_number')
         verbose_name = 'Nota Promissória'
         verbose_name_plural = 'Notas Promissórias'
+        indexes = [
+            models.Index(fields=['status', 'due_date'], name='lp_status_due_date_idx'),
+            models.Index(fields=['loan', 'status'], name='lp_loan_status_idx'),
+            models.Index(fields=['paid_date'], name='lp_paid_date_idx'),
+            models.Index(fields=['due_date'], name='lp_due_date_idx'),
+        ]
 
     @property
     def display_code(self) -> str:

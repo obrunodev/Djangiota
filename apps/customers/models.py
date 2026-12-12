@@ -107,6 +107,10 @@ class Debtor(models.Model):
                 name='unique_debtor_document_per_company',
             )
         ]
+        indexes = [
+            models.Index(fields=['company', '-trust_score'], name='debtor_comp_score_idx'),
+            models.Index(fields=['company', 'trust_tier'], name='debtor_comp_tier_idx'),
+        ]
 
     @classmethod
     def tier_for_score(cls, score: int) -> str:
@@ -263,6 +267,11 @@ class TrustScoreEvent(models.Model):
                 condition=~Q(idempotency_key=''),
                 name='unique_trust_event_idempotency_key',
             )
+        ]
+        indexes = [
+            models.Index(fields=['company', '-created_at'], name='tse_company_created_idx'),
+            models.Index(fields=['debtor', '-created_at'], name='tse_debtor_created_idx'),
+            models.Index(fields=['payment', 'event_type'], name='tse_payment_type_idx'),
         ]
 
     def __str__(self):

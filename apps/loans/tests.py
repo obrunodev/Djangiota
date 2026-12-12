@@ -1130,3 +1130,44 @@ class BorderoProposalAndPromissoryFlowTest(TestCase):
         )
         self.assertEqual(loans_p2.status_code, 200)
         self.assertEqual(len(loans_p2.context['loans']), 1)
+
+    def test_composite_performance_indexes_exist_in_database_schema(self):
+        from apps.customers.models import TrustScoreEvent
+
+        expected_by_model = {
+            Loan: {
+                'loan_company_status_idx',
+                'loan_company_loan_date_idx',
+                'loan_company_debtor_idx',
+            },
+            LoanPayment: {
+                'lp_status_due_date_idx',
+                'lp_loan_status_idx',
+                'lp_paid_date_idx',
+                'lp_due_date_idx',
+            },
+            Debtor: {
+                'debtor_comp_score_idx',
+                'debtor_comp_tier_idx',
+            },
+            TrustScoreEvent: {
+                'tse_company_created_idx',
+                'tse_debtor_created_idx',
+                'tse_payment_type_idx',
+            },
+        }
+        with connection.cursor() as cursor:
+            for model, expected_names in expected_by_model.items():
+                constraints = connection.introspection.get_constraints(
+                    cursor, model._meta.db_table
+                )
+                present_indexes = {
+                    name for name, info in constraints.items() if info.get('index')
+                }
+                self.assertTrue(
+                    expected_names.issubset(present_indexes),
+                    msg=(
+                        f'Índices ausentes em {model._meta.db_table}: '
+                        f'{expected_names - present_indexes}'
+                    ),
+                )
