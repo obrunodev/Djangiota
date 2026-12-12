@@ -2,6 +2,7 @@ from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin
 from django.contrib.auth.models import Group
 
+from .forms import CompanyAdminForm
 from .models import Company, CompanyMembership, User
 
 admin.site.unregister(Group)
@@ -22,6 +23,11 @@ class MyUserAdmin(UserAdmin):
 
 @admin.register(Company)
 class CompanyAdmin(admin.ModelAdmin):
-    list_display = ('name', 'slug', 'created_at')
+    form = CompanyAdminForm
+    list_display = ('name', 'slug', 'pix_key_type', 'pix_configured', 'created_at')
     prepopulated_fields = {'slug': ('name',)}
-    search_fields = ('name',)
+    search_fields = ('name', 'pix_key')
+
+    @admin.display(boolean=True, description='PIX ativo')
+    def pix_configured(self, obj):
+        return obj.has_pix_configured

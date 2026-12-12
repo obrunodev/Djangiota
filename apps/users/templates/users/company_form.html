@@ -1,26 +1,65 @@
 {% extends 'base.html' %}
 
-{% block title %}Nova Carteira — Djangiota{% endblock %}
+{% block title %}{% if is_edit %}Configurar {{ company.name }}{% else %}Nova Carteira{% endif %} — Djangiota{% endblock %}
 {% block page_eyebrow %}Administração{% endblock %}
-{% block page_title %}Criar nova empresa / carteira{% endblock %}
+{% block page_title %}{% if is_edit %}Configurar carteira e PIX{% else %}Criar nova empresa / carteira{% endif %}{% endblock %}
 
 {% block content %}
-<div class="mx-auto max-w-xl">
+<div class="mx-auto max-w-2xl">
     <div class="rounded-2xl border border-slate-200 bg-white p-6 sm:p-8 shadow-xs">
-        <h2 class="text-lg font-bold text-slate-900">Dados da carteira</h2>
-        <p class="mt-1 text-sm text-slate-500">
-            Você será vinculado automaticamente como proprietário desta empresa e ela já ficará ativa na sessão.
-        </p>
+        <div class="flex flex-wrap items-start justify-between gap-3">
+            <div>
+                <h2 class="text-lg font-bold text-slate-900">
+                    {% if is_edit %}{{ company.name }}{% else %}Dados da carteira{% endif %}
+                </h2>
+                <p class="mt-1 text-sm text-slate-600">
+                    {% if is_edit %}
+                        Atualize o nome e os dados de recebimento PIX desta carteira. As configurações são isoladas por empresa.
+                    {% else %}
+                        Você será vinculado automaticamente como proprietário desta empresa e ela já ficará ativa na sessão.
+                    {% endif %}
+                </p>
+            </div>
+            {% if is_edit and company.has_pix_configured %}
+                {% include 'components/badge.html' with text='PIX Ativo' variant='emerald' %}
+            {% endif %}
+        </div>
 
-        <form method="post" class="mt-6 space-y-5" novalidate>
+        <form method="post" class="mt-6 space-y-6" novalidate>
             {% csrf_token %}
+            {% if form.non_field_errors %}
+            <div role="alert" class="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-medium text-rose-800">
+                {% for error in form.non_field_errors %}<p>{{ error }}</p>{% endfor %}
+            </div>
+            {% endif %}
+
             {% include 'components/form_field.html' with field=form.name %}
 
+            <!-- Configuração PIX (BR Code / QR Code EMV) -->
+            <fieldset class="rounded-2xl border border-emerald-200/80 bg-emerald-50/35 p-4 sm:p-5 space-y-4">
+                <legend class="px-1.5 text-xs font-bold uppercase tracking-wider text-emerald-900">
+                    Recebimento via PIX (BR Code / QR Code)
+                </legend>
+                <p class="text-xs leading-relaxed text-slate-600">
+                    Opcional. Quando configurado, a <strong>Via Digital Pública</strong> das Notas Promissórias em aberto exibe automaticamente o QR Code e o código <strong>PIX Copia e Cola</strong> com o valor atualizado da parcela e identificador da NP — sem taxas nem intermediários. Para desativar, deixe o campo <em>Chave PIX</em> em branco.
+                </p>
+
+                <div class="grid gap-4 sm:grid-cols-2">
+                    {% include 'components/form_field.html' with field=form.pix_key_type %}
+                    {% include 'components/form_field.html' with field=form.pix_key help_text="CPF/CNPJ com ou sem pontuação, e-mail, telefone com DDD ou chave aleatória." %}
+                </div>
+
+                <div class="grid gap-4 sm:grid-cols-2">
+                    {% include 'components/form_field.html' with field=form.pix_beneficiary_name help_text="Se vazio, usa o nome da carteira (até 25 caracteres sem acento)." %}
+                    {% include 'components/form_field.html' with field=form.pix_city help_text="Se vazio, usa BRASIL (até 15 caracteres sem acento)." %}
+                </div>
+            </fieldset>
+
             <div class="flex flex-wrap items-center gap-3 pt-2">
-                <button type="submit" class="rounded-xl bg-abyss-900 px-5 py-2.5 text-sm font-semibold text-white shadow-xs transition hover:bg-abyss-800">
-                    Criar e ativar carteira
+                <button type="submit" class="rounded-xl bg-abyss-900 px-5 py-2.5 text-sm font-semibold text-white shadow-xs transition hover:bg-abyss-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2">
+                    {% if is_edit %}Salvar configurações{% else %}Criar e ativar carteira{% endif %}
                 </button>
-                <a href="{% url 'users:company_list' %}" class="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50">
+                <a href="{% url 'users:company_list' %}" class="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500">
                     Cancelar
                 </a>
             </div>

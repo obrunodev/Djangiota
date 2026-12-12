@@ -4,11 +4,13 @@ from django.contrib import messages
 from django.contrib.auth import login
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.views import LoginView, LogoutView
-from django.shortcuts import redirect, render
+from django.core.exceptions import PermissionDenied
+from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import Resolver404, resolve, reverse, reverse_lazy
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.http import require_POST
 
+from .cache import invalidate_company_caches
 from .forms import CompanyForm, LoginForm, RegisterForm
 from .mixins import resolve_current_company
 from .models import CompanyMembership
@@ -61,6 +63,10 @@ def company_list(request):
         {
             'company': company,
             'role': memberships.get(company.id, 'member'),
+            'can_edit': (
+                request.user.is_superuser
+                or memberships.get(company.id, 'member') in ('owner', 'admin')
+            ),
         }
         for company in companies
     ]
@@ -95,6 +101,45 @@ def company_create(request):
         'users/company_form.html',
         {
             'form': form,
+            'is_edit': False,
+            'current_company': resolve_current_company(request),
+        },
+    )
+
+
+@login_required
+def company_update(request, company_id):
+    """Edita dados cadastrais e configuração de recebimento PIX da carteira (owner/admin)."""
+    company = get_object_or_404(request.user.get_companies(), pk=company_id)
+    is_allowed = request.user.is_superuser or CompanyMembership.objects.filter(
+        user=request.user,
+        company=company,
+        role__in=('owner', 'admin'),
+    ).exists()
+    if not is_allowed:
+        raise PermissionDenied('Apenas proprietários ou administradores podem editar a carteira.')
+
+    form = CompanyForm(request.POST or None, instance=company)
+    if request.method == 'POST' and form.is_valid():
+        updated = form.save()
+        invalidate_company_caches(updated.id)
+        if updated.has_pix_configured:
+            messages.success(
+                request,
+                f'Carteira "{updated.name}" atualizada! PIX ({updated.get_pix_key_type_display()}) '
+                'ativo na Via Pública das promissórias em aberto.',
+            )
+        else:
+            messages.success(request, f'Dados da carteira "{updated.name}" atualizados!')
+        return redirect('users:company_list')
+
+    return render(
+        request,
+        'users/company_form.html',
+        {
+            'form': form,
+            'company': company,
+            'is_edit': True,
             'current_company': resolve_current_company(request),
         },
     )
@@ -113,6 +158,8 @@ def _safe_post_switch_redirect(next_url: str) -> str:
 
     if match.namespace == 'customers':
         return reverse('customers:client_list')
+    if match.namespace == 'users':
+        return reverse('users:company_list')
     if match.url_name and match.url_name.startswith('proposal-'):
         return reverse('proposal-list')
     if match.url_name and match.url_name.startswith('promissory-'):

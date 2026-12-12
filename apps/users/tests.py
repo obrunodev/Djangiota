@@ -141,3 +141,179 @@ class CompanySwitchingTest(TestCase):
 
         response = self.client.get(reverse('users:company_list'))
         self.assertEqual(response.context['current_company'], self.company_a)
+
+
+class CompanyPixConfigurationTest(TestCase):
+    def setUp(self):
+        self.owner = User.objects.create_user(username='pix_owner', password='password123')
+        self.member = User.objects.create_user(username='pix_member', password='password123')
+        self.outsider = User.objects.create_user(username='pix_outsider', password='password123')
+
+        self.company_a = Company.objects.create(name='Carteira Pix A')
+        self.company_b = Company.objects.create(name='Carteira Pix B')
+
+        CompanyMembership.objects.create(user=self.owner, company=self.company_a, role='owner')
+        CompanyMembership.objects.create(user=self.member, company=self.company_a, role='member')
+        CompanyMembership.objects.create(user=self.outsider, company=self.company_b, role='owner')
+
+    def test_owner_can_configure_edit_and_clear_pix_per_company(self):
+        self.client.login(username='pix_owner', password='password123')
+        edit_url = reverse('users:company_update', args=(self.company_a.id,))
+
+        # Configura PIX com CPF formatado e cidade/nome com acentos
+        resp = self.client.post(
+            edit_url,
+            {
+                'name': 'Carteira Pix A',
+                'pix_key_type': Company.PIX_KEY_CPF,
+                'pix_key': '529.982.247-25',
+                'pix_beneficiary_name': 'Crédito Tubarão & Cia Ltda Extra',
+                'pix_city': 'São José dos Campos',
+            },
+        )
+        self.assertRedirects(resp, reverse('users:company_list'))
+        self.company_a.refresh_from_db()
+        self.company_b.refresh_from_db()
+
+        self.assertTrue(self.company_a.has_pix_configured)
+        self.assertEqual(self.company_a.pix_key, '52998224725')
+        self.assertEqual(self.company_a.formatted_pix_key, '529.982.247-25')
+        self.assertEqual(self.company_a.pix_beneficiary_name, 'CREDITO TUBARAO CIA LTDA')
+        self.assertEqual(self.company_a.pix_city, 'SAO JOSE DOS CA')
+        # Isolamento multi-tenant: empresa B continua sem PIX
+        self.assertFalse(self.company_b.has_pix_configured)
+
+        # Configura telefone brasileiro -> normaliza para +55...
+        resp_phone = self.client.post(
+            edit_url,
+            {
+                'name': 'Carteira Pix A',
+                'pix_key_type': Company.PIX_KEY_PHONE,
+                'pix_key': '(11) 98765-4321',
+                'pix_beneficiary_name': '',
+                'pix_city': '',
+            },
+        )
+        self.assertRedirects(resp_phone, reverse('users:company_list'))
+        self.company_a.refresh_from_db()
+        self.assertEqual(self.company_a.pix_key, '+5511987654321')
+
+        # Limpar chave desativa PIX e limpa o tipo
+        resp_clear = self.client.post(
+            edit_url,
+            {
+                'name': 'Carteira Pix A',
+                'pix_key_type': Company.PIX_KEY_PHONE,
+                'pix_key': '',
+                'pix_beneficiary_name': '',
+                'pix_city': '',
+            },
+        )
+        self.assertRedirects(resp_clear, reverse('users:company_list'))
+        self.company_a.refresh_from_db()
+        self.assertFalse(self.company_a.has_pix_configured)
+        self.assertEqual(self.company_a.pix_key_type, '')
+
+    def test_pix_key_validation_rejects_invalid_keys_and_missing_type(self):
+        self.client.login(username='pix_owner', password='password123')
+        edit_url = reverse('users:company_update', args=(self.company_a.id,))
+
+        invalid_cases = [
+            ('', '52998224725', 'pix_key_type'),
+            (Company.PIX_KEY_CPF, '111.111.111-11', 'pix_key'),
+            (Company.PIX_KEY_CNPJ, '12.345.678/0001-00', 'pix_key'),
+            (Company.PIX_KEY_EMAIL, 'nao-e-email', 'pix_key'),
+            (Company.PIX_KEY_EMAIL, 'usuario@localhost', 'pix_key'),
+            (Company.PIX_KEY_PHONE, '12345', 'pix_key'),
+            (Company.PIX_KEY_PHONE, '+5500999998888', 'pix_key'),
+            (Company.PIX_KEY_PHONE, '+00123456789', 'pix_key'),
+            (Company.PIX_KEY_EVP, 'nao-eh-uuid', 'pix_key'),
+        ]
+        for key_type, raw_key, error_field in invalid_cases:
+            resp = self.client.post(
+                edit_url,
+                {
+                    'name': 'Carteira Pix A',
+                    'pix_key_type': key_type,
+                    'pix_key': raw_key,
+                },
+            )
+            self.assertEqual(resp.status_code, 200)
+            self.assertIn(error_field, resp.context['form'].errors)
+
+        # Rejeita renomear para nome já usado por outra carteira
+        dup_resp = self.client.post(
+            edit_url,
+            {'name': 'Carteira Pix B', 'pix_key_type': '', 'pix_key': ''},
+        )
+        self.assertEqual(dup_resp.status_code, 200)
+        self.assertIn('name', dup_resp.context['form'].errors)
+
+    def test_company_update_enforces_rbac_and_tenant_isolation(self):
+        edit_url = reverse('users:company_update', args=(self.company_a.id,))
+
+        # Membro sem perfil owner/admin recebe 403
+        self.client.login(username='pix_member', password='password123')
+        self.assertEqual(self.client.get(edit_url).status_code, 403)
+        self.assertEqual(
+            self.client.post(
+                edit_url,
+                {
+                    'name': 'Carteira Pix A',
+                    'pix_key_type': Company.PIX_KEY_EMAIL,
+                    'pix_key': 'ataque@evil.com',
+                },
+            ).status_code,
+            403,
+        )
+        self.company_a.refresh_from_db()
+        self.assertFalse(self.company_a.has_pix_configured)
+
+        # Usuário de outra carteira recebe 404 (sem enumeração de tenants)
+        self.client.login(username='pix_outsider', password='password123')
+        self.assertEqual(self.client.get(edit_url).status_code, 404)
+        self.assertEqual(
+            self.client.post(
+                edit_url,
+                {'name': 'Invadida', 'pix_key_type': '', 'pix_key': ''},
+            ).status_code,
+            404,
+        )
+
+        # Perfil 'admin' da própria carteira tem permissão de editar
+        admin_user = User.objects.create_user(username='pix_admin', password='password123')
+        CompanyMembership.objects.create(user=admin_user, company=self.company_a, role='admin')
+        self.client.login(username='pix_admin', password='password123')
+        resp_admin = self.client.post(
+            edit_url,
+            {
+                'name': 'Carteira Pix A',
+                'pix_key_type': Company.PIX_KEY_EMAIL,
+                'pix_key': 'financeiro@carteira.com.br',
+            },
+        )
+        self.assertRedirects(resp_admin, reverse('users:company_list'))
+        self.company_a.refresh_from_db()
+        self.assertEqual(self.company_a.pix_key, 'financeiro@carteira.com.br')
+
+        # CompanyAdminForm aplica a mesma validação e normalização PIX no Django Admin
+        from apps.users.forms import CompanyAdminForm
+
+        bad_admin_form = CompanyAdminForm(
+            data={'name': 'Admin Test', 'slug': 'admin-test', 'pix_key': '529.982.247-25'}
+        )
+        self.assertFalse(bad_admin_form.is_valid())
+        self.assertIn('pix_key_type', bad_admin_form.errors)
+
+        ok_admin_form = CompanyAdminForm(
+            data={
+                'name': 'Admin Test',
+                'slug': 'admin-test',
+                'pix_key_type': Company.PIX_KEY_CPF,
+                'pix_key': '529.982.247-25',
+                'pix_city': 'São Paulo',
+            }
+        )
+        self.assertTrue(ok_admin_form.is_valid())
+        self.assertEqual(ok_admin_form.cleaned_data['pix_key'], '52998224725')
+        self.assertEqual(ok_admin_form.cleaned_data['pix_city'], 'SAO PAULO')

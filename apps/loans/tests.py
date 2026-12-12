@@ -2015,3 +2015,274 @@ class UX06PolishTests(TestCase):
         cancelled_html = resp_cancelled.content.decode()
         self.assertIn('Nenhum resultado', cancelled_html)
         self.assertNotIn(f'cmd-payment-{cancelled_np.pk}', cancelled_html)
+
+
+class PixEmvAndPublicPromissoryTests(TestCase):
+    """Testes para FEAT-01 (#32): BR Code EMV, CRC16-CCITT, QR SVG, Via Pública e WhatsApp."""
+
+    def setUp(self):
+        cache.clear()
+        self.addCleanup(cache.clear)
+        self.user_a = User.objects.create_user(username='pix_loan_a', password='password123')
+        self.company_a = Company.objects.create(
+            name='Tubarão Crédito & Fomento',
+            pix_key_type=Company.PIX_KEY_CPF,
+            pix_key='52998224725',
+            pix_beneficiary_name='TUBARAO CREDITO FOMENTO',
+            pix_city='SAO PAULO',
+        )
+        CompanyMembership.objects.create(user=self.user_a, company=self.company_a, role='owner')
+        self.debtor_a = Debtor.objects.create(
+            company=self.company_a,
+            name='Carlos Pagador',
+            document='52998224725',
+            whatsapp='11999998888',
+        )
+
+        self.user_b = User.objects.create_user(username='pix_loan_b', password='password123')
+        self.company_b = Company.objects.create(name='Carteira Sem PIX')
+        CompanyMembership.objects.create(user=self.user_b, company=self.company_b, role='owner')
+        self.debtor_b = Debtor.objects.create(
+            company=self.company_b,
+            name='Joana Sem Pix',
+            whatsapp='11977776666',
+        )
+
+    def test_crc16_ccitt_and_emv_brcode_payload_normalization(self):
+        import base64
+
+        from apps.loans.services.pix import (
+            PIX_KEY_PHONE,
+            build_pix_brcode,
+            crc16_ccitt,
+            format_pix_key_display,
+            generate_qr_svg_data_uri,
+            sanitize_bacen_text,
+            sanitize_txid,
+            verify_crc16,
+        )
+
+        # Telefone internacional não-BR preserva código original (não formata como BR)
+        self.assertEqual(
+            format_pix_key_display(PIX_KEY_PHONE, '+14155552671'),
+            '+14155552671',
+        )
+        self.assertEqual(
+            format_pix_key_display(PIX_KEY_PHONE, '+5511987654321'),
+            '+55 (11) 98765-4321',
+        )
+
+        # build_pix_brcode rejeita caracteres de controle, espaços, valor negativo e não-numérico
+        with self.assertRaises(ValueError):
+            build_pix_brcode(
+                pix_key='52998224725\n',
+                beneficiary_name='TESTE',
+                city='SAO PAULO',
+            )
+        with self.assertRaises(ValueError):
+            build_pix_brcode(
+                pix_key='529 98224725',
+                beneficiary_name='TESTE',
+                city='SAO PAULO',
+            )
+        with self.assertRaises(ValueError):
+            build_pix_brcode(
+                pix_key='52998224725',
+                beneficiary_name='TESTE',
+                city='SAO PAULO',
+                amount=Decimal('-10.00'),
+            )
+        with self.assertRaises(ValueError):
+            build_pix_brcode(
+                pix_key='52998224725',
+                beneficiary_name='TESTE',
+                city='SAO PAULO',
+                amount='invalido',
+            )
+
+        # Vetor de teste oficial CRC-16/CCITT-FALSE ("123456789" -> 0x29B1)
+        self.assertEqual(crc16_ccitt('123456789'), '29B1')
+
+        # Normalização de acentos e limites BACEN (25 nome, 15 cidade, 25 alnum txid)
+        self.assertEqual(
+            sanitize_bacen_text('João & Cia Crédito Especial Muito Longo', max_len=25),
+            'JOAO CIA CREDITO ESPECIAL',
+        )
+        self.assertEqual(
+            sanitize_bacen_text('São José dos Campos', max_len=15),
+            'SAO JOSE DOS CA',
+        )
+        self.assertEqual(sanitize_txid('NP-2026-0012-02/03'), 'NP202600120203')
+        self.assertEqual(sanitize_txid('---'), '***')
+
+        payload = build_pix_brcode(
+            pix_key='52998224725',
+            beneficiary_name='Tubarão Crédito Ação',
+            city='São Paulo',
+            amount=Decimal('1250.50'),
+            txid='NP-2026-0012-01/03',
+        )
+        self.assertTrue(payload.startswith('000201'))
+        self.assertIn('0014br.gov.bcb.pix011152998224725', payload)
+        self.assertIn('52040000', payload)
+        self.assertIn('5303986', payload)
+        self.assertIn('54071250.50', payload)
+        self.assertIn('5802BR', payload)
+        self.assertIn('5920TUBARAO CREDITO ACAO', payload)
+        self.assertIn('6009SAO PAULO', payload)
+        self.assertIn('62180514NP202600120103', payload)
+        self.assertTrue(verify_crc16(payload))
+
+        # Alterar 1 caractere invalida o CRC16
+        tampered = payload[:-5] + ('0' if payload[-5] != '0' else '1') + payload[-4:]
+        self.assertFalse(verify_crc16(tampered))
+
+        # QR Code SVG vetorial em data URI base64 (sem |safe)
+        qr_uri = generate_qr_svg_data_uri(payload)
+        self.assertTrue(qr_uri.startswith('data:image/svg+xml;base64,'))
+        svg_xml = base64.b64decode(qr_uri.split(',', 1)[1]).decode('utf-8')
+        self.assertIn('<svg', svg_xml)
+        self.assertIn('viewBox=', svg_xml)
+
+    def test_public_promissory_renders_pix_only_when_open_and_configured(self):
+        from apps.loans.services.pix import verify_crc16
+
+        today = date.today()
+        # Empréstimo com 1ª parcela atrasada (gera multa/mora sugerida) e 2ª a vencer
+        loan_a = emit_bordero_directly(
+            company=self.company_a,
+            debtor=self.debtor_a,
+            user=self.user_a,
+            amount_borrowed=Decimal('1000.00'),
+            interest_rate=Decimal('0.00'),
+            interest_type=Loan.INTEREST_FIXED_PERCENT,
+            num_installments=2,
+            loan_date=today - timedelta(days=40),
+            first_payment_date=today - timedelta(days=5),
+            late_fee_percent=Decimal('2.00'),
+            daily_interest_percent=Decimal('0.100'),
+        )
+        overdue_np = loan_a.payments.order_by('installment_number').first()
+
+        # 1) Parcela atrasada aberta com PIX configurado -> 1 única query SQL e exibe card PIX
+        with self.assertNumQueries(1):
+            resp_open = self.client.get(
+                reverse('public-promissory-view', args=(overdue_np.public_token,))
+            )
+        self.assertEqual(resp_open.status_code, 200)
+        pix_charge = resp_open.context['pix_charge']
+        self.assertIsNotNone(pix_charge)
+        expected_total = overdue_np.estimated_total_to_pay(today)
+        self.assertEqual(pix_charge.amount, expected_total)
+        self.assertTrue(pix_charge.includes_estimated_fees)
+        self.assertTrue(verify_crc16(pix_charge.payload))
+        self.assertIn(f'{expected_total:.2f}', pix_charge.payload)
+
+        html_open = resp_open.content.decode()
+        self.assertIn('Pagar via PIX', html_open)
+        self.assertIn('Copiar PIX Copia e Cola', html_open)
+        self.assertIn('data:image/svg+xml;base64,', html_open)
+        self.assertIn(pix_charge.payload, html_open)
+
+        # 2) Baixa parcial atualiza o valor do PIX para o saldo restante
+        PromissoryPaymentService.settle(
+            payment=overdue_np,
+            received_amount=Decimal('200.00'),
+            paid_date=today,
+            late_fee_amount=Decimal('10.00'),
+            payment_method=LoanPayment.METHOD_PIX,
+            user=self.user_a,
+        )
+        overdue_np.refresh_from_db()
+        resp_partial = self.client.get(
+            reverse('public-promissory-view', args=(overdue_np.public_token,))
+        )
+        self.assertEqual(resp_partial.context['pix_charge'].amount, Decimal('310.00'))
+
+        # 3) Após quitação total -> card PIX desaparece da Via Pública
+        PromissoryPaymentService.settle(
+            payment=overdue_np,
+            received_amount=Decimal('310.00'),
+            paid_date=today,
+            late_fee_amount=Decimal('10.00'),
+            payment_method=LoanPayment.METHOD_PIX,
+            user=self.user_a,
+        )
+        resp_paid = self.client.get(
+            reverse('public-promissory-view', args=(overdue_np.public_token,))
+        )
+        self.assertEqual(resp_paid.status_code, 200)
+        self.assertIsNone(resp_paid.context['pix_charge'])
+        self.assertNotIn('Pagar via PIX', resp_paid.content.decode())
+
+        # 4) Empresa B sem PIX configurado -> não exibe card PIX nem vaza PIX da empresa A
+        loan_b = emit_bordero_directly(
+            company=self.company_b,
+            debtor=self.debtor_b,
+            user=self.user_b,
+            amount_borrowed=Decimal('500.00'),
+            interest_rate=Decimal('0.00'),
+            interest_type=Loan.INTEREST_FIXED_PERCENT,
+            num_installments=1,
+            loan_date=today,
+            first_payment_date=today + timedelta(days=10),
+        )
+        np_b = loan_b.payments.first()
+        resp_no_pix = self.client.get(
+            reverse('public-promissory-view', args=(np_b.public_token,))
+        )
+        self.assertEqual(resp_no_pix.status_code, 200)
+        self.assertIsNone(resp_no_pix.context['pix_charge'])
+        html_no_pix = resp_no_pix.content.decode()
+        self.assertNotIn('Pagar via PIX', html_no_pix)
+        self.assertNotIn('52998224725', html_no_pix)
+
+    def test_whatsapp_collection_includes_pix_brcode_when_configured(self):
+        from urllib.parse import unquote
+
+        today = date.today()
+        loan_a = emit_bordero_directly(
+            company=self.company_a,
+            debtor=self.debtor_a,
+            user=self.user_a,
+            amount_borrowed=Decimal('600.00'),
+            interest_rate=Decimal('0.00'),
+            interest_type=Loan.INTEREST_FIXED_PERCENT,
+            num_installments=1,
+            loan_date=today,
+            first_payment_date=today + timedelta(days=5),
+        )
+        np_a = loan_a.payments.first()
+
+        self.client.login(username='pix_loan_a', password='password123')
+        with CaptureQueriesContext(connection) as wa_ctx:
+            wa_resp = self.client.get(reverse('promissory-whatsapp', args=(np_a.pk,)))
+        self.assertEqual(wa_resp.status_code, 302)
+        wa_business_queries = [
+            q['sql']
+            for q in wa_ctx.captured_queries
+            if 'loans_loanpayment' in q['sql'] or 'loans_loan' in q['sql']
+        ]
+        self.assertEqual(len(wa_business_queries), 1)
+        decoded_url = unquote(wa_resp['Location'])
+        self.assertIn('Pagamento via PIX (R$ 600,00)', decoded_url)
+        self.assertIn('529.982.247-25', decoded_url)
+        self.assertIn('0014br.gov.bcb.pix011152998224725', decoded_url)
+
+        # Carteira sem PIX não inclui bloco PIX na cobrança WhatsApp
+        loan_b = emit_bordero_directly(
+            company=self.company_b,
+            debtor=self.debtor_b,
+            user=self.user_b,
+            amount_borrowed=Decimal('600.00'),
+            interest_rate=Decimal('0.00'),
+            interest_type=Loan.INTEREST_FIXED_PERCENT,
+            num_installments=1,
+            loan_date=today,
+            first_payment_date=today + timedelta(days=5),
+        )
+        np_b = loan_b.payments.first()
+        self.client.login(username='pix_loan_b', password='password123')
+        wa_resp_b = self.client.get(reverse('promissory-whatsapp', args=(np_b.pk,)))
+        self.assertEqual(wa_resp_b.status_code, 302)
+        self.assertNotIn('br.gov.bcb.pix', unquote(wa_resp_b['Location']))

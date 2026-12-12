@@ -588,6 +588,23 @@ class LoanPayment(models.Model):
         today = timezone.localdate()
         days_late = self.days_overdue(today)
 
+        pix_block = ''
+        if self.is_open and self.loan.company.has_pix_configured:
+            from .services.pix import PixChargeService
+
+            pix_charge = PixChargeService.for_payment(
+                self,
+                reference_date=today,
+                include_qr=False,
+            )
+            if pix_charge is not None:
+                pix_amt_str = self._fmt_brl(pix_charge.amount)
+                pix_block = (
+                    f'\n\nPagamento via PIX (R$ {pix_amt_str}):\n'
+                    f'• Chave ({pix_charge.key_type_label}): {pix_charge.key_display}\n'
+                    f'• PIX Copia e Cola:\n{pix_charge.payload}'
+                )
+
         if days_late > 0:
             suggested_fee = self.pending_suggested_fee(today)
             fee_note = (
@@ -601,6 +618,7 @@ class LoanPayment(models.Model):
                 f'• Vencimento: {due_str} ({days_late} dia(s) em atraso)\n'
                 f'• Valor em aberto: R$ {amount_str}'
                 f'{fee_note}'
+                f'{pix_block}'
                 f'{link_block}\n\n'
                 'Podemos combinar a regularização hoje?'
             )
@@ -609,6 +627,7 @@ class LoanPayment(models.Model):
                 f'Olá {self.loan.debtor.name}, tudo bem?\n\n'
                 f'Lembrete amigável da {parcel_desc}, que vence hoje ({due_str}) '
                 f'no valor de R$ {amount_str}.'
+                f'{pix_block}'
                 f'{link_block}'
             )
         else:
@@ -616,6 +635,7 @@ class LoanPayment(models.Model):
                 f'Olá {self.loan.debtor.name}, tudo bem?\n\n'
                 f'Lembrete da {parcel_desc}, com vencimento em {due_str} '
                 f'no valor de R$ {amount_str}.'
+                f'{pix_block}'
                 f'{link_block}'
             )
         return self.loan.debtor.get_whatsapp_link(msg)

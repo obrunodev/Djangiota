@@ -51,6 +51,7 @@ from .services.payments import (
     PromissoryPaymentService,
     ensure_overdue_synced,
 )
+from .services.pix import PixChargeService
 from .templatetags.currency_tags import format_brl, format_brl_compact
 from .utils.currency_words import currency_to_words_ptbr, date_to_words_ptbr
 
@@ -1083,7 +1084,7 @@ def promissory_settle(request, pk):
         request.GET.get('modal') == '1' or request.POST.get('modal') == '1'
     )
     payment = get_object_or_404(
-        LoanPayment.objects.select_related('loan', 'loan__debtor'),
+        LoanPayment.objects.select_related('loan', 'loan__debtor', 'loan__company'),
         pk=pk,
         loan__company=company,
     )
@@ -1358,6 +1359,7 @@ def public_promissory_view(request, token):
     days_overdue = payment.days_overdue(today)
     suggested_fee = payment.pending_suggested_fee(today)
     estimated_total = payment.estimated_total_to_pay(today)
+    pix_charge = PixChargeService.for_payment(payment, reference_date=today)
 
     response = render(
         request,
@@ -1371,6 +1373,7 @@ def public_promissory_view(request, token):
             'days_overdue': days_overdue,
             'suggested_fee': suggested_fee,
             'estimated_total': estimated_total,
+            'pix_charge': pix_charge,
             'amount_words': currency_to_words_ptbr(payment.amount),
             'due_date_words': date_to_words_ptbr(payment.due_date),
             'emission_date_words': date_to_words_ptbr(payment.loan.loan_date),
@@ -1387,7 +1390,7 @@ def promissory_whatsapp_redirect(request, pk):
     """Monta mensagem humana com o link seguro absoluto da Nota Promissória e abre WhatsApp."""
     company = resolve_current_company(request)
     payment = get_object_or_404(
-        LoanPayment.objects.select_related('loan', 'loan__debtor'),
+        LoanPayment.objects.select_related('loan', 'loan__debtor', 'loan__company'),
         pk=pk,
         loan__company=company,
     )

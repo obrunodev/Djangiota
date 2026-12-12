@@ -6,7 +6,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="robots" content="noindex, nofollow, noarchive" />
     <title>Nota Promissória — {{ company.name }}</title>
-    <link rel="stylesheet" href="{% static 'css/tailwind.min.css' %}?v=5" />
+    <link rel="stylesheet" href="{% static 'css/tailwind.min.css' %}?v=7" />
     <style>
         @page {
             size: A4 portrait;
@@ -15,6 +15,7 @@
         @media print {
             .no-print { display: none !important; }
             body { background: #ffffff !important; }
+            .print-avoid-break { break-inside: avoid; page-break-inside: avoid; }
         }
     </style>
 </head>
@@ -128,8 +129,100 @@
             </div>
         </section>
 
+        {% if pix_charge %}
+        <!-- Card Pagar via PIX (BR Code EMV + QR Code SVG) -->
+        <section
+            aria-labelledby="pix-payment-title"
+            class="print-avoid-break overflow-hidden rounded-2xl border border-emerald-200 bg-white shadow-sm print:overflow-visible print:rounded-none print:border print:border-slate-300 print:shadow-none"
+        >
+            <div class="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-200/80 bg-emerald-50/80 px-5 py-3.5">
+                <div>
+                    <h2 id="pix-payment-title" class="text-sm font-extrabold text-emerald-950">Pagar via PIX</h2>
+                    <p class="text-xs text-emerald-800">Escaneie o QR Code<span class="no-print"> ou use o botão PIX Copia e Cola</span> no app do seu banco</p>
+                </div>
+                <div class="sm:text-right">
+                    <p class="text-lg font-black text-emerald-900">{{ pix_charge.amount|brl }}</p>
+                    {% if pix_charge.includes_estimated_fees %}
+                    <p class="text-[11px] font-semibold text-rose-700">Inclui encargos estimados até hoje</p>
+                    {% endif %}
+                </div>
+            </div>
+
+            <div class="p-5 sm:p-6 flex flex-col-reverse sm:flex-row print:flex-row items-center sm:items-start print:items-start gap-5">
+                <!-- QR Code SVG vetorial gerado no servidor -->
+                <div class="shrink-0 rounded-2xl border-2 border-slate-200 bg-white p-3 shadow-xs print:shadow-none">
+                    <img
+                        src="{{ pix_charge.qr_data_uri }}"
+                        alt="QR Code PIX no valor de {{ pix_charge.amount|brl }} para {{ pix_charge.beneficiary_name }}"
+                        width="176"
+                        height="176"
+                        class="block h-44 w-44"
+                    />
+                </div>
+
+                <!-- Dados e Copia e Cola -->
+                <div class="w-full min-w-0 flex-1 space-y-3">
+                    <dl class="space-y-2 rounded-xl border border-slate-200/80 bg-slate-50/90 p-3.5 text-xs">
+                        <div class="flex flex-wrap items-baseline justify-between gap-2 min-w-0">
+                            <dt class="font-semibold text-slate-500">Favorecido</dt>
+                            <dd class="font-bold text-slate-900 sm:text-right">{{ pix_charge.beneficiary_name }} • {{ pix_charge.city }}</dd>
+                        </div>
+                        <div class="flex flex-wrap items-center justify-between gap-2 min-w-0">
+                            <dt class="font-semibold text-slate-500">Chave ({{ pix_charge.key_type_label }})</dt>
+                            <dd class="flex max-w-full items-center gap-2 min-w-0">
+                                <span class="truncate font-bold text-slate-900 print:whitespace-normal print:break-all">{{ pix_charge.key_display }}</span>
+                                <span id="pix-key-raw" class="hidden" aria-hidden="true">{{ pix_charge.key_raw }}</span>
+                                <button
+                                    type="button"
+                                    data-copy-target="#pix-key-raw"
+                                    data-copy-feedback="#pix-copy-feedback"
+                                    data-copy-label-copied="Chave copiada!"
+                                    data-copy-message="Chave PIX copiada para a área de transferência."
+                                    class="no-print inline-flex min-h-[40px] shrink-0 items-center rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+                                >
+                                    Copiar chave
+                                </button>
+                            </dd>
+                        </div>
+                        <div class="flex flex-wrap items-baseline justify-between gap-2 min-w-0">
+                            <dt class="font-semibold text-slate-500">Identificador</dt>
+                            <dd class="break-all font-mono text-[11px] font-semibold text-slate-700">{{ pix_charge.txid }}</dd>
+                        </div>
+                    </dl>
+
+                    <div class="no-print space-y-2">
+                        <button
+                            type="button"
+                            data-copy-target="#pix-brcode-payload"
+                            data-copy-feedback="#pix-copy-feedback"
+                            data-copy-label-copied="✓ PIX Copia e Cola copiado!"
+                            data-copy-message="Código PIX copiado! Abra o app do seu banco e escolha PIX Copia e Cola."
+                            class="w-full min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-700 px-4 py-3 text-sm font-bold text-white shadow-xs transition hover:bg-emerald-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2"
+                        >
+                            Copiar PIX Copia e Cola
+                        </button>
+
+                        <p id="pix-copy-feedback" role="status" aria-live="polite" class="min-h-[1rem] text-center sm:text-left text-xs font-semibold text-emerald-700"></p>
+
+                        <div>
+                            <label for="pix-brcode-payload" class="block text-[11px] font-semibold uppercase tracking-wider text-slate-500 mb-1">
+                                Código PIX Copia e Cola
+                            </label>
+                            <textarea
+                                id="pix-brcode-payload"
+                                readonly
+                                rows="2"
+                                class="block w-full resize-none rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-[11px] leading-relaxed text-slate-700 break-all focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
+                            >{{ pix_charge.payload }}</textarea>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+        {% endif %}
+
         <!-- Via Formal da Nota Promissória (dados sensíveis mascarados) -->
-        <article class="relative overflow-hidden rounded-2xl border-2 border-slate-900 bg-white p-6 sm:p-7 shadow-sm print:rounded-none print:shadow-none">
+        <article class="print-avoid-break relative overflow-hidden rounded-2xl border-2 border-slate-900 bg-white p-6 sm:p-7 shadow-sm print:overflow-visible print:rounded-none print:shadow-none">
             {% if payment.status == 'paid' %}
             <div class="pointer-events-none absolute right-5 top-5 rotate-12 rounded-xl border-4 border-emerald-600/35 px-4 py-1 text-xl font-black uppercase tracking-widest text-emerald-600/40">
                 QUITADA
@@ -191,5 +284,8 @@
             </p>
         </article>
     </main>
+    {% if pix_charge %}
+    <script src="{% static 'js/pix_copy.js' %}?v=2" defer></script>
+    {% endif %}
 </body>
 </html>
