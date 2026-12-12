@@ -1,9 +1,15 @@
+import os
 from decimal import Decimal
 
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.core.validators import MaxValueValidator, MinValueValidator
-from django.db import models
+from django.db import models, transaction
 from django.db.models import Q
+from django.db.models.signals import post_delete
+from django.dispatch import receiver
+
+from apps.loans.validators import debtor_kyc_upload_to, validate_kyc_document_file
 
 from .validators import (
     build_whatsapp_url,
@@ -414,3 +420,125 @@ class BonusTierRule(models.Model):
 
     def __str__(self):
         return f'{self.label} (score >= {self.min_score}): -{self.discount_value}'
+
+
+class DebtorDocument(models.Model):
+    """Documento KYC privado do sacado (RG/CNH, residência, selfie, contrato assinado)."""
+
+    TYPE_ID = 'id_document'
+    TYPE_PROOF_ADDRESS = 'proof_of_address'
+    TYPE_SELFIE = 'selfie'
+    TYPE_SIGNED_CONTRACT = 'signed_contract'
+    TYPE_INCOME_PROOF = 'income_proof'
+    TYPE_OTHER = 'other'
+
+    DOC_TYPE_CHOICES = [
+        (TYPE_ID, 'RG / CNH / Documento com foto'),
+        (TYPE_PROOF_ADDRESS, 'Comprovante de residência'),
+        (TYPE_SELFIE, 'Selfie com documento'),
+        (TYPE_SIGNED_CONTRACT, 'Contrato / Promissória assinada'),
+        (TYPE_INCOME_PROOF, 'Comprovante de renda'),
+        (TYPE_OTHER, 'Outro documento'),
+    ]
+
+    company = models.ForeignKey(
+        'users.Company',
+        on_delete=models.CASCADE,
+        related_name='debtor_documents',
+        verbose_name='Empresa / Carteira',
+    )
+    debtor = models.ForeignKey(
+        Debtor,
+        on_delete=models.CASCADE,
+        related_name='documents',
+        verbose_name='Cliente (Sacado)',
+    )
+    doc_type = models.CharField(
+        'Tipo de documento',
+        max_length=24,
+        choices=DOC_TYPE_CHOICES,
+        default=TYPE_ID,
+    )
+    title = models.CharField(
+        'Identificação / Descrição',
+        max_length=120,
+        help_text='Ex.: CNH frente e verso, Conta de luz 04/2026...',
+    )
+    file = models.FileField(
+        'Arquivo',
+        upload_to=debtor_kyc_upload_to,
+        validators=[validate_kyc_document_file],
+        help_text='Imagem (JPG, PNG, WEBP) ou PDF de até 5 MB.',
+    )
+    original_filename = models.CharField('Nome original', max_length=255, blank=True, default='')
+    file_size = models.PositiveIntegerField('Tamanho (bytes)', default=0)
+    notes = models.CharField('Observações', max_length=255, blank=True, default='')
+    uploaded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name='uploaded_kyc_documents',
+        verbose_name='Enviado por',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at', '-id']
+        verbose_name = 'Documento KYC do Cliente'
+        verbose_name_plural = 'Documentos KYC dos Clientes'
+        indexes = [
+            models.Index(
+                fields=['company', 'debtor', '-created_at'],
+                name='kyc_comp_debtor_created_idx',
+            ),
+        ]
+
+    @property
+    def file_extension(self) -> str:
+        if not self.file or not self.file.name:
+            return ''
+        return os.path.splitext(self.file.name)[1].lower()
+
+    @property
+    def is_pdf(self) -> bool:
+        return self.file_extension == '.pdf'
+
+    @property
+    def file_size_display(self) -> str:
+        size = int(self.file_size or 0)
+        if size <= 0:
+            return ''
+        if size < 1024:
+            return f'{size} B'
+        if size < 1024 * 1024:
+            return f'{size / 1024:.0f} KB'
+        return f'{size / (1024 * 1024):.1f} MB'
+
+    def clean(self):
+        super().clean()
+        if self.debtor_id and self.company_id and self.debtor.company_id != self.company_id:
+            raise ValidationError(
+                'O cliente selecionado não pertence à mesma empresa do documento KYC.'
+            )
+
+    def __str__(self):
+        return f'{self.debtor.name} — {self.title or self.get_doc_type_display()}'
+
+
+@receiver(post_delete, sender=DebtorDocument)
+def cleanup_debtor_document_file_on_delete(sender, instance: DebtorDocument, **kwargs):
+    """Remove o arquivo KYC físico pós-commit em exclusões diretas, Admin ou cascata."""
+    file_field = getattr(instance, 'file', None)
+    if not file_field or not file_field.name:
+        return
+    storage = file_field.storage
+    file_name = file_field.name
+
+    def _delete_file(st=storage, name=file_name):
+        try:
+            st.delete(name)
+        except OSError:
+            pass
+
+    transaction.on_commit(_delete_file)

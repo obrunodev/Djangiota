@@ -39,6 +39,16 @@ urlpatterns = [
     path('borderos/<int:pk>/excluir/', views.LoanDeleteView.as_view(), name='loan-delete'),
     path('borderos/<int:pk>/imprimir/', views.bordero_print, name='bordero-print'),
     path(
+        'borderos/<int:pk>/renovar-link/',
+        views.bordero_rotate_token,
+        name='bordero-rotate-token',
+    ),
+    path(
+        'borderos/<int:pk>/enviar-portal-whatsapp/',
+        views.bordero_portal_whatsapp_redirect,
+        name='bordero-portal-whatsapp',
+    ),
+    path(
         'borderos/<int:pk>/promissorias/imprimir/',
         views.bordero_promissories_print,
         name='bordero-promissories-print',

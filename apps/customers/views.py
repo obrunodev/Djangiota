@@ -1,3 +1,5 @@
+import os
+import re
 from decimal import ROUND_HALF_UP, Decimal
 
 from django.contrib import messages
@@ -17,24 +19,28 @@ from django.db.models import (
     Value,
 )
 from django.db.models.functions import Coalesce
-from django.http import JsonResponse
+from django.http import FileResponse, Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
 from django.utils import timezone
+from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_POST
 
 from apps.loans.models import CollectionInteraction, Loan, LoanPayment, LoanPaymentQuerySet
 from apps.loans.services.reports import stream_csv_response
+from apps.loans.validators import ALLOWED_PROOF_CONTENT_TYPES
 from apps.users.cache import invalidate_company_caches
 from apps.users.mixins import PrecountedPaginator, company_required, resolve_current_company
 
 from .forms import (
     BonusTierRuleFormSet,
     CompanyBonusPolicyForm,
+    DebtorDocumentForm,
     DebtorForm,
     ManualTrustAdjustmentForm,
     QuickDebtorForm,
 )
-from .models import BonusTierRule, CompanyBonusPolicy, Debtor, TrustScoreEvent
+from .models import BonusTierRule, CompanyBonusPolicy, Debtor, DebtorDocument, TrustScoreEvent
 from .services.bonus_policy import BonusPolicyService
 from .services.credit_limit import CreditLimitService
 from .services.trust_score import TrustScoreService
@@ -283,6 +289,12 @@ def debtor_detail(request, pk):
                     debtor_id=OuterRef('pk'),
                 )
             ),
+            has_kyc_documents=Exists(
+                DebtorDocument.objects.filter(
+                    company=company,
+                    debtor_id=OuterRef('pk'),
+                )
+            ),
         ),
         pk=pk,
     )
@@ -331,6 +343,14 @@ def debtor_detail(request, pk):
             ci.debtor = debtor
     else:
         collection_interactions = []
+    if getattr(debtor, 'has_kyc_documents', False):
+        kyc_documents = list(
+            DebtorDocument.objects.filter(company=company, debtor=debtor)
+            .select_related('uploaded_by')
+            .order_by('-created_at', '-id')
+        )
+    else:
+        kyc_documents = []
     bonus_sample = BonusPolicyService.evaluate_for_debtor(
         company,
         debtor,
@@ -355,6 +375,9 @@ def debtor_detail(request, pk):
             'loans': all_loans,
             'trust_events': trust_events,
             'collection_interactions': collection_interactions,
+            'kyc_documents': kyc_documents,
+            'kyc_form': DebtorDocumentForm(),
+            'kyc_open': request.GET.get('kyc_open') == '1',
             'adjust_form': ManualTrustAdjustmentForm(),
             'bonus_sample': bonus_sample,
             'credit_eval': credit_eval,
@@ -605,3 +628,92 @@ def bonus_policy_settings(request):
             'eligible_clients_count': eligible_clients_count,
         },
     )
+
+
+@company_required
+@require_POST
+def debtor_document_upload(request, pk):
+    """Recebe upload privado de documento KYC vinculado ao cliente da carteira ativa."""
+    company = resolve_current_company(request)
+    debtor = get_object_or_404(company.debtors, pk=pk)
+    form = DebtorDocumentForm(request.POST, request.FILES)
+    base_detail_url = reverse('customers:client_detail', args=(debtor.pk,))
+
+    if form.is_valid():
+        uploaded = form.cleaned_data['file']
+        doc = form.save(commit=False)
+        doc.company = company
+        doc.debtor = debtor
+        doc.uploaded_by = request.user
+        doc.original_filename = os.path.basename(getattr(uploaded, 'name', '') or '')[:255]
+        doc.file_size = getattr(uploaded, 'size', 0) or 0
+        doc.save()
+        messages.success(
+            request,
+            f'Documento "{doc.title}" anexado com segurança à ficha de {debtor.name}.',
+        )
+        return redirect(f'{base_detail_url}#documentos-kyc')
+
+    for field_errors in form.errors.values():
+        for err in field_errors:
+            messages.error(request, err)
+
+    return redirect(f'{base_detail_url}?kyc_open=1')
+
+
+@company_required
+@require_GET
+@never_cache
+def debtor_document_download(request, pk, doc_pk):
+    """Serve documento KYC de forma estritamente autenticada e isolada por empresa/cliente."""
+    company = resolve_current_company(request)
+    doc = get_object_or_404(
+        DebtorDocument,
+        pk=doc_pk,
+        debtor_id=pk,
+        company=company,
+    )
+    if not doc.file or not doc.file.name:
+        raise Http404('Documento KYC não encontrado.')
+    try:
+        file_handle = doc.file.open('rb')
+    except OSError as exc:
+        raise Http404('Arquivo do documento indisponível no servidor.') from exc
+
+    ext = doc.file_extension
+    safe_ext = ext if ext in ALLOWED_PROOF_CONTENT_TYPES else ''
+    content_type = ALLOWED_PROOF_CONTENT_TYPES.get(safe_ext, 'application/octet-stream')
+    force_download = request.GET.get('download') == '1'
+    as_attachment = force_download or safe_ext == ''
+    safe_base = re.sub(r'[^A-Za-z0-9._-]', '-', f'kyc-{doc.doc_type}-{doc.pk}')
+    safe_filename = f'{safe_base}{safe_ext}'
+
+    response = FileResponse(
+        file_handle,
+        as_attachment=as_attachment,
+        filename=safe_filename,
+        content_type=content_type,
+    )
+    response['X-Content-Type-Options'] = 'nosniff'
+    response['Cache-Control'] = 'private, no-store, max-age=0'
+    response['Referrer-Policy'] = 'no-referrer'
+    return response
+
+
+@company_required
+@require_POST
+def debtor_document_delete(request, pk, doc_pk):
+    """Remove documento KYC do cliente da carteira ativa e limpa o arquivo físico pós-commit."""
+    company = resolve_current_company(request)
+    doc = get_object_or_404(
+        DebtorDocument,
+        pk=doc_pk,
+        debtor_id=pk,
+        company=company,
+    )
+    title = doc.title or doc.get_doc_type_display()
+    with transaction.atomic():
+        doc.delete()
+
+    messages.info(request, f'Documento "{title}" removido da ficha do cliente.')
+    return redirect(f"{reverse('customers:client_detail', args=(pk,))}#documentos-kyc")

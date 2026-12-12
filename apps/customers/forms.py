@@ -4,9 +4,10 @@ from django import forms
 from django.forms import inlineformset_factory
 
 from apps.loans.forms import BRLDecimalField
+from apps.loans.validators import validate_kyc_document_file
 from apps.users.forms import INPUT_CSS
 
-from .models import BonusTierRule, CompanyBonusPolicy, Debtor
+from .models import BonusTierRule, CompanyBonusPolicy, Debtor, DebtorDocument
 from .validators import format_cpf_cnpj, format_phone_br, normalize_digits, validate_cpf_cnpj
 
 CHECKBOX_CSS = (
@@ -310,3 +311,68 @@ BonusTierRuleFormSet = inlineformset_factory(
     extra=1,
     can_delete=True,
 )
+
+
+class DebtorDocumentForm(forms.ModelForm):
+    """Upload privado de documento KYC na Ficha do Cliente."""
+
+    file = forms.FileField(
+        label='Arquivo (JPG, PNG, WEBP ou PDF — máx. 5 MB)',
+        required=True,
+        validators=[validate_kyc_document_file],
+        widget=forms.ClearableFileInput(
+            attrs={
+                'accept': '.jpg,.jpeg,.png,.webp,.pdf',
+                'class': (
+                    'block w-full min-w-0 max-w-full overflow-hidden min-h-[44px] rounded-xl '
+                    'border border-slate-300 bg-white px-3 py-2 text-xs text-slate-700 '
+                    'file:mr-3 file:rounded-lg file:border-0 file:bg-slate-100 '
+                    'file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-slate-800 '
+                    'hover:file:bg-slate-200 focus:border-emerald-500 focus:outline-none '
+                    'focus:ring-2 focus:ring-emerald-500/20'
+                ),
+            }
+        ),
+    )
+
+    class Meta:
+        model = DebtorDocument
+        fields = ['doc_type', 'title', 'file', 'notes']
+        labels = {
+            'doc_type': 'Tipo de documento',
+            'title': 'Identificação (opcional)',
+            'notes': 'Observações (opcional)',
+        }
+        widgets = {
+            'doc_type': forms.Select(attrs={'class': INPUT_CSS}),
+            'title': forms.TextInput(
+                attrs={
+                    'class': INPUT_CSS,
+                    'placeholder': 'Ex.: CNH frente e verso, Conta de luz 04/2026',
+                }
+            ),
+            'notes': forms.TextInput(
+                attrs={
+                    'class': INPUT_CSS,
+                    'placeholder': 'Ex.: Validado presencialmente na liberação',
+                }
+            ),
+        }
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields['title'].required = False
+
+    def clean_title(self):
+        return (self.cleaned_data.get('title') or '').strip()
+
+    def clean_notes(self):
+        return (self.cleaned_data.get('notes') or '').strip()
+
+    def clean(self):
+        cleaned = super().clean()
+        if not cleaned.get('title') and cleaned.get('doc_type'):
+            cleaned['title'] = dict(DebtorDocument.DOC_TYPE_CHOICES).get(
+                cleaned['doc_type'], 'Documento KYC'
+            )
+        return cleaned

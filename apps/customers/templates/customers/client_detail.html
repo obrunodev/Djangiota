@@ -214,6 +214,135 @@
             </div>
             {% include 'loans/partials/collection_timeline_items.html' with interactions=collection_interactions %}
         </section>
+
+        <!-- Documentos KYC Privados -->
+        <section
+            id="documentos-kyc"
+            aria-labelledby="kyc-documents-title"
+            x-data="{ showUpload: {{ kyc_open|yesno:'true,false' }}, uploading: false }"
+            @pageshow.window="uploading = false"
+            class="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-xs"
+        >
+            <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-6 py-4">
+                <div>
+                    <div class="flex flex-wrap items-center gap-2">
+                        <h2 id="kyc-documents-title" class="text-sm font-bold text-slate-900">Documentos KYC</h2>
+                        <span class="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-700">
+                            {{ kyc_documents|length }} arquivo{{ kyc_documents|length|pluralize }}
+                        </span>
+                    </div>
+                    <p class="mt-0.5 text-xs text-slate-500">
+                        RG/CNH, comprovante de residência, selfie e contratos assinados com acesso restrito à carteira.
+                    </p>
+                </div>
+                <button
+                    type="button"
+                    @click="showUpload = !showUpload"
+                    :aria-expanded="showUpload.toString()"
+                    aria-controls="kyc-upload-panel"
+                    class="inline-flex min-h-[40px] sm:min-h-[36px] items-center rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-900 transition hover:bg-emerald-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
+                >
+                    <span x-text="showUpload ? 'Fechar envio' : '+ Anexar documento'">+ Anexar documento</span>
+                </button>
+            </div>
+
+            <!-- Formulário de Upload KYC -->
+            <div id="kyc-upload-panel" x-show="showUpload" x-cloak class="border-b border-slate-100 bg-slate-50/70 px-6 py-5">
+                <form
+                    method="post"
+                    enctype="multipart/form-data"
+                    action="{% url 'customers:client_document_upload' debtor.pk %}"
+                    @submit="if (uploading) { $event.preventDefault(); return; } uploading = true"
+                    class="space-y-4"
+                >
+                    {% csrf_token %}
+                    <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                        {% include 'components/form_field.html' with field=kyc_form.doc_type %}
+                        {% include 'components/form_field.html' with field=kyc_form.title %}
+                    </div>
+                    <div class="space-y-4">
+                        {% include 'components/form_field.html' with field=kyc_form.file %}
+                        {% include 'components/form_field.html' with field=kyc_form.notes %}
+                    </div>
+                    <div class="flex flex-wrap items-center justify-between gap-3 pt-1">
+                        <p class="text-[11px] text-slate-600">
+                            Armazenamento privado e seguro, restrito aos membros da sua carteira.
+                        </p>
+                        <button
+                            type="submit"
+                            :disabled="uploading"
+                            :aria-busy="uploading.toString()"
+                            class="inline-flex min-h-[40px] items-center justify-center rounded-xl bg-abyss-900 px-4 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-abyss-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-700 disabled:cursor-not-allowed disabled:opacity-75"
+                        >
+                            <span x-show="!uploading">Enviar documento</span>
+                            <span x-show="uploading" x-cloak>Enviando...</span>
+                        </button>
+                    </div>
+                </form>
+            </div>
+
+            {% if kyc_documents %}
+            <div class="divide-y divide-slate-100">
+                {% for doc in kyc_documents %}
+                <article class="flex flex-col md:flex-row lg:flex-col xl:flex-row xl:items-center justify-between gap-3 px-6 py-4 hover:bg-slate-50/60">
+                    <div class="min-w-0 space-y-1">
+                        <div class="flex flex-wrap items-center gap-2">
+                            <span class="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-bold text-slate-700">
+                                {{ doc.get_doc_type_display }}
+                            </span>
+                            <span class="text-sm font-bold text-slate-900 break-words">{{ doc.title }}</span>
+                        </div>
+                        <p class="text-xs text-slate-500">
+                            {% if doc.is_pdf %}PDF{% else %}Imagem{% endif %}{% if doc.file_size_display %} • {{ doc.file_size_display }}{% endif %}
+                            • Enviado em {{ doc.created_at|date:"d/m/Y H:i" }}{% if doc.uploaded_by %} por {{ doc.uploaded_by.username }}{% endif %}
+                        </p>
+                        {% if doc.notes %}
+                        <p class="text-xs text-slate-600 break-words">{{ doc.notes }}</p>
+                        {% endif %}
+                    </div>
+
+                    <div class="flex flex-wrap items-center gap-1.5 xl:shrink-0">
+                        <a
+                            href="{% url 'customers:client_document_download' debtor.pk doc.pk %}"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            aria-label="Visualizar documento {{ doc.title }}"
+                            class="inline-flex min-h-[40px] sm:min-h-[36px] items-center rounded-lg border border-sky-200 bg-sky-50 px-3 py-1.5 text-xs font-semibold text-sky-800 transition hover:bg-sky-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500"
+                        >
+                            Visualizar
+                        </a>
+                        <a
+                            href="{% url 'customers:client_document_download' debtor.pk doc.pk %}?download=1"
+                            aria-label="Baixar documento {{ doc.title }}"
+                            class="inline-flex min-h-[40px] sm:min-h-[36px] items-center rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400"
+                        >
+                            Baixar
+                        </a>
+                        <button
+                            type="button"
+                            x-data
+                            @click="$dispatch('open-confirm-action', {
+                                title: 'Excluir documento {{ doc.title|escapejs }}?',
+                                description: 'O arquivo KYC será removido permanentemente da ficha deste cliente.',
+                                confirmLabel: 'Confirmar exclusão',
+                                variant: 'rose',
+                                actionUrl: '{% url 'customers:client_document_delete' debtor.pk doc.pk %}'
+                            })"
+                            aria-label="Excluir documento {{ doc.title }}"
+                            class="inline-flex min-h-[40px] sm:min-h-[36px] items-center rounded-lg border border-rose-200 bg-white px-3 py-1.5 text-xs font-semibold text-rose-700 transition hover:bg-rose-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
+                        >
+                            Excluir
+                        </button>
+                    </div>
+                </article>
+                {% endfor %}
+            </div>
+            {% else %}
+            <p class="px-6 py-8 text-center text-sm text-slate-500">
+                Nenhum documento KYC anexado para este cliente ainda. Clique em <strong>+ Anexar documento</strong> para armazenar RG/CNH, comprovante de residência ou contrato assinado com segurança.
+            </p>
+            {% endif %}
+        </section>
     </div>
 
     <!-- Lateral: Medidor de Confiança + Ajuste Manual + Cadastro -->
@@ -384,4 +513,73 @@
 
 <!-- Container do Modal HTMX de CRM de Cobrança -->
 <div id="collection-modal-host"></div>
+
+<!-- Modal Acessível de Confirmação (Exclusão de Documentos KYC) -->
+<div
+    x-data="djangiotaConfirmModal()"
+    @open-confirm-action.window="openModal($event.detail)"
+    @keydown.window="onKeydown($event)"
+    @pageshow.window="submitting = false"
+    x-show="open"
+    x-cloak
+    class="fixed inset-0 z-50 flex items-center justify-center p-4"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="confirm-action-title"
+    aria-describedby="confirm-action-desc"
+>
+    <div x-show="open" x-transition.opacity @click="closeModal()" class="fixed inset-0 bg-slate-950/60 backdrop-blur-xs"></div>
+    <div
+        x-ref="confirmDialog"
+        x-show="open"
+        x-transition
+        class="relative z-10 w-full max-w-md max-h-[90vh] overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl space-y-4"
+    >
+        <div class="flex items-start justify-between gap-3">
+            <div>
+                <h3 id="confirm-action-title" class="text-base font-bold text-slate-900" x-text="title"></h3>
+                <p id="confirm-action-desc" class="mt-1.5 text-xs leading-relaxed text-slate-600" x-text="description"></p>
+            </div>
+            <button
+                type="button"
+                @click="closeModal()"
+                :disabled="submitting"
+                class="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-slate-500 transition hover:bg-slate-100 hover:text-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 disabled:opacity-50"
+                aria-label="Fechar confirmação"
+            >
+                <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
+            </button>
+        </div>
+
+        <form
+            method="post"
+            :action="actionUrl"
+            @submit="if (submitting) { $event.preventDefault(); return; } submitting = true"
+            class="flex flex-wrap items-center justify-end gap-2 border-t border-slate-100 pt-3"
+        >
+            {% csrf_token %}
+            <button
+                type="button"
+                x-ref="cancelBtn"
+                @click="closeModal()"
+                :disabled="submitting"
+                class="min-h-[40px] rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400"
+            >
+                Voltar
+            </button>
+            <button
+                type="submit"
+                :disabled="submitting"
+                :aria-busy="submitting.toString()"
+                :class="variant === 'amber'
+                    ? 'bg-amber-700 hover:bg-amber-600 focus-visible:ring-amber-600'
+                    : 'bg-rose-600 hover:bg-rose-500 focus-visible:ring-rose-500'"
+                class="min-h-[40px] rounded-xl px-4 py-2 text-xs font-semibold text-white shadow-xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-75"
+            >
+                <span x-show="!submitting" x-text="confirmLabel"></span>
+                <span x-show="submitting" x-cloak>Processando...</span>
+            </button>
+        </form>
+    </div>
+</div>
 {% endblock %}

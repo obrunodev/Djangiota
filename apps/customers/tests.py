@@ -1,11 +1,14 @@
+import os
+import tempfile
 from datetime import date, timedelta
 from decimal import Decimal
 
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import connection
 from django.db.models import RestrictedError
-from django.test import Client, TestCase
+from django.test import Client, TestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
@@ -15,7 +18,7 @@ from apps.loans.services.operations import emit_bordero_directly
 from apps.loans.services.payments import PromissoryPaymentService, sync_overdue_for_company
 from apps.users.models import Company, CompanyMembership
 
-from .models import CompanyBonusPolicy, Debtor, TrustScoreEvent
+from .models import CompanyBonusPolicy, Debtor, DebtorDocument, TrustScoreEvent
 from .services.bonus_policy import BonusPolicyService
 from .services.trust_score import TrustScoreService
 from .validators import (
@@ -774,3 +777,191 @@ class BonusPolicyAndIntegrationTest(TestCase):
         policy.refresh_from_db()
         self.assertTrue(policy.is_enabled)
         self.assertEqual(policy.min_interest_rate_floor, Decimal('1.50'))
+
+
+class DebtorKYCDocumentTests(TestCase):
+    """Testa upload, validação binária, isolamento anti-IDOR e exclusão de documentos KYC."""
+
+    VALID_PNG = b'\x89PNG\r\n\x1a\n' + b'\x00' * 64
+    VALID_PDF = b'%PDF-1.4\n%fake-pdf-body\n%%EOF\n'
+
+    def setUp(self):
+        self.temp_media = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp_media.cleanup)
+        self.override_media = override_settings(MEDIA_ROOT=self.temp_media.name)
+        self.override_media.enable()
+        self.addCleanup(self.override_media.disable)
+
+        self.user_a = User.objects.create_user(username='kyc_a', password='password123')
+        self.user_b = User.objects.create_user(username='kyc_b', password='password123')
+        self.company_a = Company.objects.create(name='Carteira KYC A')
+        self.company_b = Company.objects.create(name='Carteira KYC B')
+        CompanyMembership.objects.create(
+            user=self.user_a, company=self.company_a, role='owner'
+        )
+        CompanyMembership.objects.create(
+            user=self.user_b, company=self.company_b, role='owner'
+        )
+        self.debtor_a1 = Debtor.objects.create(
+            company=self.company_a,
+            name='Sacado KYC Um',
+            document='52998224725',
+        )
+        self.debtor_a2 = Debtor.objects.create(
+            company=self.company_a,
+            name='Sacado KYC Dois',
+        )
+        self.debtor_b = Debtor.objects.create(
+            company=self.company_b,
+            name='Sacado Empresa B',
+        )
+
+    def test_upload_valid_documents_auto_title_and_rejects_spoofed_or_oversized_files(self):
+        self.client.login(username='kyc_a', password='password123')
+        upload_url = reverse('customers:client_document_upload', args=(self.debtor_a1.pk,))
+
+        # 1) Upload PNG válido sem título -> auto-preenche título pelo tipo
+        png_file = SimpleUploadedFile('cnh.png', self.VALID_PNG, content_type='image/png')
+        resp = self.client.post(
+            upload_url,
+            {
+                'doc_type': DebtorDocument.TYPE_ID,
+                'title': '',
+                'file': png_file,
+                'notes': 'CNH frente e verso conferida',
+            },
+        )
+        self.assertEqual(resp.status_code, 302)
+        doc_png = DebtorDocument.objects.get(company=self.company_a, debtor=self.debtor_a1)
+        self.assertEqual(doc_png.title, 'RG / CNH / Documento com foto')
+        self.assertEqual(doc_png.uploaded_by, self.user_a)
+        self.assertEqual(doc_png.file_size, len(self.VALID_PNG))
+        self.assertTrue(doc_png.file.name.startswith(f'kyc/company_{self.company_a.pk}/'))
+
+        # 2) Upload PDF válido com título customizado
+        pdf_file = SimpleUploadedFile(
+            'contrato.pdf', self.VALID_PDF, content_type='application/pdf'
+        )
+        resp_pdf = self.client.post(
+            upload_url,
+            {
+                'doc_type': DebtorDocument.TYPE_SIGNED_CONTRACT,
+                'title': 'Borderô assinado em cartório',
+                'file': pdf_file,
+            },
+        )
+        self.assertEqual(resp_pdf.status_code, 302)
+        self.assertEqual(DebtorDocument.objects.filter(debtor=self.debtor_a1).count(), 2)
+
+        # 3) Arquivo falso (.png com conteúdo texto) deve ser rejeitado
+        fake_png = SimpleUploadedFile('evil.png', b'not-really-a-png', content_type='image/png')
+        self.client.post(
+            upload_url,
+            {'doc_type': DebtorDocument.TYPE_SELFIE, 'title': 'Falso', 'file': fake_png},
+        )
+        # 4) Extensão não permitida (.txt) deve ser rejeitada
+        txt_file = SimpleUploadedFile('note.txt', b'hello', content_type='text/plain')
+        self.client.post(
+            upload_url,
+            {'doc_type': DebtorDocument.TYPE_OTHER, 'title': 'Txt', 'file': txt_file},
+        )
+        # 5) Arquivo vazio deve ser rejeitado
+        empty_pdf = SimpleUploadedFile('empty.pdf', b'', content_type='application/pdf')
+        self.client.post(
+            upload_url,
+            {'doc_type': DebtorDocument.TYPE_OTHER, 'title': 'Vazio', 'file': empty_pdf},
+        )
+        # 6) Arquivo acima de 5 MB deve ser rejeitado e redirecionar com ?kyc_open=1
+        oversized_pdf = SimpleUploadedFile(
+            'big.pdf',
+            self.VALID_PDF + b'0' * (5 * 1024 * 1024 + 16),
+            content_type='application/pdf',
+        )
+        big_resp = self.client.post(
+            upload_url,
+            {'doc_type': DebtorDocument.TYPE_OTHER, 'title': 'Grande', 'file': oversized_pdf},
+        )
+        self.assertEqual(big_resp.status_code, 302)
+        self.assertIn('kyc_open=1', big_resp['Location'])
+        self.assertEqual(DebtorDocument.objects.filter(debtor=self.debtor_a1).count(), 2)
+
+        # Ficha do cliente renderiza os documentos enviados
+        detail = self.client.get(reverse('customers:client_detail', args=(self.debtor_a1.pk,)))
+        self.assertEqual(detail.status_code, 200)
+        self.assertContains(detail, 'Borderô assinado em cartório')
+        self.assertContains(detail, 'RG / CNH / Documento com foto')
+
+    def test_download_and_delete_enforce_auth_anti_idor_and_file_cleanup(self):
+        self.client.login(username='kyc_a', password='password123')
+        pdf_file = SimpleUploadedFile('rg.pdf', self.VALID_PDF, content_type='application/pdf')
+        self.client.post(
+            reverse('customers:client_document_upload', args=(self.debtor_a1.pk,)),
+            {'doc_type': DebtorDocument.TYPE_ID, 'title': 'RG Digital', 'file': pdf_file},
+        )
+        doc = DebtorDocument.objects.get(debtor=self.debtor_a1)
+        stored_path = doc.file.path
+        self.assertTrue(os.path.exists(stored_path))
+
+        dl_url = reverse('customers:client_document_download', args=(self.debtor_a1.pk, doc.pk))
+        del_url = reverse('customers:client_document_delete', args=(self.debtor_a1.pk, doc.pk))
+
+        # 1) Anônimo não acessa arquivo privado (redireciona para login)
+        anon_client = Client()
+        anon_resp = anon_client.get(dl_url)
+        self.assertEqual(anon_resp.status_code, 302)
+        self.assertIn('/auth/login', anon_resp['Location'])
+
+        # 2) Usuário de outra empresa (Company B) recebe 404 (anti-IDOR cross-tenant)
+        client_b = Client()
+        client_b.login(username='kyc_b', password='password123')
+        self.assertEqual(client_b.get(dl_url).status_code, 404)
+        self.assertEqual(client_b.post(del_url).status_code, 404)
+
+        # 3) Mesmo tenant mas debtor_id trocado na URL também recebe 404 (anti-IDOR intratenant)
+        wrong_debtor_url = reverse(
+            'customers:client_document_download', args=(self.debtor_a2.pk, doc.pk)
+        )
+        self.assertEqual(self.client.get(wrong_debtor_url).status_code, 404)
+
+        # 4) Membro autorizado da empresa A baixa com headers seguros
+        ok_resp = self.client.get(dl_url)
+        self.assertEqual(ok_resp.status_code, 200)
+        self.assertEqual(ok_resp['Content-Type'], 'application/pdf')
+        self.assertEqual(ok_resp['X-Content-Type-Options'], 'nosniff')
+        self.assertIn('no-store', ok_resp['Cache-Control'])
+        self.assertEqual(ok_resp['Referrer-Policy'], 'no-referrer')
+        body = b''.join(ok_resp.streaming_content)
+        self.assertEqual(body, self.VALID_PDF)
+        ok_resp.close()
+
+        # 5) ?download=1 força attachment
+        att_resp = self.client.get(f'{dl_url}?download=1')
+        self.assertEqual(att_resp.status_code, 200)
+        self.assertIn('attachment;', att_resp['Content-Disposition'])
+        att_resp.close()
+
+        # 6) Exclusão remove registro e arquivo físico pós-commit
+        with self.captureOnCommitCallbacks(execute=True):
+            del_resp = self.client.post(del_url)
+        self.assertEqual(del_resp.status_code, 302)
+        self.assertFalse(DebtorDocument.objects.filter(pk=doc.pk).exists())
+        self.assertFalse(os.path.exists(stored_path))
+
+        # 7) Excluir o cliente (cascata via debtor_delete) também remove o arquivo físico KYC
+        pdf_file2 = SimpleUploadedFile(
+            'rg_cascade.pdf', self.VALID_PDF, content_type='application/pdf'
+        )
+        self.client.post(
+            reverse('customers:client_document_upload', args=(self.debtor_a2.pk,)),
+            {'doc_type': DebtorDocument.TYPE_ID, 'title': 'RG Cascata', 'file': pdf_file2},
+        )
+        doc2 = DebtorDocument.objects.get(debtor=self.debtor_a2)
+        cascade_path = doc2.file.path
+        self.assertTrue(os.path.exists(cascade_path))
+        with self.captureOnCommitCallbacks(execute=True):
+            debtor_del_resp = self.client.post(
+                reverse('customers:client_delete', args=(self.debtor_a2.pk,))
+            )
+        self.assertEqual(debtor_del_resp.status_code, 302)
+        self.assertFalse(DebtorDocument.objects.filter(pk=doc2.pk).exists())
+        self.assertFalse(os.path.exists(cascade_path))

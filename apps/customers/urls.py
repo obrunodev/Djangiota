@@ -14,5 +14,20 @@ urlpatterns = [
     path('<int:pk>/editar/', views.debtor_update, name='client_update'),
     path('<int:pk>/ajustar-score/', views.debtor_adjust_score, name='client_adjust_score'),
     path('<int:pk>/bloquear/', views.debtor_toggle_block, name='client_toggle_block'),
+    path(
+        '<int:pk>/documentos/enviar/',
+        views.debtor_document_upload,
+        name='client_document_upload',
+    ),
+    path(
+        '<int:pk>/documentos/<int:doc_pk>/baixar/',
+        views.debtor_document_download,
+        name='client_document_download',
+    ),
+    path(
+        '<int:pk>/documentos/<int:doc_pk>/excluir/',
+        views.debtor_document_delete,
+        name='client_document_delete',
+    ),
     path('<int:pk>/excluir/', views.debtor_delete, name='client_delete'),
 ]

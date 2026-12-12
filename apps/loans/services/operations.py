@@ -9,7 +9,7 @@ from django.utils import timezone
 from apps.customers.models import Debtor
 from apps.customers.services.credit_limit import CreditLimitService
 from apps.customers.services.trust_score import TrustScoreService
-from apps.loans.models import Loan, LoanPayment, PaymentTransaction
+from apps.loans.models import Loan, LoanGuarantor, LoanPayment, PaymentTransaction
 from apps.users.cache import invalidate_company_caches
 from apps.users.models import Company
 
@@ -69,6 +69,23 @@ def _validate_debtor_for_credit(company, debtor) -> None:
         )
 
 
+def sync_loan_guarantor(loan: Loan, guarantor_data: dict | None) -> LoanGuarantor | None:
+    """Persiste ou remove o registro opcional de Avalista/Garantia vinculado ao Borderô."""
+    if guarantor_data is None:
+        return None
+    fields = ('name', 'document', 'whatsapp', 'address', 'collateral_description')
+    cleaned = {key: (guarantor_data.get(key) or '').strip() for key in fields}
+    has_any = any(cleaned.values())
+    if not has_any:
+        LoanGuarantor.objects.filter(loan=loan).delete()
+        return None
+    guarantor, _ = LoanGuarantor.objects.update_or_create(
+        loan=loan,
+        defaults=cleaned,
+    )
+    return guarantor
+
+
 def _create_promissories_for_loan(loan: Loan, schedule) -> list[LoanPayment]:
     total = len(schedule)
     today = timezone.localdate()
@@ -114,6 +131,7 @@ def create_proposal(
     purpose: str = '',
     notes: str = '',
     allow_credit_limit_override: bool = False,
+    guarantor_data: dict | None = None,
 ) -> Loan:
     """Registra um pedido de empréstimo pendente de análise (sem gerar promissórias ainda)."""
     locked_debtor = Debtor.objects.select_for_update(no_key=True).get(pk=debtor.pk)
@@ -144,6 +162,7 @@ def create_proposal(
         notes=notes,
     )
     loan.save()
+    sync_loan_guarantor(loan, guarantor_data)
     invalidate_company_caches(company.id)
     return loan
 
@@ -168,6 +187,7 @@ def emit_bordero_directly(
     purpose: str = '',
     notes: str = '',
     allow_credit_limit_override: bool = False,
+    guarantor_data: dict | None = None,
 ) -> Loan:
     """Emite diretamente um Borderô formalizado e todas as suas Notas Promissórias."""
     # Ordem canônica de lock: Company -> Debtor (antes de gerar código sequencial)
@@ -207,6 +227,7 @@ def emit_bordero_directly(
     )
     calc = loan.calculate_interest_and_installments()
     loan.save(skip_recalculate=True)
+    sync_loan_guarantor(loan, guarantor_data)
     _create_promissories_for_loan(loan, calc.schedule)
 
     if any(item.due_date < timezone.localdate() for item in calc.schedule):
@@ -224,6 +245,7 @@ def approve_proposal(
     user,
     overrides: dict | None = None,
     allow_credit_limit_override: bool = False,
+    guarantor_data: dict | None = None,
 ) -> Loan:
     """Aprova um pedido pendente, atribuindo código BRD e gerando todas as Notas Promissórias."""
     # Ordem estrita de lock: Company -> Loan -> Debtor
@@ -280,6 +302,7 @@ def approve_proposal(
 
     calc = locked_loan.calculate_interest_and_installments()
     locked_loan.save(skip_recalculate=True)
+    sync_loan_guarantor(locked_loan, guarantor_data)
 
     locked_loan.payments.all().delete()
     _create_promissories_for_loan(locked_loan, calc.schedule)

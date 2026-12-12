@@ -45,6 +45,39 @@
         </div>
     </section>
 
+    {% if guarantor %}
+    <!-- Avalista / Fiador e Garantias -->
+    <section class="page-break-avoid mt-4 rounded-xl border border-slate-200 bg-white p-4 text-xs space-y-2">
+        <p class="font-bold uppercase tracking-wider text-slate-600">
+            {% if guarantor.has_guarantor_person and guarantor.has_collateral %}
+                Avalista / Fiador e Garantias
+            {% elif guarantor.has_guarantor_person %}
+                Avalista / Fiador
+            {% else %}
+                Garantias da Operação
+            {% endif %}
+        </p>
+        {% if guarantor.has_guarantor_person %}
+        <div class="grid grid-cols-2 gap-4">
+            <div class="min-w-0">
+                <p class="text-sm font-bold text-slate-900 break-words">{{ guarantor.name }}</p>
+                <p class="mt-0.5 text-slate-700">CPF/CNPJ: {{ guarantor.formatted_document|default:"Não informado" }}</p>
+            </div>
+            <div class="min-w-0">
+                <p class="text-slate-700 break-words">Endereço: {{ guarantor.address|default:"Não informado" }}</p>
+                {% if guarantor.whatsapp %}<p class="text-slate-700">Contato: {{ guarantor.whatsapp }}</p>{% endif %}
+            </div>
+        </div>
+        {% endif %}
+        {% if guarantor.has_collateral %}
+        <div class="{% if guarantor.has_guarantor_person %}border-t border-slate-200 pt-2{% endif %}">
+            <p class="font-semibold text-slate-600">Garantia vinculada:</p>
+            <p class="mt-0.5 text-slate-800 whitespace-pre-line break-words">{{ guarantor.collateral_description }}</p>
+        </div>
+        {% endif %}
+    </section>
+    {% endif %}
+
     <!-- Resumo Financeiro -->
     <section class="mt-6">
         <h2 class="text-xs font-bold uppercase tracking-wider text-slate-600 mb-2">Demonstrativo Financeiro</h2>
@@ -103,16 +136,22 @@
     </section>
 
     <!-- Assinaturas -->
-    <footer class="mt-12 pt-4">
+    <footer class="page-break-avoid mt-12 pt-4">
         <p class="text-xs text-slate-600">Emitido em {{ loan_date_words }}.</p>
-        <div class="mt-10 grid grid-cols-2 gap-10 text-center text-xs">
-            <div>
-                <div class="border-t border-slate-900 pt-2 font-bold text-slate-900">{{ loan.debtor.name }}</div>
-                <div class="text-slate-500">Emitente / Sacado{% if loan.debtor.formatted_document %} — {{ loan.debtor.formatted_document }}{% endif %}</div>
+        <div class="mt-10 grid {% if guarantor and guarantor.has_guarantor_person %}grid-cols-3 gap-6{% else %}grid-cols-2 gap-10{% endif %} text-center text-xs">
+            <div class="min-w-0">
+                <div class="border-t border-slate-900 pt-2 font-bold text-slate-900 break-words">{{ loan.debtor.name }}</div>
+                <div class="text-slate-600">Emitente / Sacado{% if loan.debtor.formatted_document %} — {{ loan.debtor.formatted_document }}{% endif %}</div>
             </div>
-            <div>
-                <div class="border-t border-slate-900 pt-2 font-bold text-slate-900">{{ company.name }}</div>
-                <div class="text-slate-500">Credor / Favorecido</div>
+            {% if guarantor and guarantor.has_guarantor_person %}
+            <div class="min-w-0">
+                <div class="border-t border-slate-900 pt-2 font-bold text-slate-900 break-words">{{ guarantor.name }}</div>
+                <div class="text-slate-600">Avalista / Fiador{% if guarantor.formatted_document %} — {{ guarantor.formatted_document }}{% endif %}</div>
+            </div>
+            {% endif %}
+            <div class="min-w-0">
+                <div class="border-t border-slate-900 pt-2 font-bold text-slate-900 break-words">{{ company.name }}</div>
+                <div class="text-slate-600">Credor / Favorecido</div>
             </div>
         </div>
     </footer>

@@ -6,7 +6,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="robots" content="noindex, nofollow, noarchive" />
     <title>Nota Promissória — {{ company.name }}</title>
-    <link rel="stylesheet" href="{% static 'css/tailwind.min.css' %}?v=17" />
+    <link rel="stylesheet" href="{% static 'css/tailwind.min.css' %}?v=18" />
     <style>
         @page {
             size: A4 portrait;
@@ -22,7 +22,7 @@
 <body class="min-h-full bg-slate-100 text-slate-900">
     <!-- Topo institucional mobile-first -->
     <header class="no-print bg-abyss-950 text-white border-b border-slate-800">
-        <div class="mx-auto flex max-w-2xl items-center justify-between gap-3 px-4 py-4">
+        <div class="mx-auto flex max-w-2xl flex-wrap items-center justify-between gap-3 px-4 py-4">
             <div class="min-w-0">
                 <p class="text-[10px] font-bold uppercase tracking-[0.2em] text-emerald-400">Via Digital Segura</p>
                 <h1 class="truncate text-base font-extrabold tracking-tight">{{ company.name }}</h1>
@@ -30,7 +30,7 @@
             <button
                 type="button"
                 onclick="window.print()"
-                class="shrink-0 rounded-xl bg-white/10 px-3.5 py-2 text-xs font-semibold text-white ring-1 ring-white/15 transition hover:bg-white/20"
+                class="inline-flex shrink-0 min-h-[40px] items-center rounded-xl bg-white/10 px-3.5 py-2 text-xs font-semibold text-white ring-1 ring-white/15 transition hover:bg-white/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
             >
                 Imprimir / PDF
             </button>
@@ -285,7 +285,7 @@
         </article>
     </main>
     {% if pix_charge %}
-    <script src="{% static 'js/pix_copy.js' %}?v=2" defer></script>
+    <script src="{% static 'js/pix_copy.js' %}?v=3" defer></script>
     {% endif %}
 </body>
 </html>

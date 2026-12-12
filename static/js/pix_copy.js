@@ -46,8 +46,15 @@
             const prevTimer = feedbackTimers.get(feedbackEl);
             if (prevTimer) clearTimeout(prevTimer);
 
+            const isToast = feedbackEl.getAttribute('data-floating-toast') === 'true';
+            if (isToast) {
+                feedbackEl.classList.remove('hidden');
+                feedbackEl.classList.toggle('border-rose-200', Boolean(isError));
+                feedbackEl.classList.toggle('border-emerald-200', !isError);
+            }
             feedbackEl.classList.toggle('text-rose-700', Boolean(isError));
-            feedbackEl.classList.toggle('text-emerald-700', !isError);
+            feedbackEl.classList.toggle('text-emerald-800', isToast && !isError);
+            feedbackEl.classList.toggle('text-emerald-700', !isToast && !isError);
             feedbackEl.textContent = '';
 
             window.requestAnimationFrame(() => {
@@ -58,6 +65,9 @@
                 feedbackEl,
                 setTimeout(() => {
                     feedbackEl.textContent = '';
+                    if (isToast) {
+                        feedbackEl.classList.add('hidden');
+                    }
                 }, 4000)
             );
         }
@@ -86,12 +96,18 @@
                     btn.textContent = copiedLabel;
                     setFeedback(feedbackEl, feedbackMsg, false);
                 } else {
+                    btn.textContent = 'Erro ao copiar';
+                    const isSelectable =
+                        (target.tagName === 'TEXTAREA' || target.tagName === 'INPUT') &&
+                        !target.classList.contains('hidden');
                     setFeedback(
                         feedbackEl,
-                        'Não foi possível copiar automaticamente. Selecione e copie o código manualmente.',
+                        isSelectable
+                            ? 'Não foi possível copiar automaticamente. Selecione e copie o código manualmente.'
+                            : 'Não foi possível copiar automaticamente. Abra a Promissória da parcela para copiar o código.',
                         true
                     );
-                    if (target.tagName === 'TEXTAREA' || target.tagName === 'INPUT') {
+                    if (isSelectable) {
                         target.focus();
                         target.select();
                     }

@@ -1,0 +1,64 @@
+{% if guarantor_form %}
+<section
+    x-data="{ open: {{ guarantor_form.has_initial_or_errors|yesno:'true,false' }} }"
+    class="border-t border-slate-100 pt-5"
+>
+    <button
+        type="button"
+        @click="open = !open"
+        :aria-expanded="open.toString()"
+        aria-controls="guarantor-fieldset-body"
+        class="flex w-full min-h-[44px] items-center justify-between gap-3 rounded-xl border border-slate-200/80 bg-slate-50/70 px-4 py-2.5 text-left transition hover:bg-slate-100/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+    >
+        <div class="min-w-0">
+            <div class="flex flex-wrap items-center gap-2">
+                <span class="text-sm font-bold text-slate-900">Avalista / Fiador e Garantias</span>
+                {% if guarantor_form.errors %}
+                <span class="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-bold text-rose-800">Revisar dados</span>
+                {% elif guarantor_form.has_initial_or_errors %}
+                <span class="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">Preenchido</span>
+                {% else %}
+                <span class="rounded-full bg-slate-200/80 px-2 py-0.5 text-[10px] font-semibold text-slate-700">Opcional</span>
+                {% endif %}
+            </div>
+            <p class="mt-0.5 text-xs text-slate-600">
+                Preenchido automaticamente no bloco de assinatura do Borderô e das Notas Promissórias.
+            </p>
+        </div>
+        <svg
+            class="h-4 w-4 shrink-0 text-slate-500 transition-transform"
+            :class="{ 'rotate-180': open }"
+            fill="none"
+            viewBox="0 0 24 24"
+            stroke-width="2"
+            stroke="currentColor"
+            aria-hidden="true"
+        >
+            <path stroke-linecap="round" stroke-linejoin="round" d="M19.5 8.25l-7.5 7.5-7.5-7.5" />
+        </svg>
+    </button>
+
+    <div
+        id="guarantor-fieldset-body"
+        x-show="open"
+        x-cloak
+        @input.stop
+        @change.stop
+        class="mt-4 space-y-4 rounded-xl border border-slate-200/70 bg-slate-50/40 p-4"
+    >
+        {% if guarantor_form.non_field_errors %}
+        <div role="alert" class="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-800">
+            {% for error in guarantor_form.non_field_errors %}<p>{{ error }}</p>{% endfor %}
+        </div>
+        {% endif %}
+
+        <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2">
+            {% include 'components/form_field.html' with field=guarantor_form.name %}
+            {% include 'components/form_field.html' with field=guarantor_form.document %}
+            {% include 'components/form_field.html' with field=guarantor_form.whatsapp %}
+            {% include 'components/form_field.html' with field=guarantor_form.address %}
+        </div>
+        {% include 'components/form_field.html' with field=guarantor_form.collateral_description %}
+    </div>
+</section>
+{% endif %}

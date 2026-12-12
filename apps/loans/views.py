@@ -37,6 +37,7 @@ from .forms import (
     BorderoRenegotiationForm,
     CollectionInteractionForm,
     CollectionTemplateForm,
+    LoanGuarantorForm,
     PromissoryBatchSettleForm,
     PromissorySettleForm,
     ProposalRejectForm,
@@ -46,6 +47,7 @@ from .models import (
     CollectionInteraction,
     CollectionTemplate,
     Loan,
+    LoanGuarantor,
     LoanPayment,
     LoanPaymentQuerySet,
     PaymentTransaction,
@@ -68,6 +70,7 @@ from .services.operations import (
     regenerate_unpaid_promissories,
     reject_proposal,
     renegotiate_bordero,
+    sync_loan_guarantor,
 )
 from .services.payments import (
     DuplicateSettlementError,
@@ -317,47 +320,53 @@ def proposal_create(request):
             initial['debtor'] = int(debtor_param)
 
     form = BorderoForm(request.POST or None, company=company, initial=initial)
-    if request.method == 'POST' and form.is_valid():
-        cd = form.cleaned_data
-        bonus_eval = BonusPolicyService.evaluate_for_debtor(
-            company,
-            cd['debtor'],
-            cd['interest_rate'],
-            skip_bonus=cd.get('skip_bonus', False),
-        )
-        try:
-            proposal = create_proposal(
-                company=company,
-                debtor=cd['debtor'],
-                amount_borrowed=cd['amount_borrowed'],
-                interest_rate=cd['interest_rate'],
-                bonus_discount_rate=bonus_eval.discount_rate,
-                bonus_rule_label=bonus_eval.rule_label if bonus_eval.eligible else '',
-                num_installments=cd['num_installments'],
-                loan_date=cd['loan_date'],
-                first_payment_date=cd['first_payment_date'],
-                interest_type=cd['interest_type'],
-                installment_frequency=cd['installment_frequency'],
-                late_fee_percent=cd['late_fee_percent'],
-                daily_interest_percent=cd['daily_interest_percent'],
-                purpose=cd['purpose'],
-                notes=cd['notes'],
-                allow_credit_limit_override=cd.get('override_credit_limit', False),
+    guarantor_form = LoanGuarantorForm(request.POST or None)
+    if request.method == 'POST':
+        form_ok = form.is_valid()
+        guarantor_ok = guarantor_form.is_valid()
+        if form_ok and guarantor_ok:
+            cd = form.cleaned_data
+            bonus_eval = BonusPolicyService.evaluate_for_debtor(
+                company,
+                cd['debtor'],
+                cd['interest_rate'],
+                skip_bonus=cd.get('skip_bonus', False),
             )
-        except ValidationError as exc:
-            form.add_error(None, exc.message if hasattr(exc, 'message') else str(exc))
-        else:
-            messages.success(
-                request,
-                f'Pedido {proposal.display_code} registrado na fila de aprovação!',
-            )
-            return redirect('proposal-list')
+            try:
+                proposal = create_proposal(
+                    company=company,
+                    debtor=cd['debtor'],
+                    amount_borrowed=cd['amount_borrowed'],
+                    interest_rate=cd['interest_rate'],
+                    bonus_discount_rate=bonus_eval.discount_rate,
+                    bonus_rule_label=bonus_eval.rule_label if bonus_eval.eligible else '',
+                    num_installments=cd['num_installments'],
+                    loan_date=cd['loan_date'],
+                    first_payment_date=cd['first_payment_date'],
+                    interest_type=cd['interest_type'],
+                    installment_frequency=cd['installment_frequency'],
+                    late_fee_percent=cd['late_fee_percent'],
+                    daily_interest_percent=cd['daily_interest_percent'],
+                    purpose=cd['purpose'],
+                    notes=cd['notes'],
+                    allow_credit_limit_override=cd.get('override_credit_limit', False),
+                    guarantor_data=guarantor_form.to_guarantor_data(),
+                )
+            except ValidationError as exc:
+                form.add_error(None, exc.message if hasattr(exc, 'message') else str(exc))
+            else:
+                messages.success(
+                    request,
+                    f'Pedido {proposal.display_code} registrado na fila de aprovação!',
+                )
+                return redirect('proposal-list')
 
     return render(
         request,
         'loans/loan_form.html',
         {
             'form': form,
+            'guarantor_form': guarantor_form,
             'title': 'Novo Pedido de Empréstimo',
             'subtitle': (
                 'O pedido ficará na fila pendente até sua aprovação para emissão do borderô.'
@@ -375,7 +384,7 @@ def proposal_review(request, pk):
     """Analisa um Pedido Pendente: permite ajustar e aprovar (gerando Borderô) ou recusar."""
     company = resolve_current_company(request)
     proposal = get_object_or_404(
-        Loan.objects.select_related('debtor'),
+        Loan.objects.select_related('debtor', 'guarantor'),
         pk=pk,
         company=company,
         status=Loan.STATUS_PENDING_APPROVAL,
@@ -390,11 +399,21 @@ def proposal_review(request, pk):
         .count()
     )
 
+    try:
+        existing_guarantor = proposal.guarantor
+    except LoanGuarantor.DoesNotExist:
+        existing_guarantor = None
+
+    is_approve_post = request.method == 'POST' and request.POST.get('action') == 'approve'
     review_form = BorderoForm(
-        request.POST if request.POST.get('action') == 'approve' else None,
+        request.POST if is_approve_post else None,
         instance=proposal,
         company=company,
         allow_debtor_change=False,
+    )
+    guarantor_form = LoanGuarantorForm(
+        request.POST if is_approve_post else None,
+        instance=existing_guarantor,
     )
     reject_form = ProposalRejectForm(
         request.POST if request.POST.get('action') == 'reject' else None
@@ -402,48 +421,54 @@ def proposal_review(request, pk):
 
     if request.method == 'POST':
         action = request.POST.get('action')
-        if action == 'approve' and review_form.is_valid():
-            cd = review_form.cleaned_data
-            bonus_eval = BonusPolicyService.evaluate_for_debtor(
-                company,
-                proposal.debtor,
-                cd['interest_rate'],
-                skip_bonus=cd.get('skip_bonus', False),
-                reference_date=today,
-                has_overdue=debtor_overdue_count > 0,
-            )
-            try:
-                approved = approve_proposal(
-                    proposal,
-                    user=request.user,
-                    overrides={
-                        'amount_borrowed': cd['amount_borrowed'],
-                        'interest_rate': cd['interest_rate'],
-                        'bonus_discount_rate': bonus_eval.discount_rate,
-                        'bonus_rule_label': bonus_eval.rule_label if bonus_eval.eligible else '',
-                        'interest_type': cd['interest_type'],
-                        'installment_frequency': cd['installment_frequency'],
-                        'num_installments': cd['num_installments'],
-                        'loan_date': cd['loan_date'],
-                        'first_payment_date': cd['first_payment_date'],
-                        'late_fee_percent': cd['late_fee_percent'],
-                        'daily_interest_percent': cd['daily_interest_percent'],
-                        'purpose': cd['purpose'],
-                        'notes': cd['notes'],
-                    },
-                    allow_credit_limit_override=cd.get('override_credit_limit', False),
+        if action == 'approve':
+            review_ok = review_form.is_valid()
+            guarantor_ok = guarantor_form.is_valid()
+            if review_ok and guarantor_ok:
+                cd = review_form.cleaned_data
+                bonus_eval = BonusPolicyService.evaluate_for_debtor(
+                    company,
+                    proposal.debtor,
+                    cd['interest_rate'],
+                    skip_bonus=cd.get('skip_bonus', False),
+                    reference_date=today,
+                    has_overdue=debtor_overdue_count > 0,
                 )
-            except ValidationError as exc:
-                review_form.add_error(
-                    None, exc.message if hasattr(exc, 'message') else str(exc)
-                )
-            else:
-                messages.success(
-                    request,
-                    f'Pedido aprovado! Borderô {approved.code} emitido com '
-                    f'{approved.num_installments} nota(s) promissória(s).',
-                )
-                return redirect('loan-detail', pk=approved.pk)
+                try:
+                    approved = approve_proposal(
+                        proposal,
+                        user=request.user,
+                        overrides={
+                            'amount_borrowed': cd['amount_borrowed'],
+                            'interest_rate': cd['interest_rate'],
+                            'bonus_discount_rate': bonus_eval.discount_rate,
+                            'bonus_rule_label': (
+                                bonus_eval.rule_label if bonus_eval.eligible else ''
+                            ),
+                            'interest_type': cd['interest_type'],
+                            'installment_frequency': cd['installment_frequency'],
+                            'num_installments': cd['num_installments'],
+                            'loan_date': cd['loan_date'],
+                            'first_payment_date': cd['first_payment_date'],
+                            'late_fee_percent': cd['late_fee_percent'],
+                            'daily_interest_percent': cd['daily_interest_percent'],
+                            'purpose': cd['purpose'],
+                            'notes': cd['notes'],
+                        },
+                        allow_credit_limit_override=cd.get('override_credit_limit', False),
+                        guarantor_data=guarantor_form.to_guarantor_data(),
+                    )
+                except ValidationError as exc:
+                    review_form.add_error(
+                        None, exc.message if hasattr(exc, 'message') else str(exc)
+                    )
+                else:
+                    messages.success(
+                        request,
+                        f'Pedido aprovado! Borderô {approved.code} emitido com '
+                        f'{approved.num_installments} nota(s) promissória(s).',
+                    )
+                    return redirect('loan-detail', pk=approved.pk)
 
         elif action == 'reject' and reject_form.is_valid():
             try:
@@ -498,6 +523,7 @@ def proposal_review(request, pk):
         {
             'proposal': proposal,
             'review_form': review_form,
+            'guarantor_form': guarantor_form,
             'reject_form': reject_form,
             'simulation': simulation,
             'simulation_error': simulation_error,
@@ -623,6 +649,7 @@ class LoanDetailView(CompanyScopedQuerysetMixin, DetailView):
             .get_queryset()
             .select_related(
                 'debtor',
+                'guarantor',
                 'reviewed_by',
                 'cancelled_by',
                 'parent_loan',
@@ -760,49 +787,55 @@ def loan_create(request):
             initial['debtor'] = int(debtor_param)
 
     form = BorderoForm(request.POST or None, company=company, initial=initial)
-    if request.method == 'POST' and form.is_valid():
-        cd = form.cleaned_data
-        bonus_eval = BonusPolicyService.evaluate_for_debtor(
-            company,
-            cd['debtor'],
-            cd['interest_rate'],
-            skip_bonus=cd.get('skip_bonus', False),
-        )
-        try:
-            bordero = emit_bordero_directly(
-                company=company,
-                debtor=cd['debtor'],
-                user=request.user,
-                amount_borrowed=cd['amount_borrowed'],
-                interest_rate=cd['interest_rate'],
-                bonus_discount_rate=bonus_eval.discount_rate,
-                bonus_rule_label=bonus_eval.rule_label if bonus_eval.eligible else '',
-                num_installments=cd['num_installments'],
-                loan_date=cd['loan_date'],
-                first_payment_date=cd['first_payment_date'],
-                interest_type=cd['interest_type'],
-                installment_frequency=cd['installment_frequency'],
-                late_fee_percent=cd['late_fee_percent'],
-                daily_interest_percent=cd['daily_interest_percent'],
-                purpose=cd['purpose'],
-                notes=cd['notes'],
-                allow_credit_limit_override=cd.get('override_credit_limit', False),
+    guarantor_form = LoanGuarantorForm(request.POST or None)
+    if request.method == 'POST':
+        form_ok = form.is_valid()
+        guarantor_ok = guarantor_form.is_valid()
+        if form_ok and guarantor_ok:
+            cd = form.cleaned_data
+            bonus_eval = BonusPolicyService.evaluate_for_debtor(
+                company,
+                cd['debtor'],
+                cd['interest_rate'],
+                skip_bonus=cd.get('skip_bonus', False),
             )
-        except ValidationError as exc:
-            form.add_error(None, exc.message if hasattr(exc, 'message') else str(exc))
-        else:
-            messages.success(
-                request,
-                f'Borderô {bordero.code} emitido com {bordero.num_installments} '
-                'nota(s) promissória(s)!',
-            )
-            return redirect('loan-detail', pk=bordero.pk)
+            try:
+                bordero = emit_bordero_directly(
+                    company=company,
+                    debtor=cd['debtor'],
+                    user=request.user,
+                    amount_borrowed=cd['amount_borrowed'],
+                    interest_rate=cd['interest_rate'],
+                    bonus_discount_rate=bonus_eval.discount_rate,
+                    bonus_rule_label=bonus_eval.rule_label if bonus_eval.eligible else '',
+                    num_installments=cd['num_installments'],
+                    loan_date=cd['loan_date'],
+                    first_payment_date=cd['first_payment_date'],
+                    interest_type=cd['interest_type'],
+                    installment_frequency=cd['installment_frequency'],
+                    late_fee_percent=cd['late_fee_percent'],
+                    daily_interest_percent=cd['daily_interest_percent'],
+                    purpose=cd['purpose'],
+                    notes=cd['notes'],
+                    allow_credit_limit_override=cd.get('override_credit_limit', False),
+                    guarantor_data=guarantor_form.to_guarantor_data(),
+                )
+            except ValidationError as exc:
+                form.add_error(None, exc.message if hasattr(exc, 'message') else str(exc))
+            else:
+                messages.success(
+                    request,
+                    f'Borderô {bordero.code} emitido com {bordero.num_installments} '
+                    'nota(s) promissória(s)!',
+                )
+                return redirect('loan-detail', pk=bordero.pk)
 
     return render(
         request,
         'loans/loan_form.html',
         {
             'form': form,
+            'guarantor_form': guarantor_form,
             'title': 'Emitir Novo Borderô',
             'subtitle': 'Formaliza o crédito imediatamente e gera todas as notas promissórias.',
             'submit_label': 'Emitir borderô e promissórias',
@@ -819,6 +852,15 @@ class LoanUpdateView(CompanyScopedQuerysetMixin, UpdateView):
     model = Loan
     form_class = BorderoForm
     template_name = 'loans/loan_form.html'
+
+    def get_queryset(self):
+        return super().get_queryset().select_related('guarantor')
+
+    def _get_guarantor_instance(self):
+        try:
+            return self.object.guarantor
+        except LoanGuarantor.DoesNotExist:
+            return None
 
     def _reject_inactive_bordero(self, loan):
         if loan.status in {
@@ -846,7 +888,17 @@ class LoanUpdateView(CompanyScopedQuerysetMixin, UpdateView):
         blocked = self._reject_inactive_bordero(self.object)
         if blocked is not None:
             return blocked
-        return super().post(request, *args, **kwargs)
+        form = self.get_form()
+        guarantor_form = LoanGuarantorForm(
+            request.POST,
+            instance=self._get_guarantor_instance(),
+        )
+        self._bound_guarantor_form = guarantor_form
+        form_ok = form.is_valid()
+        guarantor_ok = guarantor_form.is_valid()
+        if form_ok and guarantor_ok:
+            return self.form_valid(form)
+        return self.form_invalid(form)
 
     def get_form_kwargs(self):
         kwargs = super().get_form_kwargs()
@@ -855,19 +907,27 @@ class LoanUpdateView(CompanyScopedQuerysetMixin, UpdateView):
 
     def form_valid(self, form):
         loan = form.save(commit=False)
+        guarantor_form = getattr(self, '_bound_guarantor_form', None)
+        guarantor_data = (
+            guarantor_form.to_guarantor_data()
+            if guarantor_form is not None and guarantor_form.is_valid()
+            else None
+        )
         if form.is_structurally_locked:
-            loan.save(
-                update_fields=[
-                    'late_fee_percent',
-                    'daily_interest_percent',
-                    'purpose',
-                    'notes',
-                    'updated_at',
-                ]
-            )
+            with transaction.atomic():
+                loan.save(
+                    update_fields=[
+                        'late_fee_percent',
+                        'daily_interest_percent',
+                        'purpose',
+                        'notes',
+                        'updated_at',
+                    ]
+                )
+                sync_loan_guarantor(loan, guarantor_data)
             messages.success(
                 self.request,
-                f'Observações e encargos do borderô {loan.display_code} atualizados.',
+                f'Observações, encargos e garantias do borderô {loan.display_code} atualizados.',
             )
         else:
             bonus_eval = BonusPolicyService.evaluate_for_debtor(
@@ -881,10 +941,12 @@ class LoanUpdateView(CompanyScopedQuerysetMixin, UpdateView):
             allow_override = form.cleaned_data.get('override_credit_limit', False)
             if loan.status != Loan.STATUS_PENDING_APPROVAL:
                 try:
-                    regenerate_unpaid_promissories(
-                        loan,
-                        allow_credit_limit_override=allow_override,
-                    )
+                    with transaction.atomic():
+                        regenerate_unpaid_promissories(
+                            loan,
+                            allow_credit_limit_override=allow_override,
+                        )
+                        sync_loan_guarantor(loan, guarantor_data)
                 except ValidationError as exc:
                     form.add_error(None, exc.message if hasattr(exc, 'message') else str(exc))
                     return self.form_invalid(form)
@@ -899,7 +961,9 @@ class LoanUpdateView(CompanyScopedQuerysetMixin, UpdateView):
                 except ValidationError as exc:
                     form.add_error(None, exc.message if hasattr(exc, 'message') else str(exc))
                     return self.form_invalid(form)
-                loan.save()
+                with transaction.atomic():
+                    loan.save()
+                    sync_loan_guarantor(loan, guarantor_data)
                 invalidate_company_caches(loan.company_id)
             messages.success(
                 self.request,
@@ -910,16 +974,22 @@ class LoanUpdateView(CompanyScopedQuerysetMixin, UpdateView):
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
+        bound_guarantor = getattr(self, '_bound_guarantor_form', None)
+        context['guarantor_form'] = (
+            bound_guarantor
+            if bound_guarantor is not None
+            else LoanGuarantorForm(instance=self._get_guarantor_instance())
+        )
         context['title'] = f'Editar {self.object.display_code}'
         if self.object.is_renegotiation:
             context['subtitle'] = (
                 'Este borderô foi originado de renegociação; apenas encargos de atraso, '
-                'finalidade e observações podem ser alterados.'
+                'finalidade, observações e avalista/garantias podem ser alterados.'
             )
         elif self.object.has_paid_installments:
             context['subtitle'] = (
-                'Este borderô já possui baixas registradas; apenas encargos e observações '
-                'podem ser alterados.'
+                'Este borderô já possui baixas registradas; apenas encargos, observações '
+                'e avalista/garantias podem ser alterados.'
             )
         else:
             context['subtitle'] = (
@@ -2136,7 +2206,7 @@ def bordero_print(request, pk):
     """Layout formal print-ready A4 do Borderô de Operação."""
     company = resolve_current_company(request)
     loan = get_object_or_404(
-        Loan.objects.select_related('debtor', 'company', 'parent_loan'),
+        Loan.objects.select_related('debtor', 'company', 'parent_loan', 'guarantor'),
         pk=pk,
         company=company,
     )
@@ -2148,6 +2218,7 @@ def bordero_print(request, pk):
             'loan': loan,
             'company': company,
             'payments': payments,
+            'guarantor': loan.guarantor_info,
             'principal_words': currency_to_words_ptbr(loan.amount_borrowed),
             'final_amount_words': currency_to_words_ptbr(loan.final_amount),
             'loan_date_words': date_to_words_ptbr(loan.loan_date),
@@ -2169,7 +2240,9 @@ def promissory_print(request, pk):
     """Layout formal print-ready de uma Nota Promissória individual."""
     company = resolve_current_company(request)
     payment = get_object_or_404(
-        LoanPayment.objects.select_related('loan', 'loan__debtor', 'loan__company'),
+        LoanPayment.objects.select_related(
+            'loan', 'loan__debtor', 'loan__company', 'loan__guarantor'
+        ),
         pk=pk,
         loan__company=company,
     )
@@ -2179,6 +2252,7 @@ def promissory_print(request, pk):
         {
             'loan': payment.loan,
             'company': company,
+            'guarantor': payment.loan.guarantor_info,
             'items': [_promissory_print_item(payment)],
             'document_title': f'Nota Promissória {payment.display_code}',
         },
@@ -2190,7 +2264,7 @@ def bordero_promissories_print(request, pk):
     """Carnê print-ready com todas as Notas Promissórias de um Borderô."""
     company = resolve_current_company(request)
     loan = get_object_or_404(
-        Loan.objects.select_related('debtor', 'company', 'parent_loan'),
+        Loan.objects.select_related('debtor', 'company', 'parent_loan', 'guarantor'),
         pk=pk,
         company=company,
     )
@@ -2203,6 +2277,7 @@ def bordero_promissories_print(request, pk):
         {
             'loan': loan,
             'company': company,
+            'guarantor': loan.guarantor_info,
             'items': [_promissory_print_item(p) for p in payments],
             'document_title': f'Notas Promissórias — {loan.display_code}',
         },
@@ -2210,8 +2285,216 @@ def bordero_promissories_print(request, pk):
 
 
 # ---------------------------------------------------------------------------
-# Link Público Seguro da Nota Promissória & Cobrança via WhatsApp
+# Portal Único do Sacado (/contrato/<token>/), Nota Promissória & WhatsApp
 # ---------------------------------------------------------------------------
+
+
+@require_GET
+def public_bordero_portal_view(request, token):
+    """Portal público seguro do Borderô (carnê completo + PIX + Recibos + Rating LGPD)."""
+    loan = get_object_or_404(
+        Loan.objects.select_related('debtor', 'company', 'company__bonus_policy').exclude(
+            status__in=[
+                Loan.STATUS_PENDING_APPROVAL,
+                Loan.STATUS_REJECTED,
+                Loan.STATUS_CANCELLED,
+            ]
+        ),
+        public_token=token,
+    )
+    today = timezone.localdate()
+    all_payments = list(loan.payments.all().order_by('installment_number', 'id'))
+    active_txs = list(
+        PaymentTransaction.objects.filter(
+            payment__loan=loan,
+            reversed_at__isnull=True,
+        )
+        .only(
+            'id',
+            'payment_id',
+            'receipt_code',
+            'public_token',
+            'amount',
+            'paid_at',
+            'payment_method',
+        )
+        .order_by('-paid_at', '-id')
+    )
+    txs_by_payment: dict[int, list[PaymentTransaction]] = {}
+    for tx in active_txs:
+        txs_by_payment.setdefault(tx.payment_id, []).append(tx)
+
+    for payment in all_payments:
+        payment.loan = loan
+
+    is_renegotiated_contract = loan.status == Loan.STATUS_RENEGOTIATED
+    if is_renegotiated_contract:
+        # Em contratos renegociados, preserva parcelas pagas e parcelas canceladas que
+        # receberam entrada/pagamento (mantendo o recibo da entrada acessível ao sacado).
+        payments = [
+            p
+            for p in all_payments
+            if p.status != LoanPayment.STATUS_CANCELLED
+            or (p.paid_amount is not None and p.paid_amount > Decimal('0.00'))
+            or p.pk in txs_by_payment
+        ]
+    else:
+        payments = [p for p in all_payments if p.status != LoanPayment.STATUS_CANCELLED]
+
+    is_active_contract = loan.status in {Loan.STATUS_ACTIVE, Loan.STATUS_OVERDUE}
+    open_payments = [p for p in payments if p.is_open and is_active_contract]
+    overdue_payments = [p for p in open_payments if p.days_overdue(today) > 0]
+    next_open_payment = (
+        overdue_payments[0]
+        if overdue_payments
+        else (open_payments[0] if open_payments else None)
+    )
+
+    featured_pix_charge = (
+        PixChargeService.for_payment(next_open_payment, reference_date=today, include_qr=True)
+        if next_open_payment is not None
+        else None
+    )
+
+    installment_rows = []
+    for payment in payments:
+        is_cancelled = payment.status == LoanPayment.STATUS_CANCELLED
+        days_late = payment.days_overdue(today) if is_active_contract and not is_cancelled else 0
+        suggested_fee = (
+            payment.pending_suggested_fee(today)
+            if is_active_contract and not is_cancelled
+            else Decimal('0.00')
+        )
+        estimated_total = (
+            payment.estimated_total_to_pay(today)
+            if is_active_contract and not is_cancelled
+            else Decimal('0.00')
+        )
+        is_next_open = next_open_payment is not None and payment.pk == next_open_payment.pk
+        if is_next_open:
+            pix_charge = featured_pix_charge
+        elif payment.is_open and is_active_contract and not is_cancelled:
+            pix_charge = PixChargeService.for_payment(
+                payment, reference_date=today, include_qr=False
+            )
+        else:
+            pix_charge = None
+
+        installment_rows.append(
+            {
+                'payment': payment,
+                'is_cancelled': is_cancelled,
+                'days_overdue': days_late,
+                'suggested_fee': suggested_fee,
+                'estimated_total': estimated_total,
+                'pix_charge': pix_charge,
+                'receipts': txs_by_payment.get(payment.pk, []),
+                'is_next_open': is_next_open,
+            }
+        )
+
+    total_installments = loan.num_installments or len(payments)
+    paid_installments = sum(1 for p in all_payments if p.status == LoanPayment.STATUS_PAID)
+    open_installments = len(open_payments)
+    overdue_installments = len(overdue_payments)
+    paid_amount = sum(
+        (p.paid_amount for p in all_payments if p.paid_amount is not None),
+        Decimal('0.00'),
+    ).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+    remaining_amount = (
+        sum((p.remaining_amount for p in open_payments), Decimal('0.00')).quantize(
+            Decimal('0.01'), rounding=ROUND_HALF_UP
+        )
+        if is_active_contract
+        else Decimal('0.00')
+    )
+    progress_percent = (
+        min(100, round((paid_installments / total_installments) * 100))
+        if total_installments > 0
+        else 0
+    )
+
+    gamification = BonusPolicyService.build_portal_gamification_summary(
+        loan.company,
+        loan.debtor,
+        reference_date=today,
+        has_overdue=True if overdue_installments > 0 else None,
+    )
+
+    response = render(
+        request,
+        'loans/public_bordero_portal.html',
+        {
+            'loan': loan,
+            'company': loan.company,
+            'debtor': loan.debtor,
+            'today': today,
+            'installment_rows': installment_rows,
+            'total_installments': total_installments,
+            'paid_installments': paid_installments,
+            'open_installments': open_installments,
+            'overdue_installments': overdue_installments,
+            'paid_amount': paid_amount,
+            'remaining_amount': remaining_amount,
+            'progress_percent': progress_percent,
+            'next_open_payment': next_open_payment,
+            'featured_pix_charge': featured_pix_charge,
+            'has_any_pix': any(row['pix_charge'] is not None for row in installment_rows),
+            'gamification': gamification,
+        },
+    )
+    response['X-Robots-Tag'] = 'noindex, nofollow, noarchive'
+    response['Cache-Control'] = 'private, no-store, max-age=0'
+    response['Referrer-Policy'] = 'no-referrer'
+    return response
+
+
+@company_required
+@require_POST
+def bordero_rotate_token(request, pk):
+    """Revoga o link anterior do Portal do Sacado deste borderô e gera novo token."""
+    company = resolve_current_company(request)
+    loan = get_object_or_404(Loan, pk=pk, company=company)
+    if not loan.can_access_public_portal:
+        messages.warning(
+            request,
+            f'O borderô {loan.display_code} não possui portal público ativo no status atual.',
+        )
+        return redirect('loan-detail', pk=loan.pk)
+    loan.rotate_public_token()
+    messages.success(
+        request,
+        f'Link do Portal do Cliente ({loan.display_code}) renovado! O link anterior foi revogado.',
+    )
+    return redirect('loan-detail', pk=loan.pk)
+
+
+@company_required
+def bordero_portal_whatsapp_redirect(request, pk):
+    """Abre WhatsApp do sacado com o link seguro do carnê completo do borderô."""
+    company = resolve_current_company(request)
+    loan = get_object_or_404(
+        Loan.objects.select_related('debtor'),
+        pk=pk,
+        company=company,
+    )
+    if not loan.can_access_public_portal:
+        messages.warning(
+            request,
+            f'O borderô {loan.display_code} não possui portal público ativo no status atual.',
+        )
+        return redirect('loan-detail', pk=loan.pk)
+    public_url = request.build_absolute_uri(
+        reverse('public-bordero-portal', args=(loan.public_token,))
+    )
+    wa_url = loan.build_whatsapp_portal_url(public_url=public_url)
+    if not wa_url:
+        messages.warning(
+            request,
+            f'O cliente "{loan.debtor.name}" não possui WhatsApp cadastrado.',
+        )
+        return redirect('loan-detail', pk=loan.pk)
+    return HttpResponseRedirect(wa_url)
 
 
 def public_promissory_view(request, token):

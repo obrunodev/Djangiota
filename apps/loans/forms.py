@@ -4,9 +4,15 @@ from decimal import Decimal
 from django import forms
 from django.utils import timezone
 
+from apps.customers.validators import (
+    format_cpf_cnpj,
+    format_phone_br,
+    normalize_digits,
+    validate_cpf_cnpj,
+)
 from apps.users.forms import INPUT_CSS
 
-from .models import CollectionInteraction, CollectionTemplate, Loan, LoanPayment
+from .models import CollectionInteraction, CollectionTemplate, Loan, LoanGuarantor, LoanPayment
 from .services.calculator import BorderoCalculatorService
 from .validators import validate_proof_file
 
@@ -787,6 +793,118 @@ class CollectionTemplateForm(forms.Form):
         if not val:
             raise forms.ValidationError('O texto da mensagem não pode ficar vazio.')
         return val
+
+
+class LoanGuarantorForm(forms.ModelForm):
+    """Formulário opcional de Avalista / Fiador e Garantias vinculado ao Borderô."""
+
+    class Meta:
+        model = LoanGuarantor
+        fields = ['name', 'document', 'whatsapp', 'address', 'collateral_description']
+        labels = {
+            'name': 'Nome completo do avalista',
+            'document': 'CPF ou CNPJ do avalista',
+            'whatsapp': 'WhatsApp do avalista',
+            'address': 'Endereço do avalista',
+            'collateral_description': 'Garantia / Bem dado em garantia',
+        }
+        widgets = {
+            'name': forms.TextInput(
+                attrs={
+                    'class': INPUT_CSS,
+                    'placeholder': 'Ex.: Carlos Eduardo Souza',
+                }
+            ),
+            'document': forms.TextInput(
+                attrs={
+                    'class': INPUT_CSS,
+                    'placeholder': '000.000.000-00 ou 00.000.000/0000-00',
+                    'data-mask': 'cpf-cnpj',
+                    'maxlength': '18',
+                    'inputmode': 'numeric',
+                    'autocomplete': 'off',
+                }
+            ),
+            'whatsapp': forms.TextInput(
+                attrs={
+                    'class': INPUT_CSS,
+                    'placeholder': '(11) 99999-9999',
+                    'data-mask': 'phone',
+                    'maxlength': '19',
+                    'inputmode': 'tel',
+                    'autocomplete': 'tel',
+                }
+            ),
+            'address': forms.TextInput(
+                attrs={
+                    'class': INPUT_CSS,
+                    'placeholder': 'Rua, número, bairro, cidade - UF',
+                }
+            ),
+            'collateral_description': forms.Textarea(
+                attrs={
+                    'class': INPUT_CSS,
+                    'rows': 2,
+                    'placeholder': (
+                        'Ex.: Cheque caução nº 1234, veículo placa ABC-1D23, '
+                        'equipamento comercial ou observação contratual...'
+                    ),
+                }
+            ),
+        }
+
+    def __init__(self, *args, **kwargs):
+        kwargs.setdefault('prefix', 'guarantor')
+        super().__init__(*args, **kwargs)
+        for field in self.fields.values():
+            field.required = False
+        if self.instance and self.instance.pk and self.instance.document:
+            self.initial['document'] = format_cpf_cnpj(self.instance.document)
+
+    def clean_document(self):
+        raw = self.cleaned_data.get('document', '')
+        validate_cpf_cnpj(raw)
+        return normalize_digits(raw)
+
+    def clean_whatsapp(self):
+        return format_phone_br(self.cleaned_data.get('whatsapp', ''))
+
+    def clean(self):
+        cleaned = super().clean()
+        if self.errors:
+            return cleaned
+        name = (cleaned.get('name') or '').strip()
+        document = (cleaned.get('document') or '').strip()
+        whatsapp = (cleaned.get('whatsapp') or '').strip()
+        address = (cleaned.get('address') or '').strip()
+        if not name and any((document, whatsapp, address)):
+            self.add_error(
+                'name',
+                'Informe o nome completo do avalista ao preencher CPF, WhatsApp ou endereço.',
+            )
+        return cleaned
+
+    @property
+    def has_initial_or_errors(self) -> bool:
+        if self.errors:
+            return True
+        if self.instance and self.instance.pk and self.instance.has_any_data:
+            return True
+        if self.is_bound:
+            for field_name in self.fields:
+                if (self.data.get(self.add_prefix(field_name)) or '').strip():
+                    return True
+        return False
+
+    def to_guarantor_data(self) -> dict:
+        cd = self.cleaned_data
+        return {
+            'name': (cd.get('name') or '').strip(),
+            'document': (cd.get('document') or '').strip(),
+            'whatsapp': (cd.get('whatsapp') or '').strip(),
+            'address': (cd.get('address') or '').strip(),
+            'collateral_description': (cd.get('collateral_description') or '').strip(),
+        }
 
 
 # Aliases para retrocompatibilidade

@@ -7,6 +7,15 @@ from django.db.models import DecimalField, F, Q, Sum, Value
 from django.db.models.functions import Coalesce, Greatest
 from django.utils import timezone
 
+from apps.customers.validators import (
+    build_whatsapp_url,
+    format_cpf_cnpj,
+    format_phone_br,
+    mask_cpf_cnpj,
+    normalize_digits,
+    validate_cpf_cnpj,
+)
+
 from .services.calculator import BorderoCalculatorService
 from .validators import payment_proof_upload_to, validate_proof_file
 
@@ -89,6 +98,16 @@ class Loan(models.Model):
         blank=True,
         default='',
         help_text='Numeração sequencial formal gerada na emissão do borderô (ex.: BRD-2026-0001).',
+    )
+    public_token = models.CharField(
+        'Token do portal público',
+        max_length=64,
+        unique=True,
+        default=generate_public_token,
+        editable=False,
+        help_text=(
+            'Token criptográfico de 192 bits para acesso seguro do sacado ao carnê completo.'
+        ),
     )
 
     # Informações básicas da operação
@@ -330,6 +349,42 @@ class Loan(models.Model):
     @property
     def can_early_payoff(self) -> bool:
         return self.status in {self.STATUS_ACTIVE, self.STATUS_OVERDUE}
+
+    @property
+    def can_access_public_portal(self) -> bool:
+        return self.status in {
+            self.STATUS_ACTIVE,
+            self.STATUS_OVERDUE,
+            self.STATUS_PAID,
+            self.STATUS_RENEGOTIATED,
+        }
+
+    @property
+    def guarantor_info(self):
+        try:
+            guarantor = self.guarantor
+        except LoanGuarantor.DoesNotExist:
+            return None
+        return guarantor if guarantor.has_any_data else None
+
+    def rotate_public_token(self) -> str:
+        """Revoga o link anterior do portal do contrato e gera um novo token criptográfico."""
+        self.public_token = generate_public_token()
+        self.save(update_fields=['public_token', 'updated_at'])
+        return self.public_token
+
+    def build_whatsapp_portal_url(self, *, public_url: str) -> str:
+        """Monta link WhatsApp com acesso ao Portal do Sacado (carnê completo do borderô)."""
+        if not self.debtor.whatsapp:
+            return ''
+        lines = [
+            f'Olá, {self.debtor.name}! 👋',
+            f'Segue o acesso ao carnê digital completo do contrato *{self.display_code}*:',
+            f'🔗 {public_url}',
+            'Por lá você acompanha todas as parcelas, baixa recibos e copia o PIX Copia e Cola '
+            'com segurança.',
+        ]
+        return build_whatsapp_url(self.debtor.whatsapp, message='\n\n'.join(lines))
 
     @property
     def can_be_deleted(self) -> bool:
@@ -1172,3 +1227,94 @@ class CollectionInteraction(models.Model):
             f'{self.debtor.name} — {self.get_channel_display()} '
             f'({self.get_outcome_display()})'
         )
+
+
+class LoanGuarantor(models.Model):
+    """Avalista / Fiador e descrição de garantias vinculados a um Borderô."""
+
+    loan = models.OneToOneField(
+        Loan,
+        on_delete=models.CASCADE,
+        related_name='guarantor',
+        verbose_name='Borderô',
+    )
+    name = models.CharField(
+        'Nome completo / Razão social do avalista',
+        max_length=200,
+        blank=True,
+        default='',
+    )
+    document = models.CharField(
+        'CPF / CNPJ do avalista',
+        max_length=18,
+        blank=True,
+        default='',
+        validators=[validate_cpf_cnpj],
+    )
+    whatsapp = models.CharField(
+        'WhatsApp do avalista',
+        max_length=50,
+        blank=True,
+        default='',
+    )
+    address = models.CharField(
+        'Endereço do avalista',
+        max_length=300,
+        blank=True,
+        default='',
+    )
+    collateral_description = models.TextField(
+        'Descrição da garantia / bem dado em garantia',
+        blank=True,
+        default='',
+        help_text=(
+            'Ex.: Veículo, equipamento, cheque caução ou garantia fidejussória complementar.'
+        ),
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = 'Avalista / Garantia do Borderô'
+        verbose_name_plural = 'Avalistas / Garantias dos Borderôs'
+
+    def save(self, *args, **kwargs):
+        self.name = (self.name or '').strip()
+        self.document = normalize_digits(self.document)
+        self.whatsapp = format_phone_br(self.whatsapp) if self.whatsapp else ''
+        self.address = (self.address or '').strip()
+        self.collateral_description = (self.collateral_description or '').strip()
+        super().save(*args, **kwargs)
+
+    @property
+    def formatted_document(self) -> str:
+        return format_cpf_cnpj(self.document)
+
+    @property
+    def masked_document(self) -> str:
+        return mask_cpf_cnpj(self.document)
+
+    @property
+    def whatsapp_link(self) -> str:
+        return build_whatsapp_url(self.whatsapp)
+
+    @property
+    def has_guarantor_person(self) -> bool:
+        return bool(
+            (self.name or '').strip()
+            or (self.document or '').strip()
+            or (self.whatsapp or '').strip()
+            or (self.address or '').strip()
+        )
+
+    @property
+    def has_collateral(self) -> bool:
+        return bool((self.collateral_description or '').strip())
+
+    @property
+    def has_any_data(self) -> bool:
+        return self.has_guarantor_person or self.has_collateral
+
+    def __str__(self):
+        label = self.name or 'Garantia sem avalista nominado'
+        return f'{label} ({self.loan.display_code})'

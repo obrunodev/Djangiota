@@ -71,6 +71,8 @@
             {% include 'components/form_field.html' with field=review_form.purpose %}
             {% include 'components/form_field.html' with field=review_form.notes %}
 
+            {% include 'loans/partials/guarantor_fieldset.html' %}
+
             <div class="space-y-2.5">
                 <label class="flex min-h-[44px] items-start gap-2.5 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-xs text-slate-700 cursor-pointer">
                     <span class="mt-0.5 shrink-0">{{ review_form.skip_bonus }}</span>

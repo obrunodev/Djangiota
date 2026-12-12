@@ -5062,3 +5062,443 @@ class ReportsAndCalendarFeatureTest(TestCase):
             self.client.get(reverse('calendar-day-detail', args=('2026-99-99',))).status_code,
             404,
         )
+
+
+class PublicBorderoPortalAndGuarantorTests(TestCase):
+    """Testa Portal Único do Sacado (/contrato/<token>/), Gamificação e Avalistas/Garantias."""
+
+    def setUp(self):
+        self.user_a = User.objects.create_user(username='portal_a', password='password123')
+        self.user_b = User.objects.create_user(username='portal_b', password='password123')
+        self.company_a = Company.objects.create(
+            name='CrediPortal Alpha',
+            pix_key_type='email',
+            pix_key='financeiro@alpha.test',
+            pix_beneficiary_name='CrediPortal Alpha',
+            pix_city='SAO PAULO',
+        )
+        self.company_b = Company.objects.create(name='CrediPortal Beta')
+        CompanyMembership.objects.create(
+            user=self.user_a, company=self.company_a, role='owner'
+        )
+        CompanyMembership.objects.create(
+            user=self.user_b, company=self.company_b, role='owner'
+        )
+        self.debtor_a = Debtor.objects.create(
+            company=self.company_a,
+            name='Carlos Sacado Portal',
+            document='52998224725',
+            whatsapp='(11) 98888-7777',
+            address='Rua Privada Secreta, 999 - Centro',
+            notes='ANOTACAO_INTERNA_CONFIDENCIAL',
+            trust_score=670,
+        )
+
+    def test_public_portal_lgpd_pix_receipts_gamification_and_token_rotation(self):
+        from apps.customers.models import CompanyBonusPolicy
+        from apps.loans.models import LoanGuarantor
+
+        today = timezone.localdate()
+        loan = emit_bordero_directly(
+            company=self.company_a,
+            debtor=self.debtor_a,
+            user=self.user_a,
+            amount_borrowed=Decimal('1000.00'),
+            interest_rate=Decimal('10.00'),
+            interest_type=Loan.INTEREST_FIXED_PERCENT,
+            num_installments=2,
+            loan_date=today - timedelta(days=30),
+            first_payment_date=today + timedelta(days=5),
+            notes='OBSERVACAO_OPERACIONAL_INTERNA',
+            guarantor_data={
+                'name': 'Avalista Reservado',
+                'document': '11144477735',
+                'whatsapp': '(11) 97777-6666',
+                'address': 'Av Sigilosa do Avalista, 50',
+                'collateral_description': 'Garantia interna reservada',
+            },
+        )
+        self.assertTrue(LoanGuarantor.objects.filter(loan=loan).exists())
+        p1, p2 = list(loan.payments.order_by('installment_number'))
+
+        # Quita parcela 1 para gerar recibo ativo no portal
+        res = PromissoryPaymentService.settle(
+            payment=p1,
+            received_amount=p1.amount,
+            paid_date=today,
+            payment_method=LoanPayment.METHOD_PIX,
+            user=self.user_a,
+        )
+        tx1 = res.transaction
+
+        portal_url = reverse('public-bordero-portal', args=(loan.public_token,))
+        # 1) Acesso anônimo sem bonificação ativa: sem card gamificado, mas com carnê, recibo e PIX
+        resp = self.client.get(portal_url)
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp['X-Robots-Tag'], 'noindex, nofollow, noarchive')
+        self.assertIn('no-store', resp['Cache-Control'])
+        self.assertEqual(resp['Referrer-Policy'], 'no-referrer')
+
+        # LGPD: CPF mascarado presente; dados sensíveis/internos NUNCA expostos
+        self.assertContains(resp, self.debtor_a.masked_document)
+        self.assertNotContains(resp, '529.982.247-25')
+        self.assertNotContains(resp, '52998224725')
+        self.assertNotContains(resp, 'Rua Privada Secreta')
+        self.assertNotContains(resp, 'ANOTACAO_INTERNA_CONFIDENCIAL')
+        self.assertNotContains(resp, 'OBSERVACAO_OPERACIONAL_INTERNA')
+        self.assertNotContains(resp, '111.444.777-35')
+        self.assertNotContains(resp, 'Av Sigilosa do Avalista')
+
+        # Parcela 1 quitada exibe link do recibo; parcela 2 aberta exibe PIX Copia e Cola e link
+        self.assertContains(resp, reverse('public-receipt-view', args=(tx1.public_token,)))
+        self.assertContains(resp, reverse('public-promissory-view', args=(p2.public_token,)))
+        self.assertContains(resp, 'Copiar PIX Copia e Cola')
+        self.assertContains(resp, 'br.gov.bcb.pix')
+        self.assertNotContains(resp, 'Programa Bom Pagador')
+
+        # Isolamento de capacidade: /titulo/<token>/ NÃO expõe /contrato/<loan.public_token>/
+        prom_resp = self.client.get(reverse('public-promissory-view', args=(p2.public_token,)))
+        self.assertEqual(prom_resp.status_code, 200)
+        self.assertNotContains(prom_resp, loan.public_token)
+
+        # Query budget anti-N+1 do Portal Público (<= 4 queries sem gamificação)
+        with self.assertNumQueries(3):
+            self.client.get(portal_url)
+
+        # 2) Ativa política de bonificação -> card gamificado aparece com incentivo claro
+        policy = CompanyBonusPolicy.get_or_create_for_company(self.company_a)
+        policy.is_enabled = True
+        policy.save(update_fields=['is_enabled'])
+
+        # Ajusta score para 670 (30 pts abaixo de Bom Pagador 700)
+        self.debtor_a.trust_score = 670
+        self.debtor_a.save()
+
+        resp_gam = self.client.get(portal_url)
+        self.assertEqual(resp_gam.status_code, 200)
+        self.assertContains(resp_gam, 'Programa Bom Pagador')
+        self.assertContains(resp_gam, 'Faltam 30 pts para alcançar Bom Pagador')
+        self.assertContains(resp_gam, '-1 p.p.')
+
+        # Score VIP (900 pts) exibe mensagem de faixa máxima e modo percentual relativo
+        policy.discount_mode = CompanyBonusPolicy.MODE_RELATIVE_PERCENT
+        policy.save(update_fields=['discount_mode'])
+        self.debtor_a.trust_score = 900
+        self.debtor_a.save()
+        resp_vip = self.client.get(portal_url)
+        self.assertContains(resp_vip, 'atingiu a faixa máxima')
+        self.assertContains(resp_vip, '-2%')
+
+        # Atraso em OUTRO contrato da mesma empresa pausa o bônus quando require_zero_overdue=True
+        other_overdue_loan = emit_bordero_directly(
+            company=self.company_a,
+            debtor=self.debtor_a,
+            user=self.user_a,
+            amount_borrowed=Decimal('200.00'),
+            interest_rate=Decimal('0.00'),
+            num_installments=1,
+            loan_date=today - timedelta(days=40),
+            first_payment_date=today - timedelta(days=10),
+        )
+        resp_paused = self.client.get(portal_url)
+        self.assertContains(resp_paused, 'Regularize as parcelas em atraso')
+        other_overdue_loan.payments.all().delete()
+        other_overdue_loan.delete()
+
+        # 3) Pedido pendente e cancelado retornam 404 no portal e não rotacionam token
+        from apps.loans.services.operations import (
+            cancel_bordero,
+            create_proposal,
+            renegotiate_bordero,
+        )
+
+        pending = create_proposal(
+            company=self.company_a,
+            debtor=self.debtor_a,
+            amount_borrowed=Decimal('500.00'),
+            interest_rate=Decimal('5.00'),
+            num_installments=1,
+            loan_date=today,
+            first_payment_date=today + timedelta(days=30),
+        )
+        pending_portal = reverse('public-bordero-portal', args=(pending.public_token,))
+        self.assertEqual(self.client.get(pending_portal).status_code, 404)
+        pending_old_tok = pending.public_token
+        self.client.login(username='portal_a', password='password123')
+        self.client.post(reverse('bordero-rotate-token', args=(pending.pk,)))
+        pending.refresh_from_db()
+        self.assertEqual(pending.public_token, pending_old_tok)
+        self.client.logout()
+
+        # 4) Rotação de token revoga link antigo e protege contra cross-tenant
+        old_token = loan.public_token
+        rotate_url = reverse('bordero-rotate-token', args=(loan.pk,))
+
+        # Cross-tenant bloqueado (404)
+        self.client.login(username='portal_b', password='password123')
+        self.assertEqual(self.client.post(rotate_url).status_code, 404)
+
+        # Dono rotaciona com sucesso
+        self.client.login(username='portal_a', password='password123')
+        self.assertEqual(self.client.get(rotate_url).status_code, 405)
+        rot_resp = self.client.post(rotate_url)
+        self.assertEqual(rot_resp.status_code, 302)
+        loan.refresh_from_db()
+        self.assertNotEqual(loan.public_token, old_token)
+        self.assertEqual(
+            self.client.get(reverse('public-bordero-portal', args=(old_token,))).status_code,
+            404,
+        )
+        new_portal = reverse('public-bordero-portal', args=(loan.public_token,))
+        self.assertEqual(self.client.get(new_portal).status_code, 200)
+
+        # 5) Atalho WhatsApp do Portal redireciona para wa.me contendo URL /contrato/<token>/
+        wa_resp = self.client.get(reverse('bordero-portal-whatsapp', args=(loan.pk,)))
+        self.assertEqual(wa_resp.status_code, 302)
+        self.assertIn('wa.me/5511988887777', wa_resp['Location'])
+        self.assertIn(loan.public_token, wa_resp['Location'])
+
+        # 6) Borderô renegociado preserva progresso real (1/2, não 1/1) e exibe recibo da entrada
+        reneg_loan = emit_bordero_directly(
+            company=self.company_a,
+            debtor=self.debtor_a,
+            user=self.user_a,
+            amount_borrowed=Decimal('900.00'),
+            interest_rate=Decimal('0.00'),
+            num_installments=3,
+            loan_date=today - timedelta(days=30),
+            first_payment_date=today + timedelta(days=10),
+        )
+        rp1 = reneg_loan.payments.order_by('installment_number').first()
+        PromissoryPaymentService.settle(
+            payment=rp1,
+            received_amount=rp1.amount,
+            paid_date=today,
+            payment_method=LoanPayment.METHOD_PIX,
+            user=self.user_a,
+        )
+        reneg_res = renegotiate_bordero(
+            reneg_loan,
+            user=self.user_a,
+            loan_date=today,
+            first_payment_date=today + timedelta(days=30),
+            interest_rate=Decimal('5.00'),
+            num_installments=2,
+            entry_amount=Decimal('150.00'),
+        )
+        reneg_portal = self.client.get(
+            reverse('public-bordero-portal', args=(reneg_loan.public_token,))
+        )
+        self.assertEqual(reneg_portal.status_code, 200)
+        self.assertEqual(reneg_portal.context['total_installments'], 3)
+        self.assertEqual(reneg_portal.context['paid_installments'], 1)
+        self.assertEqual(reneg_portal.context['progress_percent'], 33)
+        self.assertEqual(reneg_portal.context['paid_amount'], Decimal('450.00'))
+        self.assertContains(reneg_portal, 'Renegociada em acordo')
+        self.assertContains(
+            reneg_portal,
+            reverse('public-receipt-view', args=(reneg_res.entry_transaction.public_token,)),
+        )
+
+        # 7) Borderô cancelado não é acessível no portal e não rotaciona token
+        cancel_bordero(loan, user=self.user_a, reason='Desistência')
+        self.assertEqual(self.client.get(new_portal).status_code, 404)
+        cancelled_tok = loan.public_token
+        self.client.post(reverse('bordero-rotate-token', args=(loan.pk,)))
+        loan.refresh_from_db()
+        self.assertEqual(loan.public_token, cancelled_tok)
+
+    def test_guarantor_and_collateral_crud_validation_and_print_rendering(self):
+        from apps.loans.models import LoanGuarantor
+
+        today = timezone.localdate()
+        self.client.login(username='portal_a', password='password123')
+
+        # 1) Validação: preencher CPF do avalista sem nome falha e CPF inválido falha
+        bad_resp = self.client.post(
+            reverse('loan-create'),
+            {
+                'debtor': str(self.debtor_a.pk),
+                'amount_borrowed': '1000,00',
+                'loan_date': today.isoformat(),
+                'first_payment_date': (today + timedelta(days=30)).isoformat(),
+                'interest_type': Loan.INTEREST_FIXED_PERCENT,
+                'interest_rate': '10.00',
+                'installment_frequency': Loan.FREQ_MONTHLY,
+                'num_installments': '2',
+                'late_fee_percent': '2.00',
+                'daily_interest_percent': '0.033',
+                'guarantor-name': '',
+                'guarantor-document': '111.444.777-35',
+            },
+        )
+        self.assertEqual(bad_resp.status_code, 200)
+        self.assertContains(bad_resp, 'Informe o nome completo do avalista')
+
+        bad_cpf_resp = self.client.post(
+            reverse('loan-create'),
+            {
+                'debtor': str(self.debtor_a.pk),
+                'amount_borrowed': '1000,00',
+                'loan_date': today.isoformat(),
+                'first_payment_date': (today + timedelta(days=30)).isoformat(),
+                'interest_type': Loan.INTEREST_FIXED_PERCENT,
+                'interest_rate': '10.00',
+                'installment_frequency': Loan.FREQ_MONTHLY,
+                'num_installments': '2',
+                'late_fee_percent': '2.00',
+                'daily_interest_percent': '0.033',
+                'guarantor-name': 'Avalista CPF Inválido',
+                'guarantor-document': '123.456.789-00',
+            },
+        )
+        self.assertEqual(bad_cpf_resp.status_code, 200)
+        self.assertContains(bad_cpf_resp, 'CPF inválido')
+        self.assertEqual(Loan.objects.filter(company=self.company_a).count(), 0)
+
+        # Fluxo pedido -> análise/aprovação preserva e permite atualizar avalista
+        prop_resp = self.client.post(
+            reverse('proposal-create'),
+            {
+                'debtor': str(self.debtor_a.pk),
+                'amount_borrowed': '800,00',
+                'loan_date': today.isoformat(),
+                'first_payment_date': (today + timedelta(days=30)).isoformat(),
+                'interest_type': Loan.INTEREST_FIXED_PERCENT,
+                'interest_rate': '10.00',
+                'installment_frequency': Loan.FREQ_MONTHLY,
+                'num_installments': '2',
+                'late_fee_percent': '2.00',
+                'daily_interest_percent': '0.033',
+                'guarantor-name': 'Avalista Proposta Inicial',
+                'guarantor-document': '111.444.777-35',
+            },
+        )
+        self.assertEqual(prop_resp.status_code, 302)
+        proposal = Loan.objects.select_related('guarantor').get(
+            company=self.company_a, status=Loan.STATUS_PENDING_APPROVAL
+        )
+        self.assertEqual(proposal.guarantor.name, 'Avalista Proposta Inicial')
+
+        approve_resp = self.client.post(
+            reverse('proposal-review', args=(proposal.pk,)),
+            {
+                'action': 'approve',
+                'amount_borrowed': '800,00',
+                'loan_date': today.isoformat(),
+                'first_payment_date': (today + timedelta(days=30)).isoformat(),
+                'interest_type': Loan.INTEREST_FIXED_PERCENT,
+                'interest_rate': '10.00',
+                'installment_frequency': Loan.FREQ_MONTHLY,
+                'num_installments': '2',
+                'late_fee_percent': '2.00',
+                'daily_interest_percent': '0.033',
+                'guarantor-name': 'Avalista Aprovado Final',
+                'guarantor-document': '111.444.777-35',
+                'guarantor-collateral_description': 'Nota fiscal de equipamento',
+            },
+        )
+        self.assertEqual(approve_resp.status_code, 302)
+        proposal.refresh_from_db()
+        self.assertEqual(proposal.status, Loan.STATUS_ACTIVE)
+        self.assertEqual(proposal.guarantor.name, 'Avalista Aprovado Final')
+        self.assertEqual(proposal.guarantor.collateral_description, 'Nota fiscal de equipamento')
+        proposal.delete()
+
+        # 2) Emissão de borderô com Avalista e Garantia válidos
+        create_resp = self.client.post(
+            reverse('loan-create'),
+            {
+                'debtor': str(self.debtor_a.pk),
+                'amount_borrowed': '1200,00',
+                'loan_date': today.isoformat(),
+                'first_payment_date': (today + timedelta(days=30)).isoformat(),
+                'interest_type': Loan.INTEREST_FIXED_PERCENT,
+                'interest_rate': '10.00',
+                'installment_frequency': Loan.FREQ_MONTHLY,
+                'num_installments': '2',
+                'late_fee_percent': '2.00',
+                'daily_interest_percent': '0.033',
+                'guarantor-name': 'Marcos Avalista Formal',
+                'guarantor-document': '111.444.777-35',
+                'guarantor-whatsapp': '11966665555',
+                'guarantor-address': 'Rua do Avalista, 100 - São Paulo/SP',
+                'guarantor-collateral_description': 'Veículo Honda Civic Placa ABC-1D23',
+            },
+        )
+        self.assertEqual(create_resp.status_code, 302)
+        loan = Loan.objects.select_related('guarantor').get(company=self.company_a)
+        self.assertEqual(loan.guarantor.name, 'Marcos Avalista Formal')
+        self.assertEqual(loan.guarantor.document, '11144477735')
+        self.assertEqual(loan.guarantor.whatsapp, '(11) 96666-5555')
+        self.assertEqual(
+            loan.guarantor.collateral_description, 'Veículo Honda Civic Placa ABC-1D23'
+        )
+
+        # 3) Impressão do Borderô e Notas Promissórias preenche bloco do Avalista automaticamente
+        print_bordero = self.client.get(reverse('bordero-print', args=(loan.pk,)))
+        self.assertEqual(print_bordero.status_code, 200)
+        self.assertContains(print_bordero, 'Marcos Avalista Formal')
+        self.assertContains(print_bordero, '111.444.777-35')
+        self.assertContains(print_bordero, 'Veículo Honda Civic Placa ABC-1D23')
+        self.assertContains(print_bordero, 'Avalista / Fiador')
+
+        print_proms = self.client.get(reverse('bordero-promissories-print', args=(loan.pk,)))
+        self.assertEqual(print_proms.status_code, 200)
+        self.assertContains(print_proms, 'Marcos Avalista Formal')
+        self.assertContains(print_proms, '111.444.777-35')
+        self.assertContains(print_proms, 'Rua do Avalista, 100')
+        self.assertNotContains(print_proms, 'Avalista (opcional)')
+
+        p1 = loan.payments.order_by('installment_number').first()
+        print_single = self.client.get(reverse('promissory-print', args=(p1.pk,)))
+        self.assertEqual(print_single.status_code, 200)
+        self.assertContains(print_single, 'Marcos Avalista Formal')
+
+        # 4) Mesmo após quitação parcial (borderô travado), avalista/garantia segue editável
+        PromissoryPaymentService.settle(
+            payment=p1,
+            received_amount=p1.amount,
+            paid_date=today,
+            payment_method=LoanPayment.METHOD_PIX,
+            user=self.user_a,
+        )
+        update_resp = self.client.post(
+            reverse('loan-update', args=(loan.pk,)),
+            {
+                'late_fee_percent': '2.00',
+                'daily_interest_percent': '0.033',
+                'purpose': 'Capital atualizado',
+                'notes': '',
+                'guarantor-name': '',
+                'guarantor-document': '',
+                'guarantor-whatsapp': '',
+                'guarantor-address': '',
+                'guarantor-collateral_description': 'Cheque caução nº 9988',
+            },
+        )
+        self.assertEqual(update_resp.status_code, 302)
+        loan.refresh_from_db()
+        self.assertEqual(loan.guarantor.name, '')
+        self.assertEqual(loan.guarantor.collateral_description, 'Cheque caução nº 9988')
+
+        # Sem avalista nominado, promissória volta ao fallback "Avalista (opcional)"
+        print_fallback = self.client.get(reverse('bordero-promissories-print', args=(loan.pk,)))
+        self.assertContains(print_fallback, 'Avalista (opcional)')
+
+        # Limpar todos os campos de garantia remove o registro LoanGuarantor
+        self.client.post(
+            reverse('loan-update', args=(loan.pk,)),
+            {
+                'late_fee_percent': '2.00',
+                'daily_interest_percent': '0.033',
+                'purpose': 'Capital atualizado',
+                'notes': '',
+                'guarantor-name': '',
+                'guarantor-document': '',
+                'guarantor-whatsapp': '',
+                'guarantor-address': '',
+                'guarantor-collateral_description': '',
+            },
+        )
+        self.assertFalse(LoanGuarantor.objects.filter(loan=loan).exists())

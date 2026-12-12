@@ -1,6 +1,12 @@
 from django.contrib import admin
 
-from .models import BonusTierRule, CompanyBonusPolicy, Debtor, TrustScoreEvent
+from .models import (
+    BonusTierRule,
+    CompanyBonusPolicy,
+    Debtor,
+    DebtorDocument,
+    TrustScoreEvent,
+)
 
 
 @admin.register(Debtor)
@@ -50,3 +56,20 @@ class CompanyBonusPolicyAdmin(admin.ModelAdmin):
     ]
     list_filter = ['is_enabled', 'discount_mode']
     inlines = [BonusTierRuleInline]
+
+
+@admin.register(DebtorDocument)
+class DebtorDocumentAdmin(admin.ModelAdmin):
+    list_display = [
+        'debtor',
+        'company',
+        'doc_type',
+        'title',
+        'file_size_display',
+        'uploaded_by',
+        'created_at',
+    ]
+    list_select_related = ['debtor', 'company', 'uploaded_by']
+    list_filter = ['doc_type', 'company', 'created_at']
+    search_fields = ['debtor__name', 'title', 'original_filename', 'notes']
+    readonly_fields = ['original_filename', 'file_size', 'created_at']

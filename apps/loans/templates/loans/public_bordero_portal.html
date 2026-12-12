@@ -1,0 +1,411 @@
+{% load static currency_tags %}
+<!DOCTYPE html>
+<html lang="pt-br" class="h-full antialiased">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="robots" content="noindex, nofollow, noarchive" />
+    <title>Carnê Digital {{ loan.display_code }} — {{ company.name }}</title>
+    <link rel="stylesheet" href="{% static 'css/tailwind.min.css' %}?v=18" />
+    <style>
+        @page {
+            size: A4 portrait;
+            margin: 14mm;
+        }
+        @media print {
+            .no-print { display: none !important; }
+            body { background: #ffffff !important; }
+            .print-avoid-break { break-inside: avoid; page-break-inside: avoid; }
+        }
+    </style>
+</head>
+<body class="min-h-full bg-slate-100 text-slate-900">
+    <!-- Topo institucional mobile-first -->
+    <header class="no-print bg-abyss-950 text-white border-b border-slate-800">
+        <div class="mx-auto flex max-w-3xl items-center justify-between gap-3 px-4 py-4">
+            <div class="min-w-0">
+                <p class="text-[10px] font-bold uppercase tracking-[0.2em] text-emerald-400">Portal do Cliente • Carnê Digital</p>
+                <h1 class="truncate text-base font-extrabold tracking-tight">{{ company.name }}</h1>
+            </div>
+            <button
+                type="button"
+                onclick="window.print()"
+                class="shrink-0 min-h-[40px] rounded-xl bg-white/10 px-3.5 py-2 text-xs font-semibold text-white ring-1 ring-white/15 transition hover:bg-white/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+            >
+                Imprimir / PDF
+            </button>
+        </div>
+    </header>
+
+    <main class="mx-auto max-w-3xl space-y-5 px-4 py-6 print:max-w-none print:p-0">
+        <!-- Card Principal: Resumo do Contrato e Progresso -->
+        <section aria-labelledby="contract-summary-title" class="print-avoid-break overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm print:shadow-none">
+            {% if loan.status == 'paid' %}
+            <div class="flex flex-wrap items-center justify-between gap-2 bg-emerald-700 px-5 py-3.5 text-white">
+                <div class="flex items-center gap-2">
+                    <span class="flex h-6 w-6 items-center justify-center rounded-full bg-white/20 text-xs font-bold" aria-hidden="true">✓</span>
+                    <span class="text-sm font-bold">Contrato 100% Quitado</span>
+                </div>
+                <span class="text-xs font-semibold text-emerald-100">{{ loan.display_code }}</span>
+            </div>
+            {% elif loan.status == 'renegotiated' %}
+            <div class="flex flex-wrap items-center justify-between gap-2 bg-indigo-700 px-5 py-3.5 text-white">
+                <span class="text-sm font-bold">Contrato encerrado por renegociação</span>
+                <span class="text-xs font-semibold text-indigo-100">{{ loan.display_code }}</span>
+            </div>
+            {% elif overdue_installments > 0 %}
+            <div class="flex flex-wrap items-center justify-between gap-2 bg-rose-700 px-5 py-3.5 text-white">
+                <span class="text-sm font-bold">
+                    {{ overdue_installments }} parcela{{ overdue_installments|pluralize }} em atraso
+                </span>
+                <span class="text-xs font-semibold text-rose-100">{{ loan.display_code }}</span>
+            </div>
+            {% else %}
+            <div class="flex flex-wrap items-center justify-between gap-2 bg-slate-900 px-5 py-3.5 text-white">
+                <span class="text-sm font-bold">Contrato em dia</span>
+                <span class="text-xs font-semibold text-slate-300">{{ loan.display_code }}</span>
+            </div>
+            {% endif %}
+
+            <div class="p-5 sm:p-6 space-y-5">
+                <div class="flex flex-wrap items-start justify-between gap-3">
+                    <div class="min-w-0">
+                        <p class="text-xs font-semibold uppercase tracking-wider text-slate-500">Titular do contrato</p>
+                        <h2 id="contract-summary-title" class="mt-0.5 text-lg font-extrabold text-slate-900 break-words">
+                            {{ debtor.name }}
+                        </h2>
+                        <p class="mt-0.5 text-xs text-slate-600">
+                            {% if debtor.masked_document %}Documento: <strong>{{ debtor.masked_document }}</strong> • {% endif %}
+                            Emissão: {{ loan.loan_date|date:"d/m/Y" }} • Vencimento final: {{ loan.due_date|date:"d/m/Y" }}
+                        </p>
+                    </div>
+                    <div class="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-left sm:text-right">
+                        <p class="text-[11px] font-semibold uppercase tracking-wider text-slate-600">Parcelas pagas</p>
+                        <p class="text-lg font-black text-slate-900">{{ paid_installments }} / {{ total_installments }}</p>
+                    </div>
+                </div>
+
+                <!-- Barra de progresso de quitação -->
+                <div>
+                    <div class="flex items-center justify-between text-xs font-semibold text-slate-600 mb-1.5">
+                        <span>Progresso de quitação</span>
+                        <span>{{ progress_percent }}% concluído</span>
+                    </div>
+                    <div
+                        class="h-2.5 w-full overflow-hidden rounded-full bg-slate-100"
+                        role="progressbar"
+                        aria-label="Progresso de quitação do contrato"
+                        aria-valuenow="{{ progress_percent }}"
+                        aria-valuemin="0"
+                        aria-valuemax="100"
+                        aria-valuetext="{{ paid_installments }} de {{ total_installments }} parcelas quitadas ({{ progress_percent }}%)"
+                    >
+                        <div class="h-full rounded-full bg-emerald-600 transition-all" style="width: {{ progress_percent }}%"></div>
+                    </div>
+                </div>
+
+                <!-- Resumo financeiro -->
+                <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                    <div class="rounded-xl border border-slate-200 bg-slate-50/80 p-3.5">
+                        <p class="text-[11px] font-semibold uppercase tracking-wider text-slate-600">Total do contrato</p>
+                        <p class="mt-1 text-lg font-black text-slate-900">{{ loan.final_amount|brl }}</p>
+                    </div>
+                    <div class="rounded-xl border border-emerald-200/80 bg-emerald-50/60 p-3.5">
+                        <p class="text-[11px] font-semibold uppercase tracking-wider text-emerald-800">Já quitado</p>
+                        <p class="mt-1 text-lg font-black text-emerald-900">{{ paid_amount|brl }}</p>
+                    </div>
+                    <div class="rounded-xl border border-slate-200 bg-slate-50/80 p-3.5">
+                        <p class="text-[11px] font-semibold uppercase tracking-wider text-slate-600">Saldo em aberto</p>
+                        <p class="mt-1 text-lg font-black {% if remaining_amount > 0 %}text-slate-900{% else %}text-emerald-800{% endif %}">{{ remaining_amount|brl }}</p>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        {% if gamification %}
+        <!-- Card Gamificado de Rating de Confiança & Bonificação nos Juros -->
+        <section aria-labelledby="gamification-title" class="print-avoid-break overflow-hidden rounded-2xl border border-emerald-200/90 bg-white shadow-sm print:shadow-none">
+            <div class="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-100 bg-gradient-to-r from-emerald-50 via-teal-50/60 to-white px-5 py-3.5">
+                <div>
+                    <p class="text-[11px] font-bold uppercase tracking-wider text-emerald-800">Programa Bom Pagador</p>
+                    <h2 id="gamification-title" class="text-sm font-extrabold text-slate-900">Seu Nível de Confiança</h2>
+                </div>
+                <span class="inline-flex items-center rounded-full px-3 py-1 text-xs font-bold {% if gamification.tier_variant == 'gold' %}bg-amber-100 text-amber-900 ring-1 ring-amber-400/50{% elif gamification.tier_variant == 'emerald' %}bg-emerald-100 text-emerald-900 ring-1 ring-emerald-500/30{% elif gamification.tier_variant == 'sky' %}bg-sky-100 text-sky-900 ring-1 ring-sky-500/30{% elif gamification.tier_variant == 'amber' %}bg-orange-100 text-orange-900 ring-1 ring-orange-500/30{% else %}bg-rose-100 text-rose-900 ring-1 ring-rose-500/30{% endif %}">
+                    {{ gamification.tier_label }} • {{ gamification.trust_score }} pts
+                </span>
+            </div>
+
+            <div class="p-5 sm:p-6 space-y-4">
+                <div>
+                    <div class="flex items-baseline justify-between gap-2 mb-1.5">
+                        <span class="text-xs font-semibold text-slate-600">Pontuação atual</span>
+                        <span class="text-xs font-bold text-slate-700">{{ gamification.trust_score }} / 1000 pts</span>
+                    </div>
+                    <div
+                        class="h-3 w-full overflow-hidden rounded-full bg-slate-100"
+                        role="progressbar"
+                        aria-label="Pontuação de confiança do programa Bom Pagador"
+                        aria-valuenow="{{ gamification.trust_score_percent }}"
+                        aria-valuemin="0"
+                        aria-valuemax="100"
+                        aria-valuetext="{{ gamification.trust_score }} de 1000 pontos ({{ gamification.tier_label }})"
+                    >
+                        <div
+                            class="h-full rounded-full transition-all {% if gamification.tier_variant == 'gold' %}bg-gradient-to-r from-amber-400 to-yellow-500{% elif gamification.tier_variant == 'emerald' %}bg-emerald-600{% elif gamification.tier_variant == 'sky' %}bg-sky-600{% elif gamification.tier_variant == 'amber' %}bg-orange-500{% else %}bg-rose-600{% endif %}"
+                            style="width: {{ gamification.trust_score_percent }}%"
+                        ></div>
+                    </div>
+                </div>
+
+                <p class="rounded-xl border {% if gamification.paused_by_overdue %}border-amber-200 bg-amber-50/80 text-amber-950{% else %}border-emerald-200/80 bg-emerald-50/60 text-emerald-950{% endif %} px-4 py-3 text-xs sm:text-sm font-medium leading-relaxed">
+                    {{ gamification.headline }}
+                </p>
+
+                <!-- Metas de bonificação ativas na carteira -->
+                <div class="flex flex-wrap items-center gap-2">
+                    {% for tier in gamification.tiers %}
+                    <span class="inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold {% if tier.reached %}border-emerald-300 bg-emerald-50 text-emerald-900{% else %}border-slate-200 bg-slate-50 text-slate-700{% endif %}">
+                        <span aria-hidden="true">{% if tier.reached %}✓{% else %}○{% endif %}</span>
+                        <span>{{ tier.label }} ({{ tier.min_score }} pts)</span>
+                        <span class="font-extrabold {% if tier.reached %}text-emerald-700{% else %}text-slate-900{% endif %}">{{ tier.discount_display }}</span>
+                    </span>
+                    {% endfor %}
+                </div>
+            </div>
+        </section>
+        {% endif %}
+
+        {% if featured_pix_charge and next_open_payment %}
+        <!-- Card PIX em Destaque para a Próxima Parcela em Aberto -->
+        <section
+            aria-labelledby="featured-pix-title"
+            class="print-avoid-break overflow-hidden rounded-2xl border border-emerald-200 bg-white shadow-sm print:overflow-visible print:shadow-none"
+        >
+            <div class="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-200/80 bg-emerald-50/80 px-5 py-3.5">
+                <div>
+                    <h2 id="featured-pix-title" class="text-sm font-extrabold text-emerald-950">
+                        Pagar Parcela {{ next_open_payment.installment_number }}/{{ loan.num_installments }} via PIX
+                    </h2>
+                    <p class="text-xs text-emerald-800">
+                        Vencimento {{ next_open_payment.due_date|date:"d/m/Y" }} • Escaneie o QR Code<span class="no-print"> ou copie o código abaixo</span>
+                    </p>
+                </div>
+                <div class="sm:text-right">
+                    <p class="text-lg font-black text-emerald-900">{{ featured_pix_charge.amount|brl }}</p>
+                    {% if featured_pix_charge.includes_estimated_fees %}
+                    <p class="text-[11px] font-semibold text-rose-700">Inclui encargos estimados até hoje</p>
+                    {% endif %}
+                </div>
+            </div>
+
+            <div class="p-5 sm:p-6 flex flex-col-reverse sm:flex-row print:flex-row items-center sm:items-start print:items-start gap-5">
+                <div class="shrink-0 rounded-2xl border-2 border-slate-200 bg-white p-3 shadow-xs print:shadow-none">
+                    <img
+                        src="{{ featured_pix_charge.qr_data_uri }}"
+                        alt="QR Code PIX no valor de {{ featured_pix_charge.amount|brl }} para a parcela {{ next_open_payment.installment_number }}"
+                        width="168"
+                        height="168"
+                        class="block h-40 w-40 sm:h-44 sm:w-44"
+                    />
+                </div>
+
+                <div class="w-full min-w-0 flex-1 space-y-3">
+                    <dl class="space-y-2 rounded-xl border border-slate-200/80 bg-slate-50/90 p-3.5 text-xs">
+                        <div class="flex flex-wrap items-baseline justify-between gap-2 min-w-0">
+                            <dt class="font-semibold text-slate-600">Favorecido</dt>
+                            <dd class="font-bold text-slate-900 sm:text-right">{{ featured_pix_charge.beneficiary_name }} • {{ featured_pix_charge.city }}</dd>
+                        </div>
+                        <div class="flex flex-wrap items-center justify-between gap-2 min-w-0">
+                            <dt class="font-semibold text-slate-600">Chave ({{ featured_pix_charge.key_type_label }})</dt>
+                            <dd class="flex max-w-full items-center gap-2 min-w-0">
+                                <span class="truncate font-bold text-slate-900 print:whitespace-normal print:break-all">{{ featured_pix_charge.key_display }}</span>
+                                <span id="featured-pix-key" class="hidden" aria-hidden="true">{{ featured_pix_charge.key_raw }}</span>
+                                <button
+                                    type="button"
+                                    data-copy-target="#featured-pix-key"
+                                    data-copy-feedback="#portal-copy-feedback"
+                                    data-copy-label-copied="Copiada!"
+                                    data-copy-message="Chave PIX copiada para a área de transferência."
+                                    class="no-print inline-flex min-h-[40px] shrink-0 items-center rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+                                >
+                                    Copiar chave
+                                </button>
+                            </dd>
+                        </div>
+                    </dl>
+
+                    <div class="no-print space-y-2">
+                        <button
+                            type="button"
+                            data-copy-target="#pix-brcode-payload"
+                            data-copy-feedback="#portal-copy-feedback"
+                            data-copy-label-copied="✓ PIX Copia e Cola copiado!"
+                            data-copy-message="Código PIX da parcela {{ next_open_payment.installment_number }} copiado! Cole no app do seu banco."
+                            class="w-full min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-700 px-4 py-3 text-sm font-bold text-white shadow-xs transition hover:bg-emerald-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2"
+                        >
+                            Copiar PIX Copia e Cola ({{ featured_pix_charge.amount|brl }})
+                        </button>
+
+                        <div>
+                            <label for="pix-brcode-payload" class="sr-only">Código PIX Copia e Cola da próxima parcela</label>
+                            <textarea
+                                id="pix-brcode-payload"
+                                readonly
+                                rows="2"
+                                class="block w-full resize-none rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-[11px] leading-relaxed text-slate-700 break-all focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
+                            >{{ featured_pix_charge.payload }}</textarea>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+        {% endif %}
+
+        {% if has_any_pix %}
+        <!-- Toast flutuante acessível de feedback de cópia PIX (visível em qualquer rolagem) -->
+        <div class="no-print pointer-events-none fixed inset-x-4 bottom-4 z-40 flex justify-center">
+            <p
+                id="portal-copy-feedback"
+                role="status"
+                aria-live="polite"
+                data-floating-toast="true"
+                class="hidden pointer-events-auto max-w-md rounded-xl border border-emerald-200 bg-white px-4 py-2.5 text-center text-xs font-semibold text-emerald-800 shadow-lg"
+            ></p>
+        </div>
+        {% endif %}
+
+        <!-- Carnê Completo: Todas as Parcelas -->
+        <section aria-labelledby="installments-list-title" class="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm print:overflow-visible print:shadow-none">
+            <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-5 py-4">
+                <div>
+                    <h2 id="installments-list-title" class="text-sm font-extrabold text-slate-900">Carnê de Parcelas</h2>
+                    <p class="text-xs text-slate-600">Acompanhe vencimentos, recibos de quitação e opções de pagamento</p>
+                </div>
+                <span class="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-slate-700">
+                    {{ total_installments }} parcela{{ total_installments|pluralize }}
+                </span>
+            </div>
+
+            <div class="divide-y divide-slate-100">
+                {% for row in installment_rows %}
+                {% with p=row.payment %}
+                <article class="print-avoid-break p-4 sm:px-5 sm:py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 {% if row.days_overdue > 0 %}bg-rose-50/40{% elif row.is_next_open %}bg-emerald-50/30{% endif %}">
+                    <div class="min-w-0 space-y-1">
+                        <div class="flex flex-wrap items-center gap-2">
+                            <span class="text-sm font-extrabold text-slate-900">
+                                Parcela {{ p.installment_number }}/{{ loan.num_installments }}
+                            </span>
+                            {% if p.status == 'paid' %}
+                                <span class="inline-flex items-center rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-bold text-emerald-800">
+                                    ✓ Quitada
+                                </span>
+                            {% elif row.is_cancelled %}
+                                <span class="inline-flex items-center rounded-full bg-indigo-100 px-2.5 py-0.5 text-[11px] font-bold text-indigo-800">
+                                    Renegociada em acordo
+                                </span>
+                            {% elif row.days_overdue > 0 %}
+                                <span class="inline-flex items-center rounded-full bg-rose-100 px-2.5 py-0.5 text-[11px] font-bold text-rose-800">
+                                    Vencida há {{ row.days_overdue }} dia{{ row.days_overdue|pluralize }}
+                                </span>
+                            {% elif p.due_date == today and p.is_open %}
+                                <span class="inline-flex items-center rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-bold text-amber-900">
+                                    Vence hoje
+                                </span>
+                            {% elif p.status == 'partially_paid' %}
+                                <span class="inline-flex items-center rounded-full bg-sky-100 px-2.5 py-0.5 text-[11px] font-bold text-sky-800">
+                                    Pagamento parcial
+                                </span>
+                            {% else %}
+                                <span class="inline-flex items-center rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-semibold text-slate-700">
+                                    A vencer
+                                </span>
+                            {% endif %}
+                        </div>
+
+                        <p class="text-xs text-slate-600">
+                            {% if p.status == 'paid' %}
+                                Valor pago: <strong class="text-emerald-800">{{ p.paid_amount|default:p.amount|brl }}</strong>
+                                {% if p.paid_date %} • Em {{ p.paid_date|date:"d/m/Y" }}{% endif %}
+                                {% if p.payment_method %} • {{ p.get_payment_method_display }}{% endif %}
+                            {% elif row.is_cancelled %}
+                                Pagamento / Entrada registrada: <strong class="text-indigo-800">{{ p.paid_amount|default:0|brl }}</strong>
+                                {% if p.paid_date %} • Em {{ p.paid_date|date:"d/m/Y" }}{% endif %}
+                            {% else %}
+                                Vencimento: <strong class="{% if row.days_overdue > 0 %}text-rose-700{% else %}text-slate-900{% endif %}">{{ p.due_date|date:"d/m/Y" }}</strong>
+                                • Valor: <strong class="text-slate-900">{{ p.remaining_amount|brl }}</strong>
+                                {% if p.paid_amount %} (já pago: {{ p.paid_amount|brl }}){% endif %}
+                            {% endif %}
+                        </p>
+
+                        {% if row.suggested_fee > 0 and p.is_open %}
+                        <p class="text-[11px] font-semibold text-rose-700">
+                            Encargos estimados: + {{ row.suggested_fee|brl }} • Total estimado hoje: {{ row.estimated_total|brl }}
+                        </p>
+                        {% endif %}
+                    </div>
+
+                    <div class="no-print flex flex-wrap items-center gap-2 sm:shrink-0">
+                        {% for tx in row.receipts %}
+                        <a
+                            href="{% url 'public-receipt-view' tx.public_token %}"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            aria-label="Abrir recibo{% if row.receipts|length > 1 %} {{ forloop.counter }}{% endif %} da parcela {{ p.installment_number }} de {{ loan.num_installments }}"
+                            class="inline-flex min-h-[40px] sm:min-h-[36px] items-center rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-800 transition hover:bg-emerald-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+                        >
+                            Recibo{% if row.receipts|length > 1 %} #{{ forloop.counter }}{% endif %}
+                        </a>
+                        {% endfor %}
+
+                        {% if row.pix_charge %}
+                        <span id="pix-payload-{{ p.pk }}" class="hidden" aria-hidden="true">{{ row.pix_charge.payload }}</span>
+                        <button
+                            type="button"
+                            data-copy-target="#pix-payload-{{ p.pk }}"
+                            data-copy-feedback="#portal-copy-feedback"
+                            data-copy-label-copied="✓ PIX copiado!"
+                            data-copy-message="Código PIX da parcela {{ p.installment_number }} ({{ row.pix_charge.amount|brl }}) copiado! Cole no app do seu banco."
+                            aria-label="Copiar código PIX da parcela {{ p.installment_number }} de {{ loan.num_installments }}"
+                            class="inline-flex min-h-[40px] sm:min-h-[36px] items-center rounded-xl bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+                        >
+                            Copiar PIX
+                        </button>
+                        {% endif %}
+
+                        {% if not row.is_cancelled %}
+                        <a
+                            href="{% url 'public-promissory-view' p.public_token %}"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            aria-label="Abrir nota promissória da parcela {{ p.installment_number }} de {{ loan.num_installments }}"
+                            class="inline-flex min-h-[40px] sm:min-h-[36px] items-center rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400"
+                        >
+                            Promissória
+                        </a>
+                        {% endif %}
+                    </div>
+                </article>
+                {% endwith %}
+                {% empty %}
+                <p class="px-5 py-8 text-center text-sm text-slate-600">
+                    {% if loan.status == 'renegotiated' %}
+                        Este contrato foi encerrado por renegociação e substituído por um novo acordo. Consulte o credor para acessar o carnê atualizado.
+                    {% else %}
+                        Nenhuma parcela disponível para exibição neste contrato.
+                    {% endif %}
+                </p>
+                {% endfor %}
+            </div>
+        </section>
+
+        <footer class="pb-4 text-center text-[11px] text-slate-600 space-y-1">
+            <p>Portal digital somente leitura emitido por <strong>{{ company.name }}</strong>.</p>
+            <p>Dados pessoais parcialmente ocultados em conformidade com a LGPD.</p>
+        </footer>
+    </main>
+
+    {% if has_any_pix %}
+    <script src="{% static 'js/pix_copy.js' %}?v=3" defer></script>
+    {% endif %}
+</body>
+</html>

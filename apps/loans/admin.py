@@ -1,7 +1,14 @@
 from django.contrib import admin
 from django.utils.html import format_html
 
-from .models import CollectionInteraction, CollectionTemplate, Loan, LoanPayment, PaymentTransaction
+from .models import (
+    CollectionInteraction,
+    CollectionTemplate,
+    Loan,
+    LoanGuarantor,
+    LoanPayment,
+    PaymentTransaction,
+)
 from .templatetags.currency_tags import format_brl
 
 
@@ -46,6 +53,7 @@ class LoanAdmin(admin.ModelAdmin):
     search_fields = ('code', 'debtor__name', 'purpose', 'notes')
     readonly_fields = (
         'code',
+        'public_token',
         'parent_loan',
         'renegotiated_at',
         'renegotiated_by',
@@ -199,3 +207,17 @@ class CollectionInteractionAdmin(admin.ModelAdmin):
     search_fields = ('debtor__name', 'payment__promissory_code', 'notes')
     readonly_fields = ('created_at',)
     date_hierarchy = 'created_at'
+
+
+@admin.register(LoanGuarantor)
+class LoanGuarantorAdmin(admin.ModelAdmin):
+    list_display = ('loan', 'name', 'formatted_document', 'whatsapp', 'updated_at')
+    list_select_related = ('loan', 'loan__debtor')
+    search_fields = (
+        'loan__code',
+        'loan__debtor__name',
+        'name',
+        'document',
+        'collateral_description',
+    )
+    readonly_fields = ('created_at', 'updated_at')
