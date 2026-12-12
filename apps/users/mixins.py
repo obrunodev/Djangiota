@@ -3,7 +3,17 @@ from functools import wraps
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.mixins import LoginRequiredMixin
+from django.core.paginator import Paginator
 from django.shortcuts import redirect
+
+
+class PrecountedPaginator(Paginator):
+    """Paginator que reutiliza um COUNT já agregado pela view evitando query duplicada."""
+
+    def __init__(self, object_list, per_page, total_count=None, **kwargs):
+        super().__init__(object_list, per_page, **kwargs)
+        if total_count is not None:
+            self.__dict__['count'] = int(total_count)
 
 
 def resolve_current_company(request):

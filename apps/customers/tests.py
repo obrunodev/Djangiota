@@ -232,6 +232,83 @@ class CustomerMultiTenantAndFichaTest(TestCase):
         self.assertEqual(summary['total_paid'], Decimal('1120.00'))
         self.assertEqual(summary['open_balance'], Decimal('500.00'))
 
+    def test_debtor_list_pagination_preserves_all_filters_and_uses_compact_queries(self):
+        self.client.login(username='credor_a', password='password123')
+        session = self.client.session
+        session['current_company_id'] = self.company_a.id
+        session.save()
+
+        # Cria 27 clientes na faixa Bom Pagador (somando ao debtor_a = 28)
+        Debtor.objects.bulk_create(
+            [
+                Debtor(
+                    company=self.company_a,
+                    name=f'Pagador Lote {i:02d}',
+                    trust_score=740,
+                    trust_tier=Debtor.TIER_GOOD_PAYER,
+                    trust_level=Debtor.TRUST_LEVEL_HIGH,
+                )
+                for i in range(27)
+            ]
+        )
+
+        # Listagem sem filtro reutiliza total_debtors no PrecountedPaginator (<= 7 queries)
+        with CaptureQueriesContext(connection) as unfiltered_ctx:
+            resp_all = self.client.get(reverse('customers:client_list'))
+        self.assertEqual(resp_all.status_code, 200)
+        self.assertLessEqual(len(unfiltered_ctx), 7)
+        self.assertEqual(resp_all.context['page_obj'].paginator.count, 28)
+
+        with CaptureQueriesContext(connection) as ctx:
+            resp_p1 = self.client.get(
+                reverse('customers:client_list'),
+                {'trust_tier': Debtor.TIER_GOOD_PAYER, 'status': 'active', 'search': 'Pagador'},
+            )
+        self.assertEqual(resp_p1.status_code, 200)
+        self.assertLessEqual(len(ctx), 8)
+        self.assertTrue(resp_p1.context['is_paginated'])
+        self.assertEqual(len(resp_p1.context['debtors']), 25)
+        self.assertEqual(resp_p1.context['page_obj'].paginator.count, 27)
+        html_p1 = resp_p1.content.decode()
+        self.assertIn('trust_tier=good_payer', html_p1)
+        self.assertIn('status=active', html_p1)
+        self.assertIn('search=Pagador', html_p1)
+        self.assertIn('page=2', html_p1)
+
+        resp_p2 = self.client.get(
+            reverse('customers:client_list'),
+            {
+                'trust_tier': Debtor.TIER_GOOD_PAYER,
+                'status': 'active',
+                'search': 'Pagador',
+                'page': '2',
+            },
+        )
+        self.assertEqual(resp_p2.status_code, 200)
+        self.assertEqual(len(resp_p2.context['debtors']), 2)
+
+        # Filtro status=overdue (Exists) + parâmetros de página inválidos
+        today = timezone.localdate()
+        emit_bordero_directly(
+            company=self.company_a,
+            debtor=self.debtor_a,
+            user=self.user_a,
+            amount_borrowed=Decimal('300.00'),
+            interest_rate=Decimal('5.00'),
+            num_installments=1,
+            loan_date=today - timedelta(days=40),
+            first_payment_date=today - timedelta(days=5),
+        )
+        overdue_resp = self.client.get(reverse('customers:client_list'), {'status': 'overdue'})
+        self.assertEqual(overdue_resp.status_code, 200)
+        self.assertEqual(overdue_resp.context['page_obj'].paginator.count, 1)
+        self.assertContains(overdue_resp, self.debtor_a.name)
+        for bad_page in ('abc', '999', '0'):
+            self.assertEqual(
+                self.client.get(reverse('customers:client_list'), {'page': bad_page}).status_code,
+                200,
+            )
+
 
 class TrustRatingEngineTest(TestCase):
     def setUp(self):

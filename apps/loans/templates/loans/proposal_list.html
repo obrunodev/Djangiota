@@ -96,6 +96,8 @@
     </div>
     {% endfor %}
 </div>
+
+{% include 'components/pagination.html' %}
 {% else %}
     {% url 'proposal-create' as create_proposal_url %}
     {% if tab == 'rejected' %}

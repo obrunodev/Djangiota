@@ -1002,3 +1002,131 @@ class BorderoProposalAndPromissoryFlowTest(TestCase):
         neutral_resp = self.client.get(reverse('loan-dashboard'))
         self.assertTrue(neutral_resp.context['has_debtors'])
         self.assertNotContains(neutral_resp, 'Sua carteira está pronta para operar!')
+
+    def test_promissory_and_proposal_pagination_preserves_filters_and_unifies_counts(self):
+        self.client.login(username='credor_a', password='password123')
+        session = self.client.session
+        session['current_company_id'] = self.company_a.id
+        session.save()
+        today = timezone.localdate()
+
+        # Emite borderô com 30 parcelas para forçar paginação (>25) em Promissórias
+        emit_bordero_directly(
+            company=self.company_a,
+            debtor=self.debtor_a,
+            user=self.user_a,
+            amount_borrowed=Decimal('3000.00'),
+            interest_rate=Decimal('0.00'),
+            interest_type=Loan.INTEREST_FIXED_PERCENT,
+            installment_frequency=Loan.FREQ_WEEKLY,
+            num_installments=30,
+            loan_date=today,
+            first_payment_date=today + timedelta(days=1),
+            purpose='Paginação NPs',
+        )
+
+        # Aquece throttle e mede queries em promissory_list (5 contadores unificados em 1 query)
+        self.assertEqual(self.client.get(reverse('promissory-list')).status_code, 200)
+        with CaptureQueriesContext(connection) as prom_unfiltered_ctx:
+            self.assertEqual(self.client.get(reverse('promissory-list')).status_code, 200)
+        self.assertLessEqual(len(prom_unfiltered_ctx), 6)
+
+        with CaptureQueriesContext(connection) as prom_ctx:
+            prom_p1 = self.client.get(
+                reverse('promissory-list'),
+                {'tab': 'open', 'search': 'Sacado A'},
+            )
+        self.assertEqual(prom_p1.status_code, 200)
+        self.assertLessEqual(len(prom_ctx), 7)
+        self.assertTrue(prom_p1.context['is_paginated'])
+        self.assertEqual(len(prom_p1.context['promissories']), 25)
+        self.assertEqual(prom_p1.context['page_obj'].paginator.count, 32)
+        self.assertEqual(prom_p1.context['counts']['open'], 32)
+        # Link Próxima preserva tab e search via url_replace
+        p1_html = prom_p1.content.decode()
+        self.assertIn('tab=open', p1_html)
+        self.assertIn('search=Sacado+A', p1_html)
+        self.assertIn('page=2', p1_html)
+
+        prom_p2 = self.client.get(
+            reverse('promissory-list'),
+            {'tab': 'open', 'search': 'Sacado A', 'page': '2'},
+        )
+        self.assertEqual(prom_p2.status_code, 200)
+        self.assertEqual(len(prom_p2.context['promissories']), 7)
+
+        # Páginas inválidas ou fora da faixa fazem fallback seguro sem erro 404/500
+        for bad_page in ('abc', '0', '-2', '999'):
+            bad_resp = self.client.get(reverse('promissory-list'), {'page': bad_page})
+            self.assertEqual(bad_resp.status_code, 200)
+
+        # Cria 27 pedidos pendentes para forçar paginação (>25) em Pedidos
+        for i in range(27):
+            create_proposal(
+                company=self.company_a,
+                debtor=self.debtor_a,
+                amount_borrowed=Decimal('100.00'),
+                interest_rate=Decimal('5.00'),
+                num_installments=1,
+                loan_date=today,
+                first_payment_date=today + timedelta(days=30),
+                purpose=f'Pedido #{i}',
+            )
+
+        with CaptureQueriesContext(connection) as prop_ctx:
+            prop_p1 = self.client.get(reverse('proposal-list'), {'tab': 'pending'})
+        self.assertEqual(prop_p1.status_code, 200)
+        self.assertLessEqual(len(prop_ctx), 6)
+        self.assertTrue(prop_p1.context['is_paginated'])
+        self.assertEqual(len(prop_p1.context['proposals']), 25)
+        self.assertEqual(prop_p1.context['pending_count'], 27)
+        self.assertIn('tab=pending', prop_p1.content.decode())
+        self.assertIn('page=2', prop_p1.content.decode())
+
+        prop_p2 = self.client.get(reverse('proposal-list'), {'tab': 'pending', 'page': '2'})
+        self.assertEqual(prop_p2.status_code, 200)
+        self.assertEqual(len(prop_p2.context['proposals']), 2)
+        self.assertEqual(
+            self.client.get(reverse('proposal-list'), {'page': 'abc'}).status_code, 200
+        )
+
+        # LoanListView (20/página) preserva debtor + status + search na paginação via url_replace
+        for i in range(21):
+            emit_bordero_directly(
+                company=self.company_a,
+                debtor=self.debtor_a,
+                user=self.user_a,
+                amount_borrowed=Decimal('200.00'),
+                interest_rate=Decimal('5.00'),
+                num_installments=1,
+                loan_date=today,
+                first_payment_date=today + timedelta(days=30),
+                purpose=f'FiltroBordero {i:02d}',
+            )
+        loans_p1 = self.client.get(
+            reverse('loan-list'),
+            {
+                'debtor': str(self.debtor_a.pk),
+                'status': Loan.STATUS_ACTIVE,
+                'search': 'FiltroBordero',
+            },
+        )
+        self.assertEqual(loans_p1.status_code, 200)
+        self.assertTrue(loans_p1.context['is_paginated'])
+        self.assertEqual(len(loans_p1.context['loans']), 20)
+        loans_p1_html = loans_p1.content.decode()
+        self.assertIn(f'debtor={self.debtor_a.pk}', loans_p1_html)
+        self.assertIn('status=active', loans_p1_html)
+        self.assertIn('search=FiltroBordero', loans_p1_html)
+        self.assertIn('page=2', loans_p1_html)
+        loans_p2 = self.client.get(
+            reverse('loan-list'),
+            {
+                'debtor': str(self.debtor_a.pk),
+                'status': Loan.STATUS_ACTIVE,
+                'search': 'FiltroBordero',
+                'page': '2',
+            },
+        )
+        self.assertEqual(loans_p2.status_code, 200)
+        self.assertEqual(len(loans_p2.context['loans']), 1)

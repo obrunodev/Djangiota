@@ -127,6 +127,8 @@
         </table>
     </div>
 </div>
+
+{% include 'components/pagination.html' %}
 {% else %}
     {% include 'components/empty_state.html' with title='Nenhuma nota promissória nesta visualização' description='Tudo limpo por aqui! Alterne entre as abas acima ou emita um novo borderô.' %}
 {% endif %}

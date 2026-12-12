@@ -2,13 +2,24 @@ from decimal import ROUND_HALF_UP, Decimal
 
 from django.contrib import messages
 from django.core.exceptions import ValidationError
-from django.db.models import Count, Q, RestrictedError, Sum
+from django.db.models import (
+    Count,
+    Exists,
+    IntegerField,
+    OuterRef,
+    Q,
+    RestrictedError,
+    Subquery,
+    Sum,
+    Value,
+)
+from django.db.models.functions import Coalesce
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from django.views.decorators.http import require_POST
 
 from apps.loans.models import Loan, LoanPayment, LoanPaymentQuerySet
-from apps.users.mixins import company_required, resolve_current_company
+from apps.users.mixins import PrecountedPaginator, company_required, resolve_current_company
 
 from .forms import (
     BonusTierRuleFormSet,
@@ -27,27 +38,33 @@ def debtor_list(request):
     company = resolve_current_company(request)
     today = timezone.localdate()
 
-    debtors = company.debtors.annotate(
-        loans_count=Count('loans', distinct=True),
-        overdue_payments_count=Count(
-            'loans__payments',
-            filter=Q(loans__status__in=[Loan.STATUS_ACTIVE, Loan.STATUS_OVERDUE])
-            & (
-                Q(loans__payments__status=LoanPayment.STATUS_OVERDUE)
-                | Q(
-                    loans__payments__status__in=[
-                        LoanPayment.STATUS_PENDING,
-                        LoanPayment.STATUS_PARTIALLY_PAID,
-                    ],
-                    loans__payments__due_date__lt=today,
-                )
-            ),
-            distinct=True,
-        ),
+    loans_subquery = (
+        Loan.objects.filter(company=company, debtor_id=OuterRef('pk'))
+        .values('debtor_id')
+        .annotate(c=Count('id'))
+        .values('c')
+        .order_by()[:1]
+    )
+    overdue_subquery = (
+        LoanPayment.objects.filter(loan__company=company, loan__debtor_id=OuterRef('pk'))
+        .overdue(today)
+        .values('loan__debtor_id')
+        .annotate(c=Count('id'))
+        .values('c')
+        .order_by()[:1]
     )
 
+    debtors = company.debtors.annotate(
+        loans_count=Coalesce(Subquery(loans_subquery, output_field=IntegerField()), Value(0)),
+        overdue_payments_count=Coalesce(
+            Subquery(overdue_subquery, output_field=IntegerField()), Value(0)
+        ),
+    ).order_by('name', 'id')
+
+    has_filters = False
     search = request.GET.get('search', '').strip()
     if search:
+        has_filters = True
         digits = normalize_digits(search)
         query = Q(name__icontains=search) | Q(whatsapp__icontains=search)
         if digits:
@@ -57,6 +74,7 @@ def debtor_list(request):
     trust_tier = request.GET.get('trust_tier', '').strip()
     valid_tiers = {code for code, _ in Debtor.TRUST_TIER_CHOICES}
     if trust_tier in valid_tiers:
+        has_filters = True
         debtors = debtors.filter(trust_tier=trust_tier)
 
     # Compatibilidade com filtro legado trust_level
@@ -66,24 +84,49 @@ def debtor_list(request):
         Debtor.TRUST_LEVEL_MEDIUM,
         Debtor.TRUST_LEVEL_HIGH,
     }:
+        has_filters = True
         debtors = debtors.filter(trust_level=trust_level)
 
     status_filter = request.GET.get('status', '').strip()
     if status_filter == 'active':
+        has_filters = True
         debtors = debtors.filter(is_blocked=False)
     elif status_filter == 'blocked':
+        has_filters = True
         debtors = debtors.filter(is_blocked=True)
     elif status_filter == 'overdue':
-        debtors = debtors.filter(overdue_payments_count__gt=0)
+        has_filters = True
+        debtors = debtors.filter(
+            Exists(
+                LoanPayment.objects.filter(
+                    loan__company=company, loan__debtor_id=OuterRef('pk')
+                ).overdue(today)
+            )
+        )
+
+    summary = company.debtors.aggregate(
+        total_debtors=Count('id'),
+        blocked_count=Count('id', filter=Q(is_blocked=True)),
+    )
+    total_debtors = summary['total_debtors'] or 0
+    blocked_count = summary['blocked_count'] or 0
+
+    page_obj = PrecountedPaginator(
+        debtors,
+        25,
+        total_count=total_debtors if not has_filters else None,
+    ).get_page(request.GET.get('page'))
 
     return render(
         request,
         'customers/client_list.html',
         {
             'company': company,
-            'debtors': debtors,
-            'total_debtors': company.debtors.count(),
-            'blocked_count': company.debtors.filter(is_blocked=True).count(),
+            'debtors': page_obj,
+            'page_obj': page_obj,
+            'is_paginated': page_obj.has_other_pages(),
+            'total_debtors': total_debtors,
+            'blocked_count': blocked_count,
             'tier_choices': Debtor.TRUST_TIER_CHOICES,
             'search': search,
             'selected_trust_tier': trust_tier,

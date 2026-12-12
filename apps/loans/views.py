@@ -3,8 +3,8 @@ from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 from django.contrib import messages
 from django.core.exceptions import ValidationError
-from django.db.models import Count, Q, Sum
-from django.db.models.functions import TruncMonth
+from django.db.models import Count, IntegerField, OuterRef, Q, Subquery, Sum, Value
+from django.db.models.functions import Coalesce, TruncMonth
 from django.http import HttpResponseRedirect
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse, reverse_lazy
@@ -16,6 +16,7 @@ from apps.customers.models import CompanyBonusPolicy, Debtor
 from apps.customers.services.bonus_policy import BonusPolicyService
 from apps.users.mixins import (
     CompanyScopedQuerysetMixin,
+    PrecountedPaginator,
     company_required,
     resolve_current_company,
 )
@@ -118,44 +119,56 @@ def proposal_list(request):
     today = timezone.localdate()
     tab = request.GET.get('tab', 'pending')
 
+    summary = Loan.objects.filter(
+        company=company,
+        status__in=[Loan.STATUS_PENDING_APPROVAL, Loan.STATUS_REJECTED],
+    ).aggregate(
+        pending_count=Count('id', filter=Q(status=Loan.STATUS_PENDING_APPROVAL)),
+        pending_volume=Sum('amount_borrowed', filter=Q(status=Loan.STATUS_PENDING_APPROVAL)),
+        rejected_count=Count('id', filter=Q(status=Loan.STATUS_REJECTED)),
+    )
+    pending_count = summary['pending_count'] or 0
+    pending_volume = (summary['pending_volume'] or Decimal('0.00')).quantize(
+        Decimal('0.01'), rounding=ROUND_HALF_UP
+    )
+    rejected_count = summary['rejected_count'] or 0
+    request._nav_pending_proposals_count = pending_count
+
+    overdue_subquery = (
+        LoanPayment.objects.filter(loan__company=company, loan__debtor_id=OuterRef('debtor_id'))
+        .overdue(today)
+        .values('loan__debtor_id')
+        .annotate(c=Count('id'))
+        .values('c')
+        .order_by()[:1]
+    )
+
     target_status = (
         Loan.STATUS_REJECTED if tab == 'rejected' else Loan.STATUS_PENDING_APPROVAL
     )
-    proposals = (
+    ordering = ('requested_at', 'id') if tab != 'rejected' else ('-reviewed_at', '-id')
+    proposals_qs = (
         Loan.objects.filter(company=company, status=target_status)
         .select_related('debtor', 'reviewed_by')
         .annotate(
-            debtor_overdue_count=Count(
-                'debtor__loans__payments',
-                filter=Q(
-                    debtor__loans__status__in=[Loan.STATUS_ACTIVE, Loan.STATUS_OVERDUE],
-                )
-                & (
-                    Q(debtor__loans__payments__status=LoanPayment.STATUS_OVERDUE)
-                    | Q(
-                        debtor__loans__payments__status__in=[
-                            LoanPayment.STATUS_PENDING,
-                            LoanPayment.STATUS_PARTIALLY_PAID,
-                        ],
-                        debtor__loans__payments__due_date__lt=today,
-                    )
-                ),
-                distinct=True,
+            debtor_overdue_count=Coalesce(
+                Subquery(overdue_subquery, output_field=IntegerField()), Value(0)
             )
         )
-        .order_by('requested_at' if tab == 'pending' else '-reviewed_at')
+        .order_by(*ordering)
     )
-
-    pending_qs = Loan.objects.filter(company=company, status=Loan.STATUS_PENDING_APPROVAL)
-    pending_count = pending_qs.count()
-    pending_volume = pending_qs.aggregate(total=Sum('amount_borrowed'))['total'] or Decimal('0.00')
-    rejected_count = Loan.objects.filter(company=company, status=Loan.STATUS_REJECTED).count()
+    total_for_tab = rejected_count if tab == 'rejected' else pending_count
+    page_obj = PrecountedPaginator(
+        proposals_qs, 25, total_count=total_for_tab
+    ).get_page(request.GET.get('page'))
 
     return render(
         request,
         'loans/proposal_list.html',
         {
-            'proposals': proposals,
+            'proposals': page_obj,
+            'page_obj': page_obj,
+            'is_paginated': page_obj.has_other_pages(),
             'tab': tab,
             'pending_count': pending_count,
             'pending_volume': pending_volume,
@@ -696,47 +709,70 @@ def promissory_list(request):
             | Q(loan__debtor__name__icontains=search)
         )
 
-    open_qs = base_qs.open_for_active_loans()
-    overdue_qs = base_qs.overdue(today)
+    active_loan_q = Q(loan__status__in=[Loan.STATUS_ACTIVE, Loan.STATUS_OVERDUE])
+    open_q = active_loan_q & Q(
+        status__in=[
+            LoanPayment.STATUS_PENDING,
+            LoanPayment.STATUS_OVERDUE,
+            LoanPayment.STATUS_PARTIALLY_PAID,
+        ]
+    )
+    overdue_q = active_loan_q & (
+        Q(status=LoanPayment.STATUS_OVERDUE)
+        | Q(
+            status__in=[LoanPayment.STATUS_PENDING, LoanPayment.STATUS_PARTIALLY_PAID],
+            due_date__lt=today,
+        )
+    )
+    due_today_q = active_loan_q & Q(
+        status__in=[LoanPayment.STATUS_PENDING, LoanPayment.STATUS_PARTIALLY_PAID],
+        due_date=today,
+    )
+    next_7_days_q = active_loan_q & Q(
+        status__in=[LoanPayment.STATUS_PENDING, LoanPayment.STATUS_PARTIALLY_PAID],
+        due_date__gte=today,
+        due_date__lte=in_7_days,
+    )
 
-    counts = {
-        'open': open_qs.count(),
-        'overdue': overdue_qs.count(),
-        'due_today': open_qs.filter(
-            status__in=[LoanPayment.STATUS_PENDING, LoanPayment.STATUS_PARTIALLY_PAID],
-            due_date=today,
-        ).count(),
-        'next_7_days': open_qs.filter(
-            status__in=[LoanPayment.STATUS_PENDING, LoanPayment.STATUS_PARTIALLY_PAID],
-            due_date__gte=today,
-            due_date__lte=in_7_days,
-        ).count(),
-        'paid': base_qs.filter(status=LoanPayment.STATUS_PAID).count(),
-    }
+    counts = base_qs.aggregate(
+        open=Count('id', filter=open_q),
+        overdue=Count('id', filter=overdue_q),
+        due_today=Count('id', filter=due_today_q),
+        next_7_days=Count('id', filter=next_7_days_q),
+        paid=Count('id', filter=Q(status=LoanPayment.STATUS_PAID)),
+    )
+    if not search:
+        request._nav_overdue_promissories_count = counts['overdue'] or 0
 
     if tab == 'overdue':
-        promissories = overdue_qs.order_by('due_date')
+        promissories_qs = base_qs.filter(overdue_q).order_by('due_date', 'id')
+        tab_total = counts['overdue'] or 0
     elif tab == 'due_today':
-        promissories = open_qs.filter(
-            status__in=[LoanPayment.STATUS_PENDING, LoanPayment.STATUS_PARTIALLY_PAID],
-            due_date=today,
-        ).order_by('due_date')
+        promissories_qs = base_qs.filter(due_today_q).order_by('due_date', 'id')
+        tab_total = counts['due_today'] or 0
     elif tab == 'next_7_days':
-        promissories = open_qs.filter(
-            status__in=[LoanPayment.STATUS_PENDING, LoanPayment.STATUS_PARTIALLY_PAID],
-            due_date__gte=today,
-            due_date__lte=in_7_days,
-        ).order_by('due_date')
+        promissories_qs = base_qs.filter(next_7_days_q).order_by('due_date', 'id')
+        tab_total = counts['next_7_days'] or 0
     elif tab == 'paid':
-        promissories = base_qs.filter(status=LoanPayment.STATUS_PAID).order_by('-paid_date')
+        promissories_qs = base_qs.filter(status=LoanPayment.STATUS_PAID).order_by(
+            '-paid_date', '-id'
+        )
+        tab_total = counts['paid'] or 0
     else:
-        promissories = open_qs.order_by('due_date')
+        promissories_qs = base_qs.filter(open_q).order_by('due_date', 'id')
+        tab_total = counts['open'] or 0
+
+    page_obj = PrecountedPaginator(
+        promissories_qs, 25, total_count=tab_total
+    ).get_page(request.GET.get('page'))
 
     return render(
         request,
         'loans/promissory_list.html',
         {
-            'promissories': promissories,
+            'promissories': page_obj,
+            'page_obj': page_obj,
+            'is_paginated': page_obj.has_other_pages(),
             'tab': tab,
             'search': search,
             'counts': counts,
