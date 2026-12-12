@@ -29,7 +29,7 @@
         Cancelar Borderô
     </button>
     {% endif %}
-    {% if loan.can_be_deleted %}
+    {% if can_be_deleted %}
     <a href="{% url 'loan-delete' loan.id %}" class="rounded-xl border border-rose-200 bg-white px-3.5 py-2 text-xs font-semibold text-rose-700 shadow-xs transition hover:bg-rose-50">
         Excluir
     </a>

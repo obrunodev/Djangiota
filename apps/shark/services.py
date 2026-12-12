@@ -1,21 +1,23 @@
 from datetime import date, timedelta
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 
-from django.db.models import Sum
+from django.db.models import Count, Q, Sum
 from django.urls import reverse
 from django.utils import timezone
 
 from apps.customers.models import Debtor, TrustScoreEvent
-from apps.loans.models import Loan, LoanPayment
+from apps.loans.models import Loan, LoanPayment, LoanPaymentQuerySet
 from apps.users.cache import (
     get_cached_shark_briefing,
     get_company_cache_version,
     set_cached_shark_briefing,
 )
 
+TWO_PLACES = Decimal('0.01')
+
 
 def _fmt_brl(value: Decimal | None) -> str:
-    amount = value or Decimal('0.00')
+    amount = (value or Decimal('0.00')).quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
     formatted = f'{amount:,.2f}'.replace(',', 'X').replace('.', ',').replace('X', '.')
     return f'R$ {formatted}'
 
@@ -27,171 +29,196 @@ class SharkAdvisorService:
     def _compute_raw_briefing(cls, company, today: date) -> dict:
         messages_list: list[dict] = []
 
-        # 1) Notas Promissórias Atrasadas (Prioridade Crítica)
-        overdue_payments = list(
-            LoanPayment.objects.filter(loan__company=company)
-            .overdue(today)
-            .select_related('loan', 'loan__debtor')
-            .order_by('due_date')
+        # 1) Agregação unificada de promissórias (atrasadas, hoje, próximos 3 dias) em 1 query SQL
+        active_loan_q = Q(loan__status__in=[Loan.STATUS_ACTIVE, Loan.STATUS_OVERDUE])
+        overdue_q = active_loan_q & (
+            Q(status=LoanPayment.STATUS_OVERDUE)
+            | Q(
+                status__in=[LoanPayment.STATUS_PENDING, LoanPayment.STATUS_PARTIALLY_PAID],
+                due_date__lt=today,
+            )
         )
-        overdue_count = len(overdue_payments)
-        overdue_total = sum((p.remaining_amount for p in overdue_payments), Decimal('0.00'))
+        due_today_q = active_loan_q & Q(
+            status__in=[LoanPayment.STATUS_PENDING, LoanPayment.STATUS_PARTIALLY_PAID],
+            due_date=today,
+        )
+        upcoming_3d_q = active_loan_q & Q(
+            status__in=[LoanPayment.STATUS_PENDING, LoanPayment.STATUS_PARTIALLY_PAID],
+            due_date__gt=today,
+            due_date__lte=today + timedelta(days=3),
+        )
+        rem_expr = LoanPaymentQuerySet.remaining_amount_expression()
 
+        base_payments = LoanPayment.objects.filter(loan__company=company)
+        payment_stats = base_payments.aggregate(
+            overdue_count=Count('id', filter=overdue_q),
+            overdue_total=Sum(rem_expr, filter=overdue_q),
+            due_today_count=Count('id', filter=due_today_q),
+            due_today_total=Sum(rem_expr, filter=due_today_q),
+            upcoming_3d_count=Count('id', filter=upcoming_3d_q),
+            upcoming_3d_total=Sum(rem_expr, filter=upcoming_3d_q),
+        )
+
+        overdue_count = payment_stats['overdue_count'] or 0
+        overdue_total = (payment_stats['overdue_total'] or Decimal('0.00')).quantize(
+            TWO_PLACES, rounding=ROUND_HALF_UP
+        )
+        due_today_count = payment_stats['due_today_count'] or 0
+        due_today_total = (payment_stats['due_today_total'] or Decimal('0.00')).quantize(
+            TWO_PLACES, rounding=ROUND_HALF_UP
+        )
+        upcoming_3d_count = payment_stats['upcoming_3d_count'] or 0
+        upcoming_3d_total = (payment_stats['upcoming_3d_total'] or Decimal('0.00')).quantize(
+            TWO_PLACES, rounding=ROUND_HALF_UP
+        )
+
+        # Destaque cirúrgico de atraso (apenas LIMIT 1 em vez de carregar toda a carteira)
         if overdue_count > 0:
-            oldest = overdue_payments[0]
-            oldest_days = oldest.days_overdue(today)
-            plural_t = (
-                'nota promissória atrasada'
-                if overdue_count == 1
-                else 'notas promissórias atrasadas'
+            oldest = (
+                base_payments.overdue(today)
+                .select_related('loan', 'loan__debtor')
+                .order_by('due_date', 'id')
+                .first()
             )
-            messages_list.append(
-                {
-                    'id': f'overdue-summary-{company.id}-{today.isoformat()}',
-                    'category': 'overdue',
-                    'category_label': 'Atraso Crítico',
-                    'severity': 'critical',
-                    'mood': 'angry',
-                    'text': (
-                        f'Alerta vermelho, chefe! Temos {overdue_count} {plural_t} '
-                        f'somando {_fmt_brl(overdue_total)}. '
-                        f'A mais antiga é de {oldest.loan.debtor.name} ({oldest_days}d em atraso).'
-                    ),
-                    'cta_label': 'Ver atrasadas',
-                    'cta_url': f"{reverse('promissory-list')}?tab=overdue",
-                }
-            )
-
-            # Alerta cirúrgico para o pior atraso com ação direta
-            messages_list.append(
-                {
-                    'id': f'overdue-worst-{oldest.id}-{today.isoformat()}',
-                    'category': 'overdue',
-                    'category_label': 'Cobrança Prioritária',
-                    'severity': 'critical',
-                    'mood': 'angry',
-                    'text': (
-                        f'{oldest.loan.debtor.name} está há {oldest_days} dia(s) sem quitar '
-                        f'a promissória {oldest.display_code} '
-                        f'({_fmt_brl(oldest.remaining_amount)}). '
-                        'Vamos cobrar ou dar baixa?'
-                    ),
-                    'cta_label': 'Abrir borderô',
-                    'cta_url': reverse('loan-detail', args=(oldest.loan_id,)),
-                }
-            )
-
-        # 2) Pedidos de Empréstimo Pendentes (Alta Prioridade)
-        pending_proposals = list(
-            Loan.objects.filter(
-                company=company,
-                status=Loan.STATUS_PENDING_APPROVAL,
-            )
-            .select_related('debtor')
-            .order_by('requested_at')
-        )
-        pending_proposals_count = len(pending_proposals)
-        if pending_proposals_count > 0:
-            proposals_volume = sum(
-                (p.amount_borrowed for p in pending_proposals), Decimal('0.00')
-            )
-            first_prop = pending_proposals[0]
-            if pending_proposals_count == 1:
-                prop_text = (
-                    f'Tem 1 pedido de empréstimo pendente: {first_prop.debtor.name} pediu '
-                    f'{_fmt_brl(first_prop.amount_borrowed)} ({first_prop.num_installments}x). '
-                    'Vamos analisar?'
-                )
-                prop_cta_url = reverse('proposal-review', args=(first_prop.pk,))
-                prop_cta_label = 'Analisar pedido'
-            else:
-                prop_text = (
-                    f'Chefe, existem {pending_proposals_count} pedidos de empréstimo aguardando '
-                    f'aprovação somando {_fmt_brl(proposals_volume)}. '
-                    f'O mais antigo é de {first_prop.debtor.name}!'
-                )
-                prop_cta_url = reverse('proposal-list')
-                prop_cta_label = 'Ver pedidos'
-
-            messages_list.append(
-                {
-                    'id': (
-                        f'proposals-pending-{company.id}-{pending_proposals_count}-'
-                        f'{today.isoformat()}'
-                    ),
-                    'category': 'proposal',
-                    'category_label': 'Pedidos Pendentes',
-                    'severity': 'high',
-                    'mood': 'alert',
-                    'text': prop_text,
-                    'cta_label': prop_cta_label,
-                    'cta_url': prop_cta_url,
-                }
-            )
-
-        # 3) Promissórias Vencendo Hoje e Próximos 3 dias
-        due_today_payments = list(
-            LoanPayment.objects.filter(
-                loan__company=company,
-                loan__status__in=[Loan.STATUS_ACTIVE, Loan.STATUS_OVERDUE],
-                status__in=[LoanPayment.STATUS_PENDING, LoanPayment.STATUS_PARTIALLY_PAID],
-                due_date=today,
-            )
-            .select_related('loan', 'loan__debtor')
-            .order_by('id')
-        )
-        due_today_count = len(due_today_payments)
-        if due_today_count > 0:
-            due_today_total = sum(
-                (p.remaining_amount for p in due_today_payments), Decimal('0.00')
-            )
-            plural_today = 'promissória vence' if due_today_count == 1 else 'promissórias vencem'
-            messages_list.append(
-                {
-                    'id': f'due-today-{company.id}-{today.isoformat()}',
-                    'category': 'due_today',
-                    'category_label': 'Vence Hoje',
-                    'severity': 'medium',
-                    'mood': 'alert',
-                    'text': (
-                        f'Fica de olho no PIX! Hoje {due_today_count} {plural_today} '
-                        f'totalizando {_fmt_brl(due_today_total)} '
-                        f'(ex.: {due_today_payments[0].loan.debtor.name}).'
-                    ),
-                    'cta_label': 'Ver vencimentos',
-                    'cta_url': f"{reverse('promissory-list')}?tab=due_today",
-                }
-            )
-        else:
-            upcoming_3d = LoanPayment.objects.filter(
-                loan__company=company,
-                loan__status__in=[Loan.STATUS_ACTIVE, Loan.STATUS_OVERDUE],
-                status__in=[LoanPayment.STATUS_PENDING, LoanPayment.STATUS_PARTIALLY_PAID],
-                due_date__gt=today,
-                due_date__lte=today + timedelta(days=3),
-            )
-            upcoming_3d_count = upcoming_3d.count()
-            if upcoming_3d_count > 0:
-                upcoming_3d_total = upcoming_3d.aggregate(total=Sum('amount'))['total'] or Decimal(
-                    '0.00'
+            if oldest is not None:
+                oldest_days = oldest.days_overdue(today)
+                plural_t = (
+                    'nota promissória atrasada'
+                    if overdue_count == 1
+                    else 'notas promissórias atrasadas'
                 )
                 messages_list.append(
                     {
-                        'id': f'due-soon-{company.id}-{today.isoformat()}',
-                        'category': 'upcoming',
-                        'category_label': 'Próximos 3 dias',
-                        'severity': 'medium',
-                        'mood': 'alert',
+                        'id': f'overdue-summary-{company.id}-{today.isoformat()}',
+                        'category': 'overdue',
+                        'category_label': 'Atraso Crítico',
+                        'severity': 'critical',
+                        'mood': 'angry',
                         'text': (
-                            f'Nos próximos 3 dias vencem {upcoming_3d_count} promissória(s) '
-                            f'somando {_fmt_brl(upcoming_3d_total)}. Que tal enviar um lembrete?'
+                            f'Alerta vermelho, chefe! Temos {overdue_count} {plural_t} '
+                            f'somando {_fmt_brl(overdue_total)}. '
+                            f'A mais antiga é de {oldest.loan.debtor.name} '
+                            f'({oldest_days}d em atraso).'
                         ),
-                        'cta_label': 'Ver próximos 7 dias',
-                        'cta_url': f"{reverse('promissory-list')}?tab=next_7_days",
+                        'cta_label': 'Ver atrasadas',
+                        'cta_url': f"{reverse('promissory-list')}?tab=overdue",
                     }
                 )
 
-        # 4) Destaques de Rating nas últimas 48h (Promoção para Bom Pagador/VIP ou Queda p/ Risco)
+                messages_list.append(
+                    {
+                        'id': f'overdue-worst-{oldest.id}-{today.isoformat()}',
+                        'category': 'overdue',
+                        'category_label': 'Cobrança Prioritária',
+                        'severity': 'critical',
+                        'mood': 'angry',
+                        'text': (
+                            f'{oldest.loan.debtor.name} está há {oldest_days} dia(s) sem quitar '
+                            f'a promissória {oldest.display_code} '
+                            f'({_fmt_brl(oldest.remaining_amount)}). '
+                            'Vamos cobrar ou dar baixa?'
+                        ),
+                        'cta_label': 'Abrir borderô',
+                        'cta_url': reverse('loan-detail', args=(oldest.loan_id,)),
+                    }
+                )
+
+        # 2) Pedidos de Empréstimo Pendentes (SQL aggregate + LIMIT 1)
+        pending_qs = Loan.objects.filter(
+            company=company,
+            status=Loan.STATUS_PENDING_APPROVAL,
+        )
+        proposal_stats = pending_qs.aggregate(
+            pending_count=Count('id'),
+            pending_volume=Sum('amount_borrowed'),
+        )
+        pending_proposals_count = proposal_stats['pending_count'] or 0
+        if pending_proposals_count > 0:
+            proposals_volume = (proposal_stats['pending_volume'] or Decimal('0.00')).quantize(
+                TWO_PLACES, rounding=ROUND_HALF_UP
+            )
+            first_prop = pending_qs.select_related('debtor').order_by('requested_at', 'id').first()
+            if first_prop is not None:
+                if pending_proposals_count == 1:
+                    prop_text = (
+                        f'Tem 1 pedido de empréstimo pendente: {first_prop.debtor.name} pediu '
+                        f'{_fmt_brl(first_prop.amount_borrowed)} '
+                        f'({first_prop.num_installments}x). '
+                        'Vamos analisar?'
+                    )
+                    prop_cta_url = reverse('proposal-review', args=(first_prop.pk,))
+                    prop_cta_label = 'Analisar pedido'
+                else:
+                    prop_text = (
+                        f'Chefe, existem {pending_proposals_count} pedidos de empréstimo '
+                        f'aguardando aprovação somando {_fmt_brl(proposals_volume)}. '
+                        f'O mais antigo é de {first_prop.debtor.name}!'
+                    )
+                    prop_cta_url = reverse('proposal-list')
+                    prop_cta_label = 'Ver pedidos'
+
+                messages_list.append(
+                    {
+                        'id': (
+                            f'proposals-pending-{company.id}-{pending_proposals_count}-'
+                            f'{today.isoformat()}'
+                        ),
+                        'category': 'proposal',
+                        'category_label': 'Pedidos Pendentes',
+                        'severity': 'high',
+                        'mood': 'alert',
+                        'text': prop_text,
+                        'cta_label': prop_cta_label,
+                        'cta_url': prop_cta_url,
+                    }
+                )
+
+        # 3) Promissórias Vencendo Hoje (LIMIT 1) ou Próximos 3 dias (já agregado acima)
+        if due_today_count > 0:
+            first_due_today = (
+                base_payments.filter(due_today_q)
+                .select_related('loan', 'loan__debtor')
+                .order_by('id')
+                .first()
+            )
+            if first_due_today is not None:
+                plural_today = (
+                    'promissória vence' if due_today_count == 1 else 'promissórias vencem'
+                )
+                messages_list.append(
+                    {
+                        'id': f'due-today-{company.id}-{today.isoformat()}',
+                        'category': 'due_today',
+                        'category_label': 'Vence Hoje',
+                        'severity': 'medium',
+                        'mood': 'alert',
+                        'text': (
+                            f'Fica de olho no PIX! Hoje {due_today_count} {plural_today} '
+                            f'totalizando {_fmt_brl(due_today_total)} '
+                            f'(ex.: {first_due_today.loan.debtor.name}).'
+                        ),
+                        'cta_label': 'Ver vencimentos',
+                        'cta_url': f"{reverse('promissory-list')}?tab=due_today",
+                    }
+                )
+        elif upcoming_3d_count > 0:
+            messages_list.append(
+                {
+                    'id': f'due-soon-{company.id}-{today.isoformat()}',
+                    'category': 'upcoming',
+                    'category_label': 'Próximos 3 dias',
+                    'severity': 'medium',
+                    'mood': 'alert',
+                    'text': (
+                        f'Nos próximos 3 dias vencem {upcoming_3d_count} promissória(s) '
+                        f'somando {_fmt_brl(upcoming_3d_total)}. Que tal enviar um lembrete?'
+                    ),
+                    'cta_label': 'Ver próximos 7 dias',
+                    'cta_url': f"{reverse('promissory-list')}?tab=next_7_days",
+                }
+            )
+
+        # 4) Destaques de Rating nas últimas 48h (LIMIT 1)
         since_48h = timezone.now() - timedelta(hours=48)
         recent_upgrade = (
             TrustScoreEvent.objects.filter(

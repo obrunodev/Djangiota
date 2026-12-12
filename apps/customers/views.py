@@ -4,6 +4,7 @@ from django.contrib import messages
 from django.core.exceptions import ValidationError
 from django.db.models import (
     Count,
+    DecimalField,
     Exists,
     IntegerField,
     OuterRef,
@@ -139,34 +140,92 @@ def debtor_list(request):
 @company_required
 def debtor_detail(request, pk):
     company = resolve_current_company(request)
-    debtor = get_object_or_404(company.debtors, pk=pk)
     today = timezone.localdate()
+    two_places = Decimal('0.01')
+    money_field = DecimalField(max_digits=14, decimal_places=2)
 
-    all_loans = debtor.loans.all().order_by('-created_at')
-    formal_statuses = [Loan.STATUS_ACTIVE, Loan.STATUS_OVERDUE, Loan.STATUS_PAID]
-    formal_loans = all_loans.filter(status__in=formal_statuses)
-
-    total_borrowed = formal_loans.aggregate(total=Sum('amount_borrowed'))['total'] or Decimal(
-        '0.00'
+    payments_for_debtor = LoanPayment.objects.filter(
+        loan__company=company,
+        loan__debtor_id=OuterRef('pk'),
     )
-    total_contracted = formal_loans.aggregate(total=Sum('final_amount'))['total'] or Decimal(
-        '0.00'
+    total_paid_sq = (
+        payments_for_debtor.filter(paid_amount__isnull=False)
+        .values('loan__debtor_id')
+        .annotate(v=Sum('paid_amount'))
+        .values('v')
+        .order_by()[:1]
+    )
+    open_balance_sq = (
+        payments_for_debtor.open_for_active_loans()
+        .values('loan__debtor_id')
+        .annotate(v=Sum(LoanPaymentQuerySet.remaining_amount_expression()))
+        .values('v')
+        .order_by()[:1]
+    )
+    paid_count_sq = (
+        payments_for_debtor.filter(status=LoanPayment.STATUS_PAID)
+        .values('loan__debtor_id')
+        .annotate(v=Count('id'))
+        .values('v')
+        .order_by()[:1]
+    )
+    overdue_count_sq = (
+        payments_for_debtor.overdue(today)
+        .values('loan__debtor_id')
+        .annotate(v=Count('id'))
+        .values('v')
+        .order_by()[:1]
     )
 
-    payments = LoanPayment.objects.filter(loan__debtor=debtor, loan__company=company)
-    total_paid = payments.aggregate(total=Sum('paid_amount'))['total'] or Decimal('0.00')
-    open_balance = (
-        payments.open_for_active_loans().aggregate(
-            total=Sum(LoanPaymentQuerySet.remaining_amount_expression())
-        )['total']
-        or Decimal('0.00')
-    ).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+    debtor = get_object_or_404(
+        company.debtors.annotate(
+            summary_total_paid=Coalesce(
+                Subquery(total_paid_sq, output_field=money_field),
+                Value(Decimal('0.00'), output_field=money_field),
+            ),
+            summary_open_balance=Coalesce(
+                Subquery(open_balance_sq, output_field=money_field),
+                Value(Decimal('0.00'), output_field=money_field),
+            ),
+            summary_paid_count=Coalesce(
+                Subquery(paid_count_sq, output_field=IntegerField()),
+                Value(0),
+            ),
+            summary_overdue_count=Coalesce(
+                Subquery(overdue_count_sq, output_field=IntegerField()),
+                Value(0),
+            ),
+        ),
+        pk=pk,
+    )
 
-    paid_count = payments.filter(status=LoanPayment.STATUS_PAID).count()
-    overdue_count = payments.overdue(today).count()
+    all_loans = list(debtor.loans.all().order_by('-created_at'))
+    formal_statuses = {Loan.STATUS_ACTIVE, Loan.STATUS_OVERDUE, Loan.STATUS_PAID}
+    formal_loans = [loan for loan in all_loans if loan.status in formal_statuses]
 
-    trust_events = debtor.trust_events.select_related('loan', 'payment', 'created_by')[:30]
-    bonus_sample = BonusPolicyService.evaluate_for_debtor(company, debtor, Decimal('10.00'))
+    total_borrowed = sum(
+        (loan.amount_borrowed for loan in formal_loans), Decimal('0.00')
+    ).quantize(two_places, rounding=ROUND_HALF_UP)
+    total_contracted = sum(
+        (loan.final_amount for loan in formal_loans), Decimal('0.00')
+    ).quantize(two_places, rounding=ROUND_HALF_UP)
+    total_paid = (debtor.summary_total_paid or Decimal('0.00')).quantize(
+        two_places, rounding=ROUND_HALF_UP
+    )
+    open_balance = (debtor.summary_open_balance or Decimal('0.00')).quantize(
+        two_places, rounding=ROUND_HALF_UP
+    )
+    paid_count = debtor.summary_paid_count or 0
+    overdue_count = debtor.summary_overdue_count or 0
+
+    trust_events = list(debtor.trust_events.select_related('loan', 'created_by')[:30])
+    bonus_sample = BonusPolicyService.evaluate_for_debtor(
+        company,
+        debtor,
+        Decimal('10.00'),
+        reference_date=today,
+        has_overdue=overdue_count > 0,
+    )
 
     return render(
         request,
@@ -185,7 +244,7 @@ def debtor_detail(request, pk):
                 'open_balance': open_balance,
                 'paid_count': paid_count,
                 'overdue_count': overdue_count,
-                'formal_loans_count': formal_loans.count(),
+                'formal_loans_count': len(formal_loans),
             },
         },
     )

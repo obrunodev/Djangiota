@@ -309,6 +309,107 @@ class CustomerMultiTenantAndFichaTest(TestCase):
                 200,
             )
 
+    def test_debtor_detail_consolidates_aggregates_and_stays_under_6_queries(self):
+        from django.core.cache import cache
+
+        from apps.loans.services.operations import cancel_bordero, create_proposal
+
+        cache.clear()
+        self.addCleanup(cache.clear)
+        self.client.login(username='credor_a', password='password123')
+        session = self.client.session
+        session['current_company_id'] = self.company_a.id
+        session.save()
+        today = timezone.localdate()
+
+        # Cria cenário rico: borderô atrasado, borderô quitado, borderô cancelado e pedido pendente
+        overdue_loan = emit_bordero_directly(
+            company=self.company_a,
+            debtor=self.debtor_a,
+            user=self.user_a,
+            amount_borrowed=Decimal('1000.00'),
+            interest_rate=Decimal('10.00'),
+            interest_type=Loan.INTEREST_FIXED_PERCENT,
+            num_installments=2,
+            loan_date=today - timedelta(days=40),
+            first_payment_date=today - timedelta(days=5),
+        )
+        paid_loan = emit_bordero_directly(
+            company=self.company_a,
+            debtor=self.debtor_a,
+            user=self.user_a,
+            amount_borrowed=Decimal('500.00'),
+            interest_rate=Decimal('0.00'),
+            num_installments=1,
+            loan_date=today - timedelta(days=20),
+            first_payment_date=today - timedelta(days=2),
+        )
+        PromissoryPaymentService.settle(
+            payment=paid_loan.payments.first(),
+            received_amount=Decimal('500.00'),
+            paid_date=today - timedelta(days=2),
+            user=self.user_a,
+        )
+        cancelled_loan = emit_bordero_directly(
+            company=self.company_a,
+            debtor=self.debtor_a,
+            user=self.user_a,
+            amount_borrowed=Decimal('300.00'),
+            interest_rate=Decimal('0.00'),
+            num_installments=1,
+            loan_date=today,
+            first_payment_date=today + timedelta(days=30),
+        )
+        cancel_bordero(cancelled_loan, user=self.user_a, reason='Desistência')
+        create_proposal(
+            company=self.company_a,
+            debtor=self.debtor_a,
+            amount_borrowed=Decimal('700.00'),
+            interest_rate=Decimal('5.00'),
+            num_installments=1,
+            loan_date=today,
+            first_payment_date=today + timedelta(days=30),
+        )
+
+        # Aquece cache dos badges da sidebar e mede a ficha do cliente
+        detail_url = reverse('customers:client_detail', args=(self.debtor_a.pk,))
+        self.assertEqual(self.client.get(detail_url).status_code, 200)
+        with CaptureQueriesContext(connection) as ctx:
+            resp = self.client.get(detail_url)
+        self.assertEqual(resp.status_code, 200)
+        self.assertLessEqual(
+            len(ctx), 6, msg=f'client_detail executou {len(ctx)} queries (limite 6)'
+        )
+        writes = [
+            q['sql']
+            for q in ctx.captured_queries
+            if q['sql'].lstrip().upper().startswith(('INSERT', 'UPDATE', 'DELETE'))
+        ]
+        self.assertEqual(writes, [])
+
+        summary = resp.context['summary']
+        self.assertEqual(summary['formal_loans_count'], 2)
+        self.assertEqual(summary['total_borrowed'], Decimal('1500.00'))
+        self.assertEqual(summary['total_contracted'], Decimal('1600.00'))
+        self.assertEqual(summary['total_paid'], Decimal('500.00'))
+        self.assertEqual(summary['open_balance'], Decimal('1100.00'))
+        self.assertEqual(summary['paid_count'], 1)
+        self.assertEqual(summary['overdue_count'], 1)
+        self.assertEqual(len(resp.context['loans']), 4)
+
+        # Com política de bonificação ativa + atraso, reaproveita has_overdue (<= 6 queries!)
+        policy = CompanyBonusPolicy.get_or_create_for_company(self.company_a)
+        policy.is_enabled = True
+        policy.save()
+        with CaptureQueriesContext(connection) as bonus_ctx:
+            resp_bonus = self.client.get(detail_url)
+        self.assertEqual(resp_bonus.status_code, 200)
+        self.assertLessEqual(len(bonus_ctx), 6)
+        self.assertFalse(resp_bonus.context['bonus_sample'].eligible)
+        self.assertIn('atraso', resp_bonus.context['bonus_sample'].reason)
+        # Garante que o overdue_loan continua consistente
+        self.assertEqual(overdue_loan.status, Loan.STATUS_OVERDUE)
+
 
 class TrustRatingEngineTest(TestCase):
     def setUp(self):

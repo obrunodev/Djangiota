@@ -1418,3 +1418,76 @@ class BorderoProposalAndPromissoryFlowTest(TestCase):
         self.assertTrue(prod_cfg.use_redis)
         self.assertTrue(prod_cfg.use_postgres)
         self.assertEqual(prod_cfg.DB_CONN_MAX_AGE, 120)
+
+    def test_loan_detail_list_and_operations_consolidate_queries_and_avoid_double_calc(self):
+        from unittest.mock import patch
+
+        self.client.login(username='credor_a', password='password123')
+        session = self.client.session
+        session['current_company_id'] = self.company_a.id
+        session.save()
+        today = timezone.localdate()
+
+        # 1) LoanDetailView: <= 8 queries mesmo em cache frio e <= 5 em cache quente (0 writes)
+        detail_url = reverse('loan-detail', args=(self.loan_a.pk,))
+        with CaptureQueriesContext(connection) as cold_detail_ctx:
+            cold_resp = self.client.get(detail_url)
+        self.assertEqual(cold_resp.status_code, 200)
+        self.assertLessEqual(len(cold_detail_ctx), 8)
+        self.assertTrue(cold_resp.context['can_be_deleted'])
+
+        with CaptureQueriesContext(connection) as warm_detail_ctx:
+            warm_resp = self.client.get(detail_url)
+        self.assertEqual(warm_resp.status_code, 200)
+        self.assertLessEqual(len(warm_detail_ctx), 5)
+        self.assertEqual(warm_resp.context['paid_amount'], Decimal('0.00'))
+        self.assertEqual(warm_resp.context['remaining_amount'], Decimal('1100.00'))
+
+        # 2) LoanListView consolida agregações de Loan em 1 query (<= 7 queries no total)
+        self.assertEqual(self.client.get(reverse('loan-list')).status_code, 200)
+        with CaptureQueriesContext(connection) as list_ctx:
+            list_resp = self.client.get(reverse('loan-list'))
+        self.assertEqual(list_resp.status_code, 200)
+        self.assertLessEqual(len(list_ctx), 7)
+        self.assertEqual(list_resp.context['total_borrowed'], Decimal('1000.00'))
+        self.assertEqual(list_resp.context['total_with_interest'], Decimal('1100.00'))
+        self.assertEqual(list_resp.context['active_loans'], 1)
+
+        # 3) emit_bordero_directly, approve_proposal e LoanUpdateView calculam juros apenas 1x
+        with patch.object(
+            BorderoCalculatorService, 'calculate', wraps=BorderoCalculatorService.calculate
+        ) as mock_calc:
+            emitted = emit_bordero_directly(
+                company=self.company_a,
+                debtor=self.debtor_a,
+                user=self.user_a,
+                amount_borrowed=Decimal('800.00'),
+                interest_rate=Decimal('10.00'),
+                num_installments=2,
+                loan_date=today,
+                first_payment_date=today + timedelta(days=30),
+            )
+            self.assertEqual(mock_calc.call_count, 1)
+
+            proposal = create_proposal(
+                company=self.company_a,
+                debtor=self.debtor_a,
+                amount_borrowed=Decimal('600.00'),
+                interest_rate=Decimal('8.00'),
+                num_installments=2,
+                loan_date=today,
+                first_payment_date=today + timedelta(days=30),
+            )
+            mock_calc.reset_mock()
+            approve_proposal(proposal, user=self.user_a)
+            self.assertEqual(mock_calc.call_count, 1)
+
+            # Edição via regenerate_unpaid_promissories também calcula 1x
+            mock_calc.reset_mock()
+            from .services.operations import regenerate_unpaid_promissories
+
+            emitted.amount_borrowed = Decimal('900.00')
+            regenerate_unpaid_promissories(emitted)
+            self.assertEqual(mock_calc.call_count, 1)
+            emitted.refresh_from_db()
+            self.assertEqual(emitted.amount_borrowed, Decimal('900.00'))

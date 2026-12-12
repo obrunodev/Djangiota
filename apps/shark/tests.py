@@ -233,6 +233,91 @@ class SharkAdvisorApiTest(TestCase):
         self.assertContains(print_resp, 'css/tailwind.min.css')
         self.assertNotContains(print_resp, 'cdn.tailwindcss.com')
 
+    def test_shark_briefing_uses_sql_aggregates_and_limit_1_within_6_queries(self):
+        from apps.customers.services.trust_score import TrustScoreService
+        from apps.loans.services.payments import PromissoryPaymentService
+        from apps.shark.services import SharkAdvisorService
+
+        today = date.today()
+        # Cria múltiplos atrasos, múltiplos pedidos, vencimentos hoje e upgrade de rating
+        for i in range(3):
+            emit_bordero_directly(
+                company=self.company_a,
+                debtor=self.debtor_a,
+                user=self.user,
+                amount_borrowed=Decimal('300.00'),
+                interest_rate=Decimal('0.00'),
+                num_installments=1,
+                loan_date=today - timedelta(days=40),
+                first_payment_date=today - timedelta(days=10 - i),
+            )
+            create_proposal(
+                company=self.company_a,
+                debtor=self.debtor_a,
+                amount_borrowed=Decimal('400.00'),
+                interest_rate=Decimal('5.00'),
+                num_installments=1,
+                loan_date=today,
+                first_payment_date=today + timedelta(days=30),
+            )
+            emit_bordero_directly(
+                company=self.company_a,
+                debtor=self.debtor_a,
+                user=self.user,
+                amount_borrowed=Decimal('200.00'),
+                interest_rate=Decimal('0.00'),
+                num_installments=1,
+                loan_date=today - timedelta(days=30),
+                first_payment_date=today,
+            )
+
+        vip = Debtor.objects.create(company=self.company_a, name='VIP Shark', trust_score=860)
+        TrustScoreService.adjust_manually(vip, delta=20, reason='Upgrade recente', user=self.user)
+        cache.clear()
+
+        with CaptureQueriesContext(connection) as ctx:
+            briefing = SharkAdvisorService.build_briefing(self.company_a, reference_date=today)
+
+        self.assertLessEqual(
+            len(ctx), 6, msg=f'SharkAdvisorService executou {len(ctx)} queries (limite 6)'
+        )
+        # Nenhuma query não-agregada pode carregar a carteira inteira sem LIMIT 1
+        for query in ctx.captured_queries:
+            sql_up = query['sql'].upper()
+            if 'COUNT(' not in sql_up and 'SUM(' not in sql_up:
+                self.assertIn('LIMIT 1', sql_up, msg=f'Query sem LIMIT 1 no Shark: {query["sql"]}')
+
+        self.assertEqual(briefing['mood'], 'angry')
+        self.assertEqual(briefing['summary']['overdue_count'], 3)
+        self.assertEqual(briefing['summary']['overdue_total'], 900.0)
+        self.assertEqual(briefing['summary']['pending_proposals_count'], 3)
+        self.assertEqual(briefing['summary']['due_today_count'], 3)
+        self.assertEqual(briefing['total_pending_count'], 9)
+
+        # Testa branch de próximos 3 dias respeitando saldo restante após baixa parcial
+        upcoming_loan = emit_bordero_directly(
+            company=self.company_b,
+            debtor=self.debtor_b,
+            user=self.user,
+            amount_borrowed=Decimal('500.00'),
+            interest_rate=Decimal('0.00'),
+            num_installments=1,
+            loan_date=today,
+            first_payment_date=today + timedelta(days=2),
+        )
+        PromissoryPaymentService.settle(
+            payment=upcoming_loan.payments.first(),
+            received_amount=Decimal('150.00'),
+            paid_date=today,
+            user=self.user,
+        )
+        cache.clear()
+        with CaptureQueriesContext(connection) as ctx_b:
+            briefing_b = SharkAdvisorService.build_briefing(self.company_b, reference_date=today)
+        self.assertLessEqual(len(ctx_b), 3)
+        self.assertEqual(briefing_b['messages'][0]['category'], 'upcoming')
+        self.assertIn('R$ 350,00', briefing_b['messages'][0]['text'])
+
     def test_shark_briefing_is_cached_per_company_and_invalidated_on_mutations(self):
         today = date.today()
         self.client.login(username='boss', password='password123')

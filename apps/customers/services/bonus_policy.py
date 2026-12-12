@@ -37,6 +37,13 @@ class BonusPolicyService:
         )
 
     @classmethod
+    def _get_existing_policy(cls, company) -> CompanyBonusPolicy | None:
+        # Só reutiliza o cache reverso quando a empresa já veio com select_related('bonus_policy')
+        if 'bonus_policy' in company._state.fields_cache:
+            return company._state.fields_cache['bonus_policy']
+        return CompanyBonusPolicy.objects.filter(company=company).first()
+
+    @classmethod
     def evaluate_for_debtor(
         cls,
         company,
@@ -45,14 +52,15 @@ class BonusPolicyService:
         *,
         skip_bonus: bool = False,
         reference_date: date | None = None,
+        has_overdue: bool | None = None,
     ) -> BonusEvaluation:
         rate = max(
             Decimal('0.00'),
             Decimal(str(base_rate)).quantize(TWO_PLACES, rounding=ROUND_HALF_UP),
         )
-        policy = CompanyBonusPolicy.get_or_create_for_company(company)
+        policy = cls._get_existing_policy(company)
 
-        if not policy.is_enabled:
+        if policy is None or not policy.is_enabled:
             return BonusEvaluation(
                 eligible=False,
                 policy_enabled=False,
@@ -85,30 +93,32 @@ class BonusPolicyService:
                 reason='Bonificação desmarcada manualmente pelo credor nesta operação.',
             )
 
-        if policy.require_zero_overdue and cls.has_overdue_promissories(
-            company, debtor, reference_date=reference_date
-        ):
-            return BonusEvaluation(
-                eligible=False,
-                policy_enabled=True,
-                rule_label='',
-                base_rate=rate,
-                discount_rate=Decimal('0.00'),
-                effective_rate=rate,
-                reason='Cliente possui nota(s) promissória(s) em atraso — bônus suspenso.',
+        if policy.require_zero_overdue:
+            debtor_has_overdue = (
+                bool(has_overdue)
+                if has_overdue is not None
+                else cls.has_overdue_promissories(company, debtor, reference_date=reference_date)
             )
+            if debtor_has_overdue:
+                return BonusEvaluation(
+                    eligible=False,
+                    policy_enabled=True,
+                    rule_label='',
+                    base_rate=rate,
+                    discount_rate=Decimal('0.00'),
+                    effective_rate=rate,
+                    reason='Cliente possui nota(s) promissória(s) em atraso — bônus suspenso.',
+                )
 
-        matching_rule = (
-            policy.tier_rules.filter(is_active=True, min_score__lte=debtor.trust_score)
-            .order_by('-min_score', 'id')
-            .first()
+        active_rules = list(
+            policy.tier_rules.filter(is_active=True).order_by('-min_score', 'id')
+        )
+        matching_rule = next(
+            (rule for rule in active_rules if rule.min_score <= debtor.trust_score),
+            None,
         )
         if matching_rule is None:
-            next_rule = (
-                policy.tier_rules.filter(is_active=True)
-                .order_by('min_score')
-                .first()
-            )
+            next_rule = active_rules[-1] if active_rules else None
             min_needed = f' (mínimo: {next_rule.min_score} pts)' if next_rule else ''
             return BonusEvaluation(
                 eligible=False,

@@ -282,9 +282,9 @@ class Loan(models.Model):
     def __str__(self):
         return f'{self.display_code} — {self.debtor.name} (R$ {self.amount_borrowed})'
 
-    def save(self, *args, **kwargs):
+    def save(self, *args, skip_recalculate: bool = False, **kwargs):
         """Mantém os campos financeiros sempre consistentes antes de persistir."""
-        if not kwargs.get('update_fields'):
+        if not skip_recalculate and not kwargs.get('update_fields'):
             self.calculate_interest_and_installments()
         super().save(*args, **kwargs)
 

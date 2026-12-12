@@ -10,7 +10,6 @@ from apps.users.cache import invalidate_company_caches
 from apps.users.models import Company
 
 from .calculator import (
-    BorderoCalculatorService,
     format_promissory_code,
     generate_bordero_code,
 )
@@ -139,7 +138,7 @@ def emit_bordero_directly(
         reviewed_at=timezone.now(),
     )
     calc = loan.calculate_interest_and_installments()
-    loan.save()
+    loan.save(skip_recalculate=True)
     _create_promissories_for_loan(loan, calc.schedule)
 
     if any(item.due_date < timezone.localdate() for item in calc.schedule):
@@ -197,7 +196,7 @@ def approve_proposal(loan: Loan, *, user, overrides: dict | None = None) -> Loan
     locked_loan.rejection_reason = ''
 
     calc = locked_loan.calculate_interest_and_installments()
-    locked_loan.save()
+    locked_loan.save(skip_recalculate=True)
 
     locked_loan.payments.all().delete()
     _create_promissories_for_loan(locked_loan, calc.schedule)
@@ -284,17 +283,8 @@ def regenerate_unpaid_promissories(loan: Loan) -> None:
     if not loan.code:
         loan.code = generate_bordero_code(loan.company, reference_date=loan.loan_date)
 
-    calc = BorderoCalculatorService.calculate(
-        amount_borrowed=loan.amount_borrowed,
-        base_interest_rate=loan.interest_rate,
-        bonus_discount_rate=loan.bonus_discount_rate,
-        num_installments=loan.num_installments,
-        loan_date=loan.loan_date,
-        first_payment_date=loan.first_payment_date,
-        interest_type=loan.interest_type,
-        installment_frequency=loan.installment_frequency,
-    )
-    loan.save()
+    calc = loan.calculate_interest_and_installments()
+    loan.save(skip_recalculate=True)
     loan.payments.all().delete()
     _create_promissories_for_loan(loan, calc.schedule)
     invalidate_company_caches(loan.company_id)

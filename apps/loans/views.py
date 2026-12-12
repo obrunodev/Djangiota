@@ -285,6 +285,8 @@ def proposal_review(request, pk):
                 proposal.debtor,
                 cd['interest_rate'],
                 skip_bonus=cd.get('skip_bonus', False),
+                reference_date=today,
+                has_overdue=debtor_overdue_count > 0,
             )
             try:
                 approved = approve_proposal(
@@ -340,6 +342,8 @@ def proposal_review(request, pk):
         company,
         proposal.debtor,
         proposal.interest_rate,
+        reference_date=today,
+        has_overdue=debtor_overdue_count > 0,
     )
     simulation = BorderoCalculatorService.calculate(
         amount_borrowed=proposal.amount_borrowed,
@@ -408,25 +412,32 @@ class LoanListView(CompanyScopedQuerysetMixin, ListView):
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         company = self.get_current_company()
+        two_places = Decimal('0.01')
 
-        formal_loans = Loan.objects.filter(
+        loan_summary = Loan.objects.filter(
             company=company,
             status__in=[Loan.STATUS_ACTIVE, Loan.STATUS_OVERDUE, Loan.STATUS_PAID],
+        ).aggregate(
+            total_borrowed=Sum('amount_borrowed'),
+            total_with_interest=Sum('final_amount'),
+            active_loans=Count(
+                'id', filter=Q(status__in=[Loan.STATUS_ACTIVE, Loan.STATUS_OVERDUE])
+            ),
         )
-        context['total_borrowed'] = formal_loans.aggregate(total=Sum('amount_borrowed'))[
-            'total'
-        ] or Decimal('0.00')
-        context['total_with_interest'] = formal_loans.aggregate(total=Sum('final_amount'))[
-            'total'
-        ] or Decimal('0.00')
-        context['total_paid'] = LoanPayment.objects.filter(
-            loan__company=company,
-            paid_amount__isnull=False,
-        ).aggregate(total=Sum('paid_amount'))['total'] or Decimal('0.00')
-        context['active_loans'] = Loan.objects.filter(
-            company=company,
-            status__in=[Loan.STATUS_ACTIVE, Loan.STATUS_OVERDUE],
-        ).count()
+        context['total_borrowed'] = (loan_summary['total_borrowed'] or Decimal('0.00')).quantize(
+            two_places, rounding=ROUND_HALF_UP
+        )
+        context['total_with_interest'] = (
+            loan_summary['total_with_interest'] or Decimal('0.00')
+        ).quantize(two_places, rounding=ROUND_HALF_UP)
+        context['total_paid'] = (
+            LoanPayment.objects.filter(
+                loan__company=company,
+                paid_amount__isnull=False,
+            ).aggregate(total=Sum('paid_amount'))['total']
+            or Decimal('0.00')
+        ).quantize(two_places, rounding=ROUND_HALF_UP)
+        context['active_loans'] = loan_summary['active_loans'] or 0
         context['status_choices'] = [
             choice for choice in Loan.STATUS_CHOICES if choice[0] != Loan.STATUS_PENDING_APPROVAL
         ]
@@ -456,6 +467,12 @@ class LoanDetailView(CompanyScopedQuerysetMixin, DetailView):
         cancelled_installments = sum(
             1 for p in payments if p.status == LoanPayment.STATUS_CANCELLED
         )
+        has_paid_installments = any(
+            p.status in {LoanPayment.STATUS_PAID, LoanPayment.STATUS_PARTIALLY_PAID}
+            or (p.paid_amount is not None and p.paid_amount > Decimal('0.00'))
+            for p in payments
+        )
+        can_be_deleted = loan.status != Loan.STATUS_PAID and not has_paid_installments
         if loan.status in {Loan.STATUS_CANCELLED, Loan.STATUS_REJECTED}:
             remaining_amount = Decimal('0.00')
         else:
@@ -467,6 +484,7 @@ class LoanDetailView(CompanyScopedQuerysetMixin, DetailView):
         context['paid_installments'] = paid_installments
         context['pending_installments'] = pending_installments
         context['cancelled_installments'] = cancelled_installments
+        context['can_be_deleted'] = can_be_deleted
         context['has_printable_promissories'] = any(
             p.status != LoanPayment.STATUS_CANCELLED for p in payments
         )
@@ -597,10 +615,10 @@ class LoanUpdateView(CompanyScopedQuerysetMixin, UpdateView):
             )
             loan.bonus_discount_rate = bonus_eval.discount_rate
             loan.bonus_rule_label = bonus_eval.rule_label if bonus_eval.eligible else ''
-            loan.save()
             if loan.status != Loan.STATUS_PENDING_APPROVAL:
                 regenerate_unpaid_promissories(loan)
             else:
+                loan.save()
                 invalidate_company_caches(loan.company_id)
             messages.success(
                 self.request,
