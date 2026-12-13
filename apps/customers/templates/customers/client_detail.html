@@ -27,7 +27,7 @@
 
 {% block content %}
 {% if debtor.is_blocked %}
-<div class="rounded-2xl border border-rose-200 bg-rose-50 px-5 py-3.5 text-sm font-medium text-rose-900 flex items-center justify-between gap-4">
+<div data-shark-target="client-blocked-banner" class="rounded-2xl border border-rose-200 bg-rose-50 px-5 py-3.5 text-sm font-medium text-rose-900 flex items-center justify-between gap-4">
     <span>Este cliente está <strong>bloqueado</strong> para emissão de novos pedidos e borderôs.</span>
     {% if rbac_can_manage %}
     <form method="post" action="{% url 'customers:client_toggle_block' debtor.pk %}">
@@ -230,6 +230,7 @@
         <!-- Documentos KYC Privados -->
         <section
             id="documentos-kyc"
+            data-shark-target="client-kyc-card"
             aria-labelledby="kyc-documents-title"
             x-data="{ showUpload: {{ kyc_open|yesno:'true,false' }}, uploading: false }"
             @pageshow.window="uploading = false"
@@ -369,7 +370,7 @@
 
     <!-- Lateral: Medidor de Confiança + Ajuste Manual + Cadastro -->
     <div class="min-w-0 lg:col-span-4 space-y-6">
-        <section class="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-xs space-y-4" x-data="{ showAdjust: false }">
+        <section data-shark-target="client-score-card" class="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-xs space-y-4" x-data="{ showAdjust: false }">
             <div class="flex items-center justify-between gap-2">
                 <h2 class="text-sm font-bold text-slate-900">Rating de Confiança</h2>
                 {% include 'components/trust_badge.html' with debtor=debtor %}
@@ -439,7 +440,7 @@
         </section>
 
         <!-- Limite de Crédito & Exposição -->
-        <section aria-label="Limite de crédito e exposição" class="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-xs space-y-3.5">
+        <section data-shark-target="client-limit-card" aria-label="Limite de crédito e exposição" class="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-xs space-y-3.5">
             <div class="flex flex-wrap items-center justify-between gap-2">
                 <h2 class="text-sm font-bold text-slate-900">Limite de Crédito</h2>
                 {% if rbac_can_write %}
@@ -612,4 +613,8 @@
         </form>
     </div>
 </div>
+{% endblock %}
+
+{% block shark_page_context %}
+{% if shark_page_context %}{{ shark_page_context|json_script:"shark-page-context" }}{% endif %}
 {% endblock %}

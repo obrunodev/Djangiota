@@ -18,10 +18,11 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_POST
 from django.views.generic import DeleteView, DetailView, ListView, UpdateView
 
-from apps.customers.models import CompanyBonusPolicy, Debtor
+from apps.customers.models import CompanyBonusPolicy, Debtor, DebtorDocument
 from apps.customers.services.bonus_policy import BonusPolicyService
 from apps.customers.services.credit_limit import CreditLimitService
-from apps.users.cache import invalidate_company_caches
+from apps.shark.context import SharkPageContextBuilder
+from apps.users.cache import get_cached_shark_briefing, invalidate_company_caches
 from apps.users.mixins import (
     ROLES_MANAGE,
     ROLES_WRITE,
@@ -31,6 +32,7 @@ from apps.users.mixins import (
     company_required,
     company_role_required,
     resolve_current_company,
+    resolve_current_membership,
 )
 from apps.users.models import AuditLog, Company
 from apps.users.services.audit import AuditLogService
@@ -169,11 +171,30 @@ def _debtor_combobox_options(company) -> list[dict]:
 # ---------------------------------------------------------------------------
 
 
+def _request_rbac_flags(request) -> tuple[bool, bool]:
+    membership = resolve_current_membership(request)
+    is_super = bool(request.user.is_authenticated and request.user.is_superuser)
+    can_write = is_super or bool(membership and membership.can_write)
+    can_manage = is_super or bool(membership and membership.can_manage)
+    return can_write, can_manage
+
+
+def _cached_portfolio_capital(company, today: date) -> Decimal:
+    cached = get_cached_shark_briefing(company.pk, today)
+    if cached and cached.get('capital_on_street') is not None:
+        try:
+            return Decimal(str(cached['capital_on_street']))
+        except InvalidOperation:
+            return Decimal('0.00')
+    return Decimal('0.00')
+
+
 @company_required
 @require_POST
 def loan_simulate(request):
     """Calcula prévia de Borderô, Bonificação e cronograma de Notas Promissórias via HTMX."""
     company = resolve_current_company(request)
+    today = timezone.localdate()
     error_message = None
     simulation = None
     selected_debtor = None
@@ -182,54 +203,120 @@ def loan_simulate(request):
 
     debtor_id = request.POST.get('debtor')
     if debtor_id and debtor_id.isdigit():
-        selected_debtor = company.debtors.filter(pk=int(debtor_id)).first()
+        selected_debtor = (
+            company.debtors.filter(pk=int(debtor_id))
+            .annotate(
+                has_kyc_docs=Exists(
+                    DebtorDocument.objects.filter(
+                        company=company,
+                        debtor_id=OuterRef('pk'),
+                    )
+                ),
+                has_overdue_nps=Exists(
+                    LoanPayment.objects.filter(
+                        loan__company=company,
+                        loan__debtor_id=OuterRef('pk'),
+                    ).overdue(today)
+                ),
+            )
+            .first()
+        )
 
     raw_exclude_loan = (request.POST.get('exclude_loan_id') or '').strip()
     exclude_loan_id = int(raw_exclude_loan) if raw_exclude_loan.isdigit() else None
 
     skip_bonus = request.POST.get('skip_bonus') in ('on', 'true', '1', 'True')
+    has_guarantor_data = any(
+        (request.POST.get(field) or '').strip()
+        for field in (
+            'guarantor-name',
+            'guarantor-document',
+            'guarantor-whatsapp',
+            'guarantor-address',
+            'guarantor-collateral_description',
+        )
+    )
+    has_overdue_flag = bool(getattr(selected_debtor, 'has_overdue_nps', False))
 
+    raw_amount = parse_brl_decimal_str(request.POST.get('amount_borrowed') or '')
+    raw_rate = parse_brl_decimal_str(request.POST.get('interest_rate') or '0')
+    raw_installments = (request.POST.get('num_installments') or '1').strip()
+    raw_loan_date = (request.POST.get('loan_date') or '').strip()
+    raw_first_date = (request.POST.get('first_payment_date') or '').strip()
+    interest_type = request.POST.get('interest_type') or Loan.INTEREST_SIMPLE_MONTHLY
+    frequency = request.POST.get('installment_frequency') or Loan.FREQ_MONTHLY
+
+    proposed_dec = Decimal('0.00')
+    amount_valid = False
+    if raw_amount:
+        try:
+            parsed_amount = Decimal(raw_amount)
+            if parsed_amount.is_finite() and parsed_amount > Decimal('0.00'):
+                proposed_dec = parsed_amount
+                amount_valid = True
+            else:
+                error_message = 'Informe um valor principal válido maior que zero.'
+        except InvalidOperation:
+            error_message = 'Informe um valor principal válido.'
+
+    if selected_debtor is not None:
+        credit_eval = CreditLimitService.evaluate(
+            company,
+            selected_debtor,
+            proposed_amount=proposed_dec,
+            exclude_loan_id=exclude_loan_id,
+        )
+
+    base_rate_dec = None
     try:
-        raw_amount = parse_brl_decimal_str(request.POST.get('amount_borrowed') or '')
-        raw_rate = parse_brl_decimal_str(request.POST.get('interest_rate') or '0')
-        raw_installments = (request.POST.get('num_installments') or '1').strip()
-        raw_loan_date = (request.POST.get('loan_date') or '').strip()
-        raw_first_date = (request.POST.get('first_payment_date') or '').strip()
-        interest_type = request.POST.get('interest_type') or Loan.INTEREST_SIMPLE_MONTHLY
-        frequency = request.POST.get('installment_frequency') or Loan.FREQ_MONTHLY
+        parsed_rate = Decimal(raw_rate or '0')
+        if parsed_rate.is_finite() and parsed_rate >= Decimal('0.00'):
+            base_rate_dec = parsed_rate
+        elif not error_message:
+            error_message = 'Informe uma taxa de juros válida.'
+    except InvalidOperation:
+        if not error_message:
+            error_message = 'Informe uma taxa de juros válida.'
 
-        base_rate_dec = Decimal(raw_rate or '0')
+    if base_rate_dec is not None:
         bonus_eval = BonusPolicyService.evaluate_for_debtor(
             company,
             selected_debtor,
             base_rate_dec,
             skip_bonus=skip_bonus,
+            has_overdue=has_overdue_flag,
         )
 
-        proposed_dec = Decimal(raw_amount) if raw_amount else Decimal('0.00')
-        if selected_debtor is not None:
-            credit_eval = CreditLimitService.evaluate(
-                company,
-                selected_debtor,
-                proposed_amount=proposed_dec,
-                exclude_loan_id=exclude_loan_id,
-            )
-
-        if not raw_amount or not raw_loan_date or not raw_first_date:
+    if not error_message:
+        if not amount_valid or not raw_loan_date or not raw_first_date:
             error_message = 'Preencha valor principal e datas para visualizar a simulação.'
         else:
-            simulation = BorderoCalculatorService.calculate(
-                amount_borrowed=proposed_dec,
-                base_interest_rate=base_rate_dec,
-                bonus_discount_rate=bonus_eval.discount_rate,
-                num_installments=int(raw_installments or 1),
-                loan_date=date.fromisoformat(raw_loan_date),
-                first_payment_date=date.fromisoformat(raw_first_date),
-                interest_type=interest_type,
-                installment_frequency=frequency,
-            )
-    except (InvalidOperation, ValueError) as exc:
-        error_message = str(exc)
+            try:
+                simulation = BorderoCalculatorService.calculate(
+                    amount_borrowed=proposed_dec,
+                    base_interest_rate=base_rate_dec,
+                    bonus_discount_rate=bonus_eval.discount_rate if bonus_eval else Decimal('0.00'),
+                    num_installments=int(raw_installments or 1),
+                    loan_date=date.fromisoformat(raw_loan_date),
+                    first_payment_date=date.fromisoformat(raw_first_date),
+                    interest_type=interest_type,
+                    installment_frequency=frequency,
+                )
+            except (InvalidOperation, ValueError) as exc:
+                error_message = str(exc)
+
+    shark_sim_context = SharkPageContextBuilder.for_simulation_live(
+        selected_debtor=selected_debtor,
+        simulation=simulation,
+        credit_eval=credit_eval,
+        bonus_eval=bonus_eval,
+        has_kyc=bool(getattr(selected_debtor, 'has_kyc_docs', True)),
+        has_overdue=has_overdue_flag,
+        portfolio_capital=_cached_portfolio_capital(company, today),
+        has_guarantor_data=has_guarantor_data,
+        is_proposal_review=request.POST.get('action') == 'approve',
+        error_message=error_message,
+    )
 
     return render(
         request,
@@ -240,6 +327,7 @@ def loan_simulate(request):
             'selected_debtor': selected_debtor,
             'bonus_eval': bonus_eval,
             'credit_eval': credit_eval,
+            'shark_sim_context': shark_sim_context,
         },
     )
 
@@ -404,7 +492,14 @@ def proposal_review(request, pk):
     """Analisa um Pedido Pendente: permite ajustar e aprovar (gerando Borderô) ou recusar."""
     company = resolve_current_company(request)
     proposal = get_object_or_404(
-        Loan.objects.select_related('debtor', 'guarantor'),
+        Loan.objects.select_related('debtor', 'guarantor').annotate(
+            debtor_has_kyc=Exists(
+                DebtorDocument.objects.filter(
+                    company=company,
+                    debtor_id=OuterRef('debtor_id'),
+                )
+            )
+        ),
         pk=pk,
         company=company,
         status=Loan.STATUS_PENDING_APPROVAL,
@@ -570,6 +665,18 @@ def proposal_review(request, pk):
         proposal.debtor,
         proposed_amount=proposal.amount_borrowed,
     )
+    shark_sim_context = SharkPageContextBuilder.for_simulation_live(
+        selected_debtor=proposal.debtor,
+        simulation=simulation,
+        credit_eval=credit_eval,
+        bonus_eval=bonus_eval,
+        has_kyc=bool(getattr(proposal, 'debtor_has_kyc', True)),
+        has_overdue=debtor_overdue_count > 0,
+        portfolio_capital=_cached_portfolio_capital(company, today),
+        has_guarantor_data=bool(existing_guarantor and existing_guarantor.has_any_data),
+        is_proposal_review=True,
+        error_message=simulation_error,
+    )
 
     return render(
         request,
@@ -584,6 +691,7 @@ def proposal_review(request, pk):
             'bonus_eval': bonus_eval,
             'credit_eval': credit_eval,
             'debtor_overdue_count': debtor_overdue_count,
+            'shark_sim_context': shark_sim_context,
         },
     )
 
@@ -827,6 +935,20 @@ class LoanDetailView(CompanyScopedQuerysetMixin, DetailView):
         else:
             collection_interactions = []
         context['collection_interactions'] = collection_interactions
+        can_write, can_manage = _request_rbac_flags(self.request)
+        context['shark_page_context'] = SharkPageContextBuilder.for_loan_detail(
+            loan=loan,
+            payments=payments,
+            remaining_amount=remaining_amount,
+            paid_installments=paid_installments,
+            pending_installments=pending_installments,
+            can_be_renegotiated=can_be_renegotiated,
+            can_early_payoff=can_early_payoff,
+            collection_interactions=collection_interactions,
+            recent_receipt_tx=recent_tx,
+            can_write=can_write,
+            can_manage=can_manage,
+        )
         return context
 
 
@@ -1829,6 +1951,15 @@ def promissory_list(request):
             .first()
         )
 
+    can_write, _ = _request_rbac_flags(request)
+    shark_page_context = SharkPageContextBuilder.for_promissory_list(
+        tab=tab,
+        counts=counts,
+        promissories=page_obj,
+        recent_receipt_tx=recent_receipt_tx,
+        can_write=can_write,
+    )
+
     return render(
         request,
         'loans/promissory_list.html',
@@ -1847,6 +1978,7 @@ def promissory_list(request):
             'today_iso': today.isoformat(),
             'payment_method_choices': LoanPayment.PAYMENT_METHOD_CHOICES,
             'recent_receipt_tx': recent_receipt_tx,
+            'shark_page_context': shark_page_context,
         },
     )
 
@@ -3213,6 +3345,16 @@ def loan_dashboard(request):
         'renegotiated_month': renegotiated_month,
     }
 
+    can_write, can_manage = _request_rbac_flags(request)
+    shark_page_context = SharkPageContextBuilder.for_dashboard(
+        company=company,
+        stats=stats,
+        chart_months=chart_months,
+        chart_default_index=3,
+        can_write=can_write,
+        can_manage=can_manage,
+    )
+
     return render(
         request,
         'loans/loan_dashboard.html',
@@ -3229,6 +3371,7 @@ def loan_dashboard(request):
             'risk_debtors': risk_debtors,
             'bonus_policy': bonus_policy,
             'has_debtors': has_debtors,
+            'shark_page_context': shark_page_context,
         },
     )
 
@@ -3336,6 +3479,15 @@ def global_search(request):
 # ---------------------------------------------------------------------------
 
 
+def _clean_return_path(request, strip_params: tuple[str, ...] = ('shark_guide',)) -> str:
+    """Retorna request.get_full_path() sem parâmetros transitórios de UI (ex.: shark_guide)."""
+    query = request.GET.copy()
+    for param in strip_params:
+        query.pop(param, None)
+    qs = query.urlencode()
+    return f'{request.path}?{qs}' if qs else request.path
+
+
 @company_required
 def collection_center(request):
     """Central de Cobrança do Dia: fila priorizada de promessas, atrasos, D0 e D-2."""
@@ -3370,6 +3522,16 @@ def collection_center(request):
             )
         history_page_obj = PrecountedPaginator(history_qs, 25).get_page(request.GET.get('page'))
 
+    can_write, _ = _request_rbac_flags(request)
+    clean_full_path = _clean_return_path(request)
+    shark_page_context, guided_targets = SharkPageContextBuilder.for_collection_center(
+        queue=queue,
+        tab=tab,
+        can_write=can_write,
+        today=today,
+        current_full_path=clean_full_path,
+    )
+
     return render(
         request,
         'loans/collection_center.html',
@@ -3382,6 +3544,10 @@ def collection_center(request):
             'history_interactions': history_page_obj,
             'page_obj': history_page_obj,
             'is_paginated': bool(history_page_obj and history_page_obj.has_other_pages()),
+            'clean_full_path': clean_full_path,
+            'next_url': clean_full_path,
+            'shark_page_context': shark_page_context,
+            'guided_targets': guided_targets,
         },
     )
 
@@ -3442,6 +3608,7 @@ def collection_templates_manage(request):
                 category=category,
             ).delete()
             if deleted_count:
+                invalidate_company_caches(company.id)
                 messages.info(
                     request,
                     'Template restaurado para o texto padrão do sistema.',
@@ -3463,6 +3630,7 @@ def collection_templates_manage(request):
                     'updated_by': request.user,
                 },
             )
+            invalidate_company_caches(company.id)
             status_word = 'ativado' if cd.get('is_active') else 'salvo como inativo (usando padrão)'
             messages.success(
                 request,
@@ -4030,7 +4198,10 @@ def reports_center(request):
         'selected_aging': selected_aging,
         'aging_drilldown_items': aging_drilldown_items,
         'aging_drilldown_label': aging_drilldown_label,
-        'next_url': request.get_full_path(),
+        'next_url': _clean_return_path(request),
+        'shark_page_context': SharkPageContextBuilder.for_reports_center(
+            aging=aging, dre=dre
+        ),
     }
     return render(request, 'loans/reports/reports_center.html', context)
 
@@ -4129,6 +4300,8 @@ def due_calendar(request):
             'company': company,
             'cal': cal,
             'weekday_headers': WEEKDAY_HEADERS_PT,
+            'next_url': _clean_return_path(request),
+            'shark_page_context': SharkPageContextBuilder.for_due_calendar(cal=cal),
             **day_ctx,
         },
     )

@@ -132,4 +132,5 @@
         Preencha o valor, taxa, datas e número de parcelas para simular o borderô e o cronograma de notas promissórias em tempo real.
     </p>
     {% endif %}
+    {% if shark_sim_context %}{{ shark_sim_context|json_script:"shark-sim-context" }}{% endif %}
 </div>

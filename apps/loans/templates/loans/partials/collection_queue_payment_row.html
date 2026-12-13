@@ -51,8 +51,8 @@
         </a>
         {% endif %}
         <a
-            href="{% url 'promissory-collection-timeline' payment.pk %}?next={{ request.get_full_path|urlencode }}"
-            hx-get="{% url 'promissory-collection-timeline' payment.pk %}?next={{ request.get_full_path|urlencode }}"
+            href="{% url 'promissory-collection-timeline' payment.pk %}?next={{ clean_full_path|default:request.get_full_path|urlencode }}"
+            hx-get="{% url 'promissory-collection-timeline' payment.pk %}?next={{ clean_full_path|default:request.get_full_path|urlencode }}"
             hx-target="#collection-modal-host"
             hx-swap="innerHTML"
             aria-label="{% if rbac_can_write %}Registrar contato ou promessa de pagamento{% else %}Ver histórico de cobranças{% endif %} para {{ payment.loan.debtor.name }} ({{ payment.display_code }})"
@@ -63,7 +63,7 @@
         {% if rbac_can_write %}
         <a
             href="{% url 'promissory-settle' payment.pk %}"
-            hx-get="{% url 'promissory-settle' payment.pk %}?modal=1&next={{ request.get_full_path|urlencode }}"
+            hx-get="{% url 'promissory-settle' payment.pk %}?modal=1&next={{ clean_full_path|default:request.get_full_path|urlencode }}"
             hx-target="#quick-settle-modal-host"
             hx-swap="innerHTML"
             aria-label="Baixar nota promissória {{ payment.display_code }} de {{ payment.loan.debtor.name }}"

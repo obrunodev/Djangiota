@@ -29,6 +29,7 @@ from django.views.decorators.http import require_GET, require_POST
 from apps.loans.models import CollectionInteraction, Loan, LoanPayment, LoanPaymentQuerySet
 from apps.loans.services.reports import stream_csv_response
 from apps.loans.validators import ALLOWED_PROOF_CONTENT_TYPES
+from apps.shark.context import SharkPageContextBuilder
 from apps.users.cache import invalidate_company_caches
 from apps.users.mixins import (
     ROLES_MANAGE,
@@ -376,6 +377,28 @@ def debtor_detail(request, pk):
         suggested_tier_limit=debtor.debtor_suggested_limit,
         suggested_tier_label=debtor.debtor_suggested_label or '',
     )
+    summary_dict = {
+        'total_borrowed': total_borrowed,
+        'renegotiated_volume': renegotiated_volume,
+        'renegotiations_count': len(renegotiation_loans),
+        'total_contracted': total_contracted,
+        'total_paid': total_paid,
+        'open_balance': open_balance,
+        'paid_count': paid_count,
+        'overdue_count': overdue_count,
+        'formal_loans_count': len(formal_loans),
+    }
+    shark_page_context = SharkPageContextBuilder.for_client_detail(
+        debtor=debtor,
+        summary=summary_dict,
+        credit_eval=credit_eval,
+        bonus_sample=bonus_sample,
+        trust_events=trust_events,
+        collection_interactions=collection_interactions,
+        kyc_documents=kyc_documents,
+        can_write=user_has_company_role(request, ROLES_WRITE),
+        can_manage=user_has_company_role(request, ROLES_MANAGE),
+    )
 
     return render(
         request,
@@ -392,17 +415,8 @@ def debtor_detail(request, pk):
             'adjust_form': ManualTrustAdjustmentForm(),
             'bonus_sample': bonus_sample,
             'credit_eval': credit_eval,
-            'summary': {
-                'total_borrowed': total_borrowed,
-                'renegotiated_volume': renegotiated_volume,
-                'renegotiations_count': len(renegotiation_loans),
-                'total_contracted': total_contracted,
-                'total_paid': total_paid,
-                'open_balance': open_balance,
-                'paid_count': paid_count,
-                'overdue_count': overdue_count,
-                'formal_loans_count': len(formal_loans),
-            },
+            'summary': summary_dict,
+            'shark_page_context': shark_page_context,
         },
     )
 
@@ -489,6 +503,7 @@ def debtor_create(request):
                     after={'is_blocked': True},
                     request=request,
                 )
+        invalidate_company_caches(company.id)
         messages.success(request, f'Cliente "{debtor.name}" cadastrado com sucesso!')
         return redirect('customers:client_detail', pk=debtor.pk)
 
@@ -619,6 +634,7 @@ def debtor_toggle_block(request, pk):
             after={'is_blocked': debtor.is_blocked},
             request=request,
         )
+    invalidate_company_caches(company.id)
     if debtor.is_blocked:
         messages.warning(
             request,
@@ -699,6 +715,7 @@ def bonus_policy_settings(request):
                     },
                     request=request,
                 )
+            invalidate_company_caches(company.id)
             status_msg = 'ativada' if policy.is_enabled else 'desativada'
             messages.success(
                 request,
@@ -750,6 +767,7 @@ def debtor_document_upload(request, pk):
         doc.original_filename = os.path.basename(getattr(uploaded, 'name', '') or '')[:255]
         doc.file_size = getattr(uploaded, 'size', 0) or 0
         doc.save()
+        invalidate_company_caches(company.id)
         messages.success(
             request,
             f'Documento "{doc.title}" anexado com segurança à ficha de {debtor.name}.',
@@ -816,6 +834,7 @@ def debtor_document_delete(request, pk, doc_pk):
     title = doc.title or doc.get_doc_type_display()
     with transaction.atomic():
         doc.delete()
+    invalidate_company_caches(company.id)
 
     messages.info(request, f'Documento "{title}" removido da ficha do cliente.')
     return redirect(f"{reverse('customers:client_detail', args=(pk,))}#documentos-kyc")

@@ -25,7 +25,7 @@
 {% block content %}
 <div x-data="{ selectedAging: '{{ selected_aging|escapejs }}' }" class="space-y-6">
     <!-- SEÇÃO 1: AGING DE INADIMPLÊNCIA -->
-    <section aria-label="Aging de inadimplência" class="space-y-4">
+    <section data-shark-target="reports-aging-section" aria-label="Aging de inadimplência" class="space-y-4">
         <div class="flex flex-wrap items-end justify-between gap-2">
             <div>
                 <h2 class="text-base font-extrabold text-slate-900">Aging de Inadimplência (Faixas de Atraso)</h2>
@@ -45,6 +45,7 @@
             {% for bucket in aging.buckets %}
             <a
                 href="?aging={{ bucket.code }}&{% if active_preset != 'custom' %}preset={{ active_preset }}{% else %}start_date={{ start_date_iso }}&end_date={{ end_date_iso }}{% endif %}"
+                data-shark-target="aging-bucket-{{ bucket.code }}"
                 hx-get="{% url 'reports-center' %}?partial=aging&aging={{ bucket.code }}"
                 hx-target="#aging-drilldown-panel"
                 hx-swap="innerHTML"
@@ -100,7 +101,7 @@
     </section>
 
     <!-- SEÇÃO 2: DRE SIMPLIFICADO & RENTABILIDADE POR PERÍODO -->
-    <section aria-label="DRE simplificado e rentabilidade" class="space-y-5 pt-2">
+    <section data-shark-target="reports-dre-section" aria-label="DRE simplificado e rentabilidade" class="space-y-5 pt-2">
         <div class="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs space-y-4">
             <div class="flex flex-wrap items-center justify-between gap-3">
                 <div>
@@ -344,4 +345,8 @@
 
 <!-- Container do Modal HTMX de Baixa Rápida -->
 <div id="quick-settle-modal-host"></div>
+{% endblock %}
+
+{% block shark_page_context %}
+{% if shark_page_context %}{{ shark_page_context|json_script:"shark-page-context" }}{% endif %}
 {% endblock %}

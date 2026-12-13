@@ -100,7 +100,7 @@
                             @keydown.enter.prevent="selectHighlighted()"
                             @keydown.escape="closeDropdown()"
                             @keydown.tab="closeDropdown()"
-                            placeholder="Buscar cliente por nome ou CPF/CNPJ..."
+                            placeholder="Nome ou CPF/CNPJ do cliente..."
                             autocomplete="off"
                             role="combobox"
                             aria-autocomplete="list"
@@ -378,6 +378,7 @@
     <!-- Simulador Lateral (HTMX reativo sem interferir no submit do form) -->
     <div
         id="simulation-preview"
+        data-shark-target="sim-preview-card"
         aria-live="polite"
         class="min-w-0 lg:col-span-5 lg:sticky lg:top-24"
         hx-post="{% url 'loan-simulate' %}"

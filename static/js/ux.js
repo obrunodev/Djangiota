@@ -332,6 +332,24 @@
 
             init() {
                 this.refreshMap();
+                this.$watch('applyFees', () => {
+                    if (this.selectedCount > 0) this.$nextTick(() => this.notifyShark());
+                });
+                this.$watch('paidDate', () => {
+                    if (this.selectedCount > 0) this.$nextTick(() => this.notifyShark());
+                });
+            },
+
+            notifyShark() {
+                window.dispatchEvent(
+                    new CustomEvent('shark:batch-selection', {
+                        detail: {
+                            count: this.selectedCount,
+                            totalFormatted: this.formattedSelectedTotal,
+                            applyFees: Boolean(this.applyFees),
+                        },
+                    })
+                );
             },
 
             refreshMap() {
@@ -404,6 +422,7 @@
 
             toggleAll(checked) {
                 this.selectedIds = checked ? [...this.allIds] : [];
+                this.$nextTick(() => this.notifyShark());
             },
 
             toggleItem(id, checked) {
@@ -415,11 +434,13 @@
                 } else {
                     this.selectedIds = this.selectedIds.filter((item) => String(item) !== key);
                 }
+                this.$nextTick(() => this.notifyShark());
             },
 
             clearSelection() {
                 this.selectedIds = [];
                 this.confirmOpen = false;
+                this.$nextTick(() => this.notifyShark());
             },
 
             openConfirm() {
@@ -840,7 +861,11 @@
 
             openPalette() {
                 if (this.open) return;
-                this.openerEl = document.activeElement;
+                const active = document.activeElement;
+                const insideSharkDrawer = Boolean(
+                    active && typeof active.closest === 'function' && active.closest('#shark-panel')
+                );
+                this.openerEl = insideSharkDrawer ? null : active;
                 this.open = true;
                 this.query = '';
                 this.lastSwappedQuery = '';
@@ -848,6 +873,11 @@
                 if (this.$refs.results && this.defaultHtml) {
                     this.$refs.results.innerHTML = this.defaultHtml;
                 }
+                window.dispatchEvent(
+                    new CustomEvent('shark:cmdk-opened', {
+                        detail: { resultsEl: this.$refs.results },
+                    })
+                );
                 this.$nextTick(() => {
                     if (this.$refs.searchInput) {
                         this.$refs.searchInput.value = '';
@@ -857,15 +887,21 @@
                 });
             },
 
-            closePalette() {
+            closePalette({ restoreFocus = true } = {}) {
                 if (!this.open) return;
                 this.open = false;
                 if (window.htmx && this.$refs.searchInput) {
                     window.htmx.trigger(this.$refs.searchInput, 'htmx:abort');
                 }
-                const target = this.openerEl;
+                const target = restoreFocus ? this.openerEl : null;
                 this.openerEl = null;
-                if (target && target.isConnected && typeof target.focus === 'function') {
+                if (
+                    target &&
+                    target.isConnected &&
+                    target.offsetParent !== null &&
+                    !target.closest('[aria-hidden="true"]') &&
+                    typeof target.focus === 'function'
+                ) {
                     this.$nextTick(() => target.focus());
                 }
             },
@@ -963,6 +999,13 @@
                 if (!this.open) return;
                 this.lastSwappedQuery = this.query.trim();
                 this.activeIndex = 0;
+                if (this.lastSwappedQuery === '') {
+                    window.dispatchEvent(
+                        new CustomEvent('shark:cmdk-opened', {
+                            detail: { resultsEl: this.$refs.results },
+                        })
+                    );
+                }
                 this.$nextTick(() => this.syncHighlight());
             },
 
@@ -1176,6 +1219,159 @@
                     const pos = start + token.length;
                     target.setSelectionRange(pos, pos);
                 });
+            },
+        }));
+
+        window.Alpine.data('djangiotaGuidedQueue', (configId, companyId = '') => ({
+            targets: [],
+            currentIndex: 0,
+            collapsed: false,
+            contactedIds: [],
+            storageKey: `djangiota_guided_queue_collapsed_${String(companyId || '')}`,
+
+            init() {
+                const raw = readJsonScript(configId, []);
+                this.targets = Array.isArray(raw)
+                    ? raw
+                          .filter((item) => item && typeof item === 'object')
+                          .map((item) => {
+                              const safeWa = this.safeWhatsappUrl(item.whatsapp_url);
+                              return {
+                                  ...item,
+                                  debtor_url: this.safeSameOriginUrl(item.debtor_url),
+                                  debtor_edit_url: this.safeSameOriginUrl(item.debtor_edit_url),
+                                  loan_url: this.safeSameOriginUrl(item.loan_url),
+                                  whatsapp_url: safeWa,
+                                  has_whatsapp: Boolean(item.has_whatsapp && safeWa),
+                                  contact_modal_url: this.safeSameOriginUrl(item.contact_modal_url),
+                                  contact_fallback_url: this.safeSameOriginUrl(
+                                      item.contact_fallback_url
+                                  ),
+                                  settle_modal_url: this.safeSameOriginUrl(item.settle_modal_url),
+                                  settle_fallback_url: this.safeSameOriginUrl(
+                                      item.settle_fallback_url
+                                  ),
+                              };
+                          })
+                    : [];
+                this.currentIndex = 0;
+                try {
+                    this.collapsed = localStorage.getItem(this.storageKey) === '1';
+                } catch {
+                    this.collapsed = false;
+                }
+            },
+
+            get current() {
+                if (!this.targets.length) return null;
+                const idx = Math.max(0, Math.min(this.currentIndex, this.targets.length - 1));
+                return this.targets[idx] || null;
+            },
+
+            safeSameOriginUrl(url) {
+                if (!url) return '';
+                try {
+                    const parsed = new URL(String(url), window.location.origin);
+                    if (
+                        parsed.origin === window.location.origin &&
+                        (parsed.protocol === 'http:' || parsed.protocol === 'https:')
+                    ) {
+                        return parsed.pathname + parsed.search + parsed.hash;
+                    }
+                } catch {
+                    return '';
+                }
+                return '';
+            },
+
+            safeWhatsappUrl(url) {
+                if (!url) return '';
+                const local = this.safeSameOriginUrl(url);
+                if (local) return local;
+                try {
+                    const parsed = new URL(String(url));
+                    if (parsed.protocol === 'https:' && parsed.hostname === 'wa.me') {
+                        return parsed.href;
+                    }
+                } catch {
+                    return '';
+                }
+                return '';
+            },
+
+            persistCollapsed() {
+                try {
+                    localStorage.setItem(this.storageKey, this.collapsed ? '1' : '0');
+                } catch {
+                    // noop
+                }
+            },
+
+            toggleCollapsed() {
+                this.collapsed = !this.collapsed;
+                this.persistCollapsed();
+            },
+
+            expand() {
+                if (this.collapsed) {
+                    this.collapsed = false;
+                    this.persistCollapsed();
+                }
+            },
+
+            next() {
+                if (this.targets.length <= 1) return;
+                this.currentIndex = (this.currentIndex + 1) % this.targets.length;
+            },
+
+            prev() {
+                if (this.targets.length <= 1) return;
+                this.currentIndex = (this.currentIndex - 1 + this.targets.length) % this.targets.length;
+            },
+
+            markContacted(id) {
+                const key = String(id || '');
+                if (key && !this.contactedIds.includes(key)) {
+                    this.contactedIds = [...this.contactedIds, key];
+                }
+            },
+
+            isContacted(id) {
+                return this.contactedIds.includes(String(id || ''));
+            },
+
+            openContactModal() {
+                const item = this.current;
+                if (!item) return;
+                const modalUrl = this.safeSameOriginUrl(item.contact_modal_url);
+                const fallbackUrl = this.safeSameOriginUrl(item.contact_fallback_url);
+                if (modalUrl && window.htmx && typeof window.htmx.ajax === 'function') {
+                    Promise.resolve(
+                        window.htmx.ajax('GET', modalUrl, {
+                            target: '#collection-modal-host',
+                            swap: 'innerHTML',
+                        })
+                    ).catch(() => {});
+                } else if (fallbackUrl) {
+                    window.location.href = fallbackUrl;
+                }
+            },
+
+            openSettleModal() {
+                const item = this.current;
+                if (!item) return;
+                const modalUrl = this.safeSameOriginUrl(item.settle_modal_url);
+                const fallbackUrl = this.safeSameOriginUrl(item.settle_fallback_url);
+                if (modalUrl && window.htmx && typeof window.htmx.ajax === 'function') {
+                    Promise.resolve(
+                        window.htmx.ajax('GET', modalUrl, {
+                            target: '#quick-settle-modal-host',
+                            swap: 'innerHTML',
+                        })
+                    ).catch(() => {});
+                } else if (fallbackUrl) {
+                    window.location.href = fallbackUrl;
+                }
             },
         }));
     }

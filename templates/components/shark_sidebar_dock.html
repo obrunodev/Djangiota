@@ -1,0 +1,93 @@
+{% if request.user.is_authenticated and current_company %}
+<div id="shark-sidebar-dock" class="border-t border-slate-800/80 p-2.5 transition-all">
+    <div
+        id="shark-dock-card"
+        data-mood="calm"
+        class="rounded-2xl border border-slate-800 bg-abyss-900/95 p-2.5 shadow-lg transition hover:border-emerald-500/40"
+    >
+        <div class="flex items-start gap-2.5">
+            <button
+                type="button"
+                id="shark-dock-avatar-btn"
+                aria-expanded="false"
+                aria-controls="shark-panel"
+                aria-label="Abrir Copiloto do Tubarão (Alt+T)"
+                title="Abrir Copiloto do Tubarão (Alt+T)"
+                class="relative shrink-0 rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+            >
+                <span class="shark-ring block h-10 w-10 rounded-full overflow-hidden">
+                    {% include 'components/shark_face_svg.html' %}
+                </span>
+                <span
+                    id="shark-dock-badge"
+                    class="hidden absolute -top-1 -right-1 z-10 min-w-[20px] h-5 px-1 rounded-full bg-rose-600 text-[10px] font-extrabold text-white shadow ring-2 ring-abyss-900 items-center justify-center"
+                >0</span>
+            </button>
+
+            <div class="min-w-0 flex-1">
+                <div class="flex items-center justify-between gap-1.5">
+                    <span class="text-xs font-extrabold tracking-tight text-white">Tubarão</span>
+                    <span
+                        id="shark-dock-context-chip"
+                        class="max-w-[110px] truncate rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold text-emerald-300 ring-1 ring-emerald-500/25"
+                    >Carteira</span>
+                </div>
+                <p id="shark-dock-headline" class="mt-1 text-[11px] leading-snug text-slate-300 line-clamp-2">
+                    Monitorando sua carteira...
+                </p>
+            </div>
+        </div>
+
+        <!-- Progresso da Missão do Dia -->
+        <div class="mt-2 rounded-xl border border-slate-800/90 bg-abyss-950/70 px-2.5 py-1.5">
+            <div class="flex items-center justify-between gap-2 text-[11px]">
+                <span class="font-semibold text-slate-400">Missão do dia</span>
+                <span id="shark-dock-mission-ratio" class="font-bold text-emerald-400 tabular-nums">—</span>
+            </div>
+            <div class="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+                <div
+                    id="shark-dock-mission-bar"
+                    class="h-full rounded-full bg-gradient-to-r from-emerald-400 to-cyan-400 transition-all duration-300"
+                    style="width: 0%"
+                ></div>
+            </div>
+        </div>
+
+        <!-- Ações rápidas integradas -->
+        <div class="mt-2 flex items-center gap-1.5">
+            <button
+                type="button"
+                id="shark-dock-open-btn"
+                aria-expanded="false"
+                aria-controls="shark-panel"
+                class="flex-1 min-h-[34px] rounded-xl border border-emerald-500/30 bg-emerald-500/15 px-2.5 py-1.5 text-[11px] font-bold text-emerald-300 transition hover:bg-emerald-500/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 truncate"
+            >
+                Abrir Copiloto
+            </button>
+            <button
+                type="button"
+                id="shark-dock-sonar-btn"
+                class="hidden min-h-[34px] shrink-0 rounded-xl border border-slate-700 bg-slate-800/90 px-2.5 py-1.5 text-[11px] font-semibold text-slate-200 transition hover:bg-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+                title="Apontar ponto de atenção nesta tela"
+            >
+                Apontar
+            </button>
+        </div>
+    </div>
+</div>
+{% else %}
+<div class="border-t border-slate-800/80 p-4">
+    <div class="rounded-xl bg-abyss-900/90 border border-slate-800/80 px-3.5 py-3">
+        <div class="flex items-center justify-between text-xs">
+            <span class="font-semibold text-slate-300">Djangiota</span>
+            <span class="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-400">
+                <span class="h-1.5 w-1.5 rounded-full bg-emerald-400"></span>
+                Crédito
+            </span>
+        </div>
+        <p class="mt-1 text-[11px] leading-relaxed text-slate-400">
+            Controle formalizado de crédito, clientes e carteiras.
+        </p>
+    </div>
+</div>
+{% endif %}

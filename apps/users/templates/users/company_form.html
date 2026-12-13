@@ -36,10 +36,15 @@
             {% include 'components/form_field.html' with field=form.name %}
 
             <!-- Configuração PIX (BR Code / QR Code EMV) -->
-            <fieldset class="rounded-2xl border border-emerald-200/80 bg-emerald-50/35 p-4 sm:p-5 space-y-4">
-                <legend class="px-1.5 text-xs font-bold uppercase tracking-wider text-emerald-900">
+            <section
+                role="group"
+                aria-labelledby="company-pix-heading"
+                data-shark-target="company-pix-fieldset"
+                class="rounded-2xl border border-emerald-200/80 bg-emerald-50/35 p-4 sm:p-5 space-y-4"
+            >
+                <h3 id="company-pix-heading" class="text-xs font-bold uppercase tracking-wider text-emerald-900">
                     Recebimento via PIX (BR Code / QR Code)
-                </legend>
+                </h3>
                 <p class="text-xs leading-relaxed text-slate-600">
                     Opcional. Quando configurado, a <strong>Via Digital Pública</strong> das Notas Promissórias em aberto exibe automaticamente o QR Code e o código <strong>PIX Copia e Cola</strong> com o valor atualizado da parcela e identificador da NP — sem taxas nem intermediários. Para desativar, deixe o campo <em>Chave PIX</em> em branco.
                 </p>
@@ -53,7 +58,7 @@
                     {% include 'components/form_field.html' with field=form.pix_beneficiary_name help_text="Se vazio, usa o nome da carteira (até 25 caracteres sem acento)." %}
                     {% include 'components/form_field.html' with field=form.pix_city help_text="Se vazio, usa BRASIL (até 15 caracteres sem acento)." %}
                 </div>
-            </fieldset>
+            </section>
 
             <div class="flex flex-wrap items-center gap-3 pt-2">
                 <button type="submit" class="rounded-xl bg-abyss-900 px-5 py-2.5 text-sm font-semibold text-white shadow-xs transition hover:bg-abyss-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2">

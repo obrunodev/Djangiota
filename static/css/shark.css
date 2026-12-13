@@ -1,66 +1,6 @@
 /* ==========================================================================
-   Djangiota — Avatar Interativo do Rosto do Tubarão
+   Djangiota — Tubarão 3.0 (Copiloto Integrado: Dock, Pílula, Gaveta & Sonar)
    ========================================================================== */
-
-#djangiota-shark-stage {
-    position: fixed;
-    inset: 0;
-    pointer-events: none;
-    z-index: 40;
-    overflow: hidden;
-}
-
-#shark-actor {
-    position: fixed;
-    left: 0;
-    top: 0;
-    pointer-events: none;
-    z-index: 42;
-}
-
-#shark-actor[data-phase="swim"] {
-    will-change: transform;
-}
-
-.shark-face-btn {
-    position: relative;
-    pointer-events: auto;
-    cursor: pointer;
-    background: transparent;
-    border: 0;
-    padding: 0;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: 80px;
-    height: 80px;
-    border-radius: 9999px;
-    transition: transform 220ms cubic-bezier(0.34, 1.56, 0.64, 1), filter 200ms ease;
-}
-
-.shark-face-btn:hover {
-    transform: scale(1.07);
-}
-
-.shark-face-wrap {
-    width: 78px;
-    height: 78px;
-    border-radius: 9999px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    animation: shark-float 3s ease-in-out infinite;
-    transition: transform 260ms ease, box-shadow 260ms ease;
-    box-shadow: 0 12px 26px rgba(9, 24, 38, 0.28);
-}
-
-.shark-face-wrap.tilt-left {
-    transform: rotate(-6deg);
-}
-
-.shark-face-wrap.tilt-right {
-    transform: rotate(6deg);
-}
 
 .shark-face-svg {
     width: 100%;
@@ -69,93 +9,78 @@
     overflow: visible;
 }
 
-/* Anel e brilho por Mood (vale tanto para o ativo quanto para o minimizado) */
-#shark-actor[data-mood="calm"] .shark-face-wrap,
-#shark-fin-minimized[data-mood="calm"] .shark-mini-ring {
-    box-shadow: 0 10px 24px rgba(13, 148, 136, 0.32), 0 0 0 3px rgba(52, 211, 153, 0.55);
-}
-
-#shark-actor[data-mood="alert"] .shark-face-wrap,
-#shark-fin-minimized[data-mood="alert"] .shark-mini-ring {
-    box-shadow: 0 10px 24px rgba(245, 158, 11, 0.35), 0 0 0 3px rgba(251, 191, 36, 0.7);
-}
-
-#shark-actor[data-mood="angry"] .shark-face-wrap,
-#shark-fin-minimized[data-mood="angry"] .shark-mini-ring {
-    box-shadow: 0 10px 28px rgba(225, 29, 72, 0.45), 0 0 0 3px rgba(244, 63, 94, 0.8);
-}
-
-#shark-actor[data-mood="celebrating"] .shark-face-wrap,
-#shark-fin-minimized[data-mood="celebrating"] .shark-mini-ring {
-    box-shadow: 0 10px 28px rgba(245, 158, 11, 0.48), 0 0 0 3px rgba(250, 204, 21, 0.85);
-    animation: shark-celebrate 0.85s ease-in-out infinite;
-}
-
-#shark-actor[data-paused="true"] .shark-face-wrap,
-#shark-fin-minimized[data-paused="true"] .shark-mini-ring {
-    animation: none !important;
-}
-
 /* Controle das 4 expressões faciais em qualquer instância do SVG */
-.shark-expr { display: none; }
-
-[data-mood="calm"] .shark-expr-calm { display: inline; }
-[data-mood="alert"] .shark-expr-alert { display: inline; }
-[data-mood="angry"] .shark-expr-angry { display: inline; }
-[data-mood="celebrating"] .shark-expr-celebrating { display: inline; }
-
-/* Balão de Fala */
-#shark-bubble {
-    position: absolute;
-    bottom: 90px;
-    width: 310px;
-    max-width: calc(100vw - 24px);
-    pointer-events: auto;
-    visibility: visible;
-    transition: opacity 220ms ease, transform 220ms ease, visibility 0s linear 0s;
-    transform-origin: bottom center;
+.shark-expr {
+    display: none;
 }
 
-#shark-bubble.is-hidden {
-    opacity: 0;
-    pointer-events: none;
+[data-mood="calm"] .shark-expr-calm {
+    display: inline;
+}
+
+[data-mood="alert"] .shark-expr-alert {
+    display: inline;
+}
+
+[data-mood="angry"] .shark-expr-angry {
+    display: inline;
+}
+
+[data-mood="celebrating"] .shark-expr-celebrating {
+    display: inline;
+}
+
+/* Anel expressivo por humor (Dock, Pílula, Faixa Contextual, Gaveta e Peek) */
+.shark-ring {
+    transition: box-shadow 240ms ease, transform 220ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+[data-mood="calm"] .shark-ring {
+    box-shadow: 0 0 0 2px rgba(52, 211, 153, 0.72), 0 6px 16px rgba(13, 148, 136, 0.24);
+}
+
+[data-mood="alert"] .shark-ring {
+    box-shadow: 0 0 0 2px rgba(251, 191, 36, 0.85), 0 6px 16px rgba(245, 158, 11, 0.28);
+}
+
+[data-mood="angry"] .shark-ring {
+    box-shadow: 0 0 0 2px rgba(244, 63, 94, 0.9), 0 6px 18px rgba(225, 29, 72, 0.35);
+}
+
+[data-mood="celebrating"] .shark-ring {
+    box-shadow: 0 0 0 2.5px rgba(250, 204, 21, 0.95), 0 6px 20px rgba(245, 158, 11, 0.42);
+    animation: shark-hop 0.72s ease-in-out 3;
+}
+
+@keyframes shark-hop {
+    0%, 100% {
+        transform: translateY(0) scale(1);
+    }
+    50% {
+        transform: translateY(-4px) scale(1.06);
+    }
+}
+
+/* Gaveta Lateral Integrada (Slide-over) */
+.shark-drawer {
+    transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), visibility 0s linear 0s;
+    visibility: visible;
+}
+
+.shark-drawer.is-closed {
+    transform: translateX(100%);
     visibility: hidden;
-    transform: translateY(8px) scale(0.96);
-    transition: opacity 220ms ease, transform 220ms ease, visibility 0s linear 220ms;
+    pointer-events: none;
+    transition: transform 200ms ease, visibility 0s linear 200ms;
 }
 
-#shark-bubble.align-left {
-    left: 0;
-}
-
-#shark-bubble.align-right {
-    right: 0;
-}
-
-#shark-bubble.align-center {
-    left: 50%;
-    transform: translateX(-50%);
-}
-
-#shark-bubble.align-center.is-hidden {
-    transform: translateX(-50%) translateY(8px) scale(0.96);
-}
-
-/* Painel Central do Tubarão */
-#shark-panel {
-    position: fixed;
-    right: 20px;
-    bottom: 96px;
-    width: 360px;
-    max-width: calc(100vw - 24px);
-    max-height: 70vh;
-    pointer-events: auto;
-    z-index: 45;
+/* Sussurro Contextual (Peek discreto pós-ação) */
+.shark-peek {
+    transition: opacity 220ms ease, transform 240ms cubic-bezier(0.22, 1, 0.36, 1), visibility 0s linear 0s;
     visibility: visible;
-    transition: opacity 180ms ease, transform 180ms ease, visibility 0s linear 0s;
 }
 
-#shark-panel.is-hidden {
+.shark-peek.is-hidden {
     opacity: 0;
     pointer-events: none;
     visibility: hidden;
@@ -163,89 +88,109 @@
     transition: opacity 180ms ease, transform 180ms ease, visibility 0s linear 180ms;
 }
 
-/* Modo Ícone Compacto (Minimizado no canto — também com o rosto!) */
-#shark-fin-minimized {
+/* Efeito Sonar / Farol: destaque suave em elementos guiados na tela */
+.shark-sonar-active {
+    position: relative !important;
+    z-index: 25;
+    transition: none !important;
+    animation: shark-sonar-pulse 1.15s ease-out infinite;
+    border-color: #10b981 !important;
+    box-shadow:
+        inset 0 0 0 2.5px #10b981,
+        0 0 0 4px rgba(16, 185, 129, 0.28),
+        0 10px 24px rgba(16, 185, 129, 0.16) !important;
+}
+
+.shark-sonar-active[data-sonar-tone="amber"] {
+    border-color: #f59e0b !important;
+    box-shadow:
+        inset 0 0 0 2.5px #f59e0b,
+        0 0 0 4px rgba(245, 158, 11, 0.3),
+        0 10px 24px rgba(245, 158, 11, 0.2) !important;
+}
+
+.shark-sonar-active[data-sonar-tone="rose"] {
+    border-color: #e11d48 !important;
+    box-shadow:
+        inset 0 0 0 2.5px #e11d48,
+        0 0 0 4px rgba(225, 29, 72, 0.28),
+        0 10px 24px rgba(225, 29, 72, 0.2) !important;
+}
+
+[data-shark-target^="cal-day-"].shark-sonar-active {
+    border-radius: 0.5rem;
+    background-color: rgba(209, 250, 229, 0.65) !important;
+}
+
+[data-shark-target^="cal-day-"].shark-sonar-active[data-sonar-tone="amber"] {
+    background-color: rgba(254, 243, 199, 0.72) !important;
+}
+
+[data-shark-target^="cal-day-"].shark-sonar-active[data-sonar-tone="rose"] {
+    background-color: rgba(255, 228, 230, 0.72) !important;
+}
+
+.shark-sonar-tag {
     position: fixed;
-    right: 20px;
-    bottom: 20px;
-    pointer-events: auto;
-    z-index: 44;
-    background: transparent;
-    border: 0;
-    padding: 0;
-    cursor: pointer;
-    transition: transform 200ms cubic-bezier(0.34, 1.56, 0.64, 1);
-}
-
-#shark-fin-minimized:hover {
-    transform: scale(1.08);
-}
-
-#shark-fin-minimized.is-hidden {
-    display: none;
-}
-
-.shark-mini-ring {
-    width: 58px;
-    height: 58px;
-    border-radius: 9999px;
-    display: flex;
+    z-index: 45;
+    pointer-events: none;
+    display: inline-flex;
     align-items: center;
-    justify-content: center;
-    transition: box-shadow 240ms ease;
+    gap: 5px;
+    max-width: min(280px, calc(100vw - 24px));
+    overflow: hidden;
+    text-overflow: ellipsis;
+    border-radius: 9999px;
+    background-color: #050f19;
+    color: #6ee7b7;
+    padding: 3px 10px;
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1.2;
+    white-space: nowrap;
+    box-shadow: 0 6px 16px rgba(5, 15, 25, 0.32), 0 0 0 2px #ffffff;
 }
 
-@keyframes shark-float {
-    0%, 100% { transform: translateY(0px); }
-    50% { transform: translateY(-5px); }
+@keyframes shark-sonar-pulse {
+    0%, 100% {
+        transform: scale(1);
+    }
+    45% {
+        transform: scale(1.008);
+    }
 }
 
-@keyframes shark-celebrate {
-    0%, 100% { transform: translateY(0px) scale(1); }
-    50% { transform: translateY(-8px) scale(1.05); }
+/* Confete sutil para celebração de quitação/aprovação */
+.shark-confetti-dot {
+    position: fixed;
+    width: 7px;
+    height: 7px;
+    border-radius: 2px;
+    pointer-events: none;
+    z-index: 60;
+    animation: shark-confetti-fall 880ms cubic-bezier(0.2, 0.8, 0.3, 1) forwards;
 }
 
-@media (max-width: 639px) {
-    .shark-face-btn {
-        width: 66px;
-        height: 66px;
+@keyframes shark-confetti-fall {
+    0% {
+        opacity: 1;
+        transform: translate(0, 0) rotate(0deg) scale(1);
     }
-
-    .shark-face-wrap {
-        width: 64px;
-        height: 64px;
-    }
-
-    #shark-bubble {
-        bottom: 76px;
-        width: min(320px, calc(100vw - 28px));
-        right: 0;
-        left: auto;
-    }
-
-    #shark-panel {
-        left: 12px;
-        right: 12px;
-        bottom: 88px;
-        width: auto;
-        max-width: none;
-        max-height: 72vh;
-    }
-
-    #shark-fin-minimized {
-        right: 14px;
-        bottom: 14px;
-    }
-
-    .shark-mini-ring {
-        width: 54px;
-        height: 54px;
+    100% {
+        opacity: 0;
+        transform: translate(var(--tx), var(--ty)) rotate(240deg) scale(0.6);
     }
 }
 
 @media (prefers-reduced-motion: reduce) {
-    .shark-face-wrap,
-    .shark-mini-ring {
+    .shark-ring,
+    .shark-sonar-active,
+    .shark-confetti-dot {
         animation: none !important;
+    }
+
+    .shark-drawer,
+    .shark-peek {
+        transition: none !important;
     }
 }

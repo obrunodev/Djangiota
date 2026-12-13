@@ -79,7 +79,7 @@
     </div>
 
     <!-- Grade do Calendário -->
-    <section aria-label="Grade mensal de vencimentos" class="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-xs">
+    <section data-shark-target="calendar-grid-section" aria-label="Grade mensal de vencimentos" class="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-xs">
         <!-- Cabeçalho dos Dias da Semana -->
         <div class="grid grid-cols-7 border-b border-slate-200 bg-slate-50/80 text-center text-[11px] font-bold uppercase tracking-wider text-slate-600">
             {% for wd in weekday_headers %}
@@ -96,6 +96,7 @@
                 {% if cell.in_month %}
                 <a
                     href="?month={{ cal.month_param }}&day={{ d_iso }}"
+                    data-shark-target="cal-day-{{ d_iso }}"
                     hx-get="{% url 'calendar-day-detail' d_iso %}"
                     hx-target="#calendar-day-panel"
                     hx-swap="innerHTML"
@@ -141,6 +142,7 @@
                 {% if cell.in_month %}
                 <a
                     href="?month={{ cal.month_param }}&day={{ d_iso }}"
+                    data-shark-target="cal-day-{{ d_iso }}"
                     hx-get="{% url 'calendar-day-detail' d_iso %}"
                     hx-target="#calendar-day-panel"
                     hx-swap="innerHTML"
@@ -209,4 +211,8 @@
 <!-- Containers dos Modais HTMX -->
 <div id="quick-settle-modal-host"></div>
 <div id="collection-modal-host"></div>
+{% endblock %}
+
+{% block shark_page_context %}
+{% if shark_page_context %}{{ shark_page_context|json_script:"shark-page-context" }}{% endif %}
 {% endblock %}

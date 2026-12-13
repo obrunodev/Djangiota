@@ -118,7 +118,7 @@
                 hx-sync="this:replace"
                 hx-indicator="#proposal-sim-indicator"
             >
-                {% include 'loans/partials/simulation_preview.html' with simulation=simulation error_message=simulation_error selected_debtor=proposal.debtor bonus_eval=bonus_eval credit_eval=credit_eval %}
+                {% include 'loans/partials/simulation_preview.html' with simulation=simulation error_message=simulation_error selected_debtor=proposal.debtor bonus_eval=bonus_eval credit_eval=credit_eval shark_sim_context=shark_sim_context %}
             </div>
         </div>
 

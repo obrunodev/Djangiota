@@ -3,7 +3,7 @@
 
 {% block title %}Central de Cobrança — Djangiota{% endblock %}
 {% block page_eyebrow %}Gestão de Cobrança{% endblock %}
-{% block page_title %}Central de Cobrança do Dia{% endblock %}
+{% block page_title %}Central de Cobrança{% endblock %}
 
 {% block page_actions %}
 {% if rbac_can_manage or rbac_can_write %}
@@ -18,8 +18,8 @@
     {% endif %}
     {% if rbac_can_write %}
     <a
-        href="{% url 'collection-interaction-create' %}?next={{ request.get_full_path|urlencode }}"
-        hx-get="{% url 'collection-interaction-create' %}?modal=1&next={{ request.get_full_path|urlencode }}"
+        href="{% url 'collection-interaction-create' %}?next={{ clean_full_path|default:request.get_full_path|urlencode }}"
+        hx-get="{% url 'collection-interaction-create' %}?modal=1&next={{ clean_full_path|default:request.get_full_path|urlencode }}"
         hx-target="#collection-modal-host"
         hx-swap="innerHTML"
         class="inline-flex min-h-[40px] sm:min-h-[36px] items-center gap-1.5 rounded-xl bg-emerald-700 px-4 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 focus-visible:ring-offset-2"
@@ -32,6 +32,156 @@
 {% endblock %}
 
 {% block content %}
+{% if rbac_can_write and guided_targets %}
+{{ guided_targets|json_script:"shark-guided-queue-data" }}
+<section
+    data-shark-target="collection-guided-card"
+    data-shark-auto-expand="true"
+    aria-label="Modo Guia do Tubarão — 1 alvo por vez"
+    x-data="djangiotaGuidedQueue('shark-guided-queue-data', '{{ current_company.pk|default:'' }}')"
+    @shark:expand-guided-queue.window="expand()"
+    x-show="targets.length > 0"
+    class="overflow-hidden rounded-2xl border border-emerald-200/90 bg-gradient-to-br from-emerald-50/60 via-white to-white shadow-xs"
+>
+    <div class="flex items-start sm:items-center justify-between gap-2 border-b border-emerald-100/90 bg-emerald-50/50 px-4 sm:px-5 py-3">
+        <div class="flex flex-wrap items-center gap-1.5 sm:gap-2 min-w-0">
+            <span class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-abyss-900 text-emerald-300 text-xs font-extrabold" aria-hidden="true">
+                <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="currentColor"><path d="M19.5 18.5c-2.6-1.2-4.2-3.5-4.4-6.4-.2-2.9.6-5.7 2.2-8.1-4.8 1.5-8.9 5.3-11 10.3-.5 1.2-.8 2.4-1 3.7 2.2-.8 4.6-.7 6.8.2 2.4 1 5.1 1.1 7.4.3Z"/></svg>
+            </span>
+            <h2 class="text-xs sm:text-sm font-extrabold text-slate-900">Modo Guia do Tubarão</h2>
+            <span
+                class="inline-flex items-center rounded-full bg-white px-2.5 py-0.5 text-[11px] font-bold text-emerald-800 ring-1 ring-emerald-200 tabular-nums"
+                x-text="`Alvo ${currentIndex + 1} de ${targets.length}`"
+            >Alvo 1 de {{ guided_targets|length }}</span>
+        </div>
+        <button
+            type="button"
+            @click="toggleCollapsed()"
+            :aria-expanded="(!collapsed).toString()"
+            aria-controls="shark-guided-queue-body"
+            class="shrink-0 inline-flex min-h-[38px] sm:min-h-[34px] items-center gap-1 rounded-xl border border-emerald-200/90 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-emerald-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
+        >
+            <span x-text="collapsed ? 'Expandir guia' : 'Minimizar'">Minimizar</span>
+        </button>
+    </div>
+
+    <div id="shark-guided-queue-body" x-show="!collapsed" x-cloak class="p-4 sm:p-5 space-y-4">
+        <template x-if="current">
+            <div class="space-y-4">
+                <div class="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2.5">
+                    <div class="min-w-0 space-y-1">
+                        <div class="flex flex-wrap items-center gap-2">
+                            <span
+                                class="inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-bold"
+                                :class="current.tone === 'rose' ? 'bg-rose-100 text-rose-800' : (current.tone === 'amber' ? 'bg-amber-100 text-amber-900' : 'bg-sky-100 text-sky-800')"
+                                x-text="current.priority_label"
+                            ></span>
+                            <template x-if="current.debtor_url">
+                                <a
+                                    :href="current.debtor_url"
+                                    class="text-sm sm:text-base font-extrabold text-slate-900 hover:text-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 rounded break-words"
+                                    x-text="current.debtor_name"
+                                ></a>
+                            </template>
+                            <template x-if="!current.debtor_url">
+                                <span
+                                    class="text-sm sm:text-base font-extrabold text-slate-900 break-words"
+                                    x-text="current.debtor_name"
+                                ></span>
+                            </template>
+                            <template x-if="current.loan_url">
+                                <a
+                                    :href="current.loan_url"
+                                    class="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-bold text-slate-700 hover:text-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
+                                    x-text="current.code"
+                                ></a>
+                            </template>
+                            <template x-if="!current.loan_url">
+                                <span
+                                    class="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-700"
+                                    x-text="current.code"
+                                ></span>
+                            </template>
+                        </div>
+                        <p class="text-xs text-slate-700 leading-relaxed" x-text="current.reason"></p>
+                        <p x-show="current.notes" class="text-xs text-slate-500 break-words" x-text="current.notes"></p>
+                    </div>
+                    <div x-show="current.amount_brl" class="shrink-0 sm:text-right">
+                        <span class="block text-[10px] font-bold uppercase tracking-wider text-slate-500">Valor do alvo</span>
+                        <p class="text-lg sm:text-xl font-black tabular-nums text-slate-900" x-text="current.amount_brl"></p>
+                    </div>
+                </div>
+
+                <!-- Fluxo guiado 1 -> 2 -> 3 -->
+                <div class="grid grid-cols-1 sm:flex sm:flex-wrap sm:items-center gap-2">
+                    <template x-if="current.has_whatsapp && current.whatsapp_url">
+                        <a
+                            :href="current.whatsapp_url"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            @click="markContacted(current.id)"
+                            class="inline-flex w-full sm:w-auto min-h-[44px] sm:min-h-[38px] items-center justify-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-bold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
+                            :class="isContacted(current.id) ? 'border-emerald-300 bg-emerald-100/80 text-emerald-900' : 'border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100'"
+                        >
+                            <span x-text="isContacted(current.id) ? '✓ 1. WhatsApp aberto' : '1. Cobrar no WhatsApp'"></span>
+                        </a>
+                    </template>
+                    <template x-if="!(current.has_whatsapp && current.whatsapp_url) && current.debtor_edit_url">
+                        <a
+                            :href="current.debtor_edit_url"
+                            class="inline-flex w-full sm:w-auto min-h-[44px] sm:min-h-[38px] items-center justify-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs font-semibold text-amber-900 transition hover:bg-amber-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
+                        >
+                            1. Cadastrar WhatsApp
+                        </a>
+                    </template>
+
+                    <button
+                        type="button"
+                        @click="openContactModal()"
+                        class="inline-flex w-full sm:w-auto min-h-[44px] sm:min-h-[38px] items-center justify-center gap-1.5 rounded-xl bg-abyss-900 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-abyss-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+                    >
+                        2. Registrar retorno / promessa
+                    </button>
+
+                    <template x-if="current.settle_modal_url || current.settle_fallback_url">
+                        <button
+                            type="button"
+                            @click="openSettleModal()"
+                            class="inline-flex w-full sm:w-auto min-h-[44px] sm:min-h-[38px] items-center justify-center gap-1.5 rounded-xl bg-emerald-700 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
+                        >
+                            3. Dar baixa
+                        </button>
+                    </template>
+                </div>
+
+                <!-- Navegação 1 alvo por vez -->
+                <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 border-t border-slate-200/70 pt-3">
+                    <p class="text-[11px] font-medium text-slate-600">
+                        Resolva 1 alvo por vez ou pule para o próximo da fila priorizada.
+                    </p>
+                    <div class="grid grid-cols-2 sm:flex sm:items-center gap-2 sm:gap-1.5 w-full sm:w-auto" x-show="targets.length > 1">
+                        <button
+                            type="button"
+                            @click="prev()"
+                            class="inline-flex min-h-[42px] sm:min-h-[36px] items-center justify-center rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400"
+                        >
+                            ← Anterior
+                        </button>
+                        <button
+                            type="button"
+                            @click="next()"
+                            class="inline-flex min-h-[42px] sm:min-h-[36px] items-center justify-center rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-900 transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
+                        >
+                            Próximo alvo →
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </template>
+    </div>
+</section>
+{% endif %}
+
 <!-- Faixa Consolidada da Fila do Dia -->
 <div class="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200/80 bg-white px-5 py-3.5 shadow-xs text-xs">
     <p class="font-medium text-slate-700">
@@ -44,7 +194,7 @@
 </div>
 
 <!-- KPIs da Fila Priorizada -->
-<section aria-label="Resumo da fila de cobrança" class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+<section data-shark-target="collection-kpis" aria-label="Resumo da fila de cobrança" class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
     <a
         href="?tab=promises{% if search %}&search={{ search|urlencode }}{% endif %}"
         class="min-w-0 rounded-2xl border {% if queue.broken_promises_count %}border-rose-300 bg-rose-50/50{% elif queue.promises_due_today_count %}border-amber-300 bg-amber-50/50{% else %}border-slate-200/80 bg-white{% endif %} p-5 shadow-xs transition hover:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
@@ -148,7 +298,7 @@
             <p class="text-xs text-slate-500">Todos os envios via WhatsApp, ligações, régua automática e promessas registradas na carteira</p>
         </div>
     </div>
-    {% include 'loans/partials/collection_timeline_items.html' with interactions=history_interactions show_debtor=True empty_message="Nenhuma interação de cobrança registrada nesta carteira ainda." %}
+    {% include 'loans/partials/collection_timeline_items.html' with interactions=history_interactions show_debtor=True next_url=clean_full_path empty_message="Nenhuma interação de cobrança registrada nesta carteira ainda." %}
 </section>
 {% include 'components/pagination.html' %}
 
@@ -161,7 +311,7 @@
         </div>
         <span class="rounded-full bg-sky-100 px-2.5 py-0.5 text-xs font-bold text-sky-900">{{ queue.scheduled_promises_count }}</span>
     </div>
-    {% include 'loans/partials/collection_timeline_items.html' with interactions=queue.scheduled_promises show_debtor=True empty_message="Nenhuma promessa futura agendada no momento." %}
+    {% include 'loans/partials/collection_timeline_items.html' with interactions=queue.scheduled_promises show_debtor=True next_url=clean_full_path empty_message="Nenhuma promessa futura agendada no momento." %}
 </section>
 
 {% else %}
@@ -219,7 +369,7 @@
                     {% if ptp.payment and ptp.payment.is_open %}
                     <a
                         href="{% url 'promissory-settle' ptp.payment.pk %}"
-                        hx-get="{% url 'promissory-settle' ptp.payment.pk %}?modal=1&next={{ request.get_full_path|urlencode }}"
+                        hx-get="{% url 'promissory-settle' ptp.payment.pk %}?modal=1&next={{ clean_full_path|default:request.get_full_path|urlencode }}"
                         hx-target="#quick-settle-modal-host"
                         hx-swap="innerHTML"
                         aria-label="Baixar parcela {{ ptp.payment.display_code }} de {{ ptp.debtor.name }} (encerra a promessa automaticamente)"
@@ -252,8 +402,8 @@
                     {% endif %}
 
                     <a
-                        href="{% url 'collection-interaction-create' %}?debtor={{ ptp.debtor_id }}{% if ptp.payment_id %}&payment={{ ptp.payment_id }}{% endif %}&reschedule=1&next={{ request.get_full_path|urlencode }}"
-                        hx-get="{% url 'collection-interaction-create' %}?modal=1&debtor={{ ptp.debtor_id }}{% if ptp.payment_id %}&payment={{ ptp.payment_id }}{% endif %}&reschedule=1&next={{ request.get_full_path|urlencode }}"
+                        href="{% url 'collection-interaction-create' %}?debtor={{ ptp.debtor_id }}{% if ptp.payment_id %}&payment={{ ptp.payment_id }}{% endif %}&reschedule=1&next={{ clean_full_path|default:request.get_full_path|urlencode }}"
+                        hx-get="{% url 'collection-interaction-create' %}?modal=1&debtor={{ ptp.debtor_id }}{% if ptp.payment_id %}&payment={{ ptp.payment_id }}{% endif %}&reschedule=1&next={{ clean_full_path|default:request.get_full_path|urlencode }}"
                         hx-target="#collection-modal-host"
                         hx-swap="innerHTML"
                         aria-label="Reagendar promessa ou registrar contato para {{ ptp.debtor.name }}"
@@ -272,7 +422,7 @@
                     >
                         {% csrf_token %}
                         <input type="hidden" name="resolution" value="fulfilled" />
-                        <input type="hidden" name="next" value="{{ request.get_full_path }}" />
+                        <input type="hidden" name="next" value="{{ clean_full_path|default:request.get_full_path }}" />
                         <button
                             type="submit"
                             :disabled="busy"
@@ -294,7 +444,7 @@
                     >
                         {% csrf_token %}
                         <input type="hidden" name="resolution" value="cancelled" />
-                        <input type="hidden" name="next" value="{{ request.get_full_path }}" />
+                        <input type="hidden" name="next" value="{{ clean_full_path|default:request.get_full_path }}" />
                         <button
                             type="submit"
                             :disabled="busy"
@@ -388,4 +538,8 @@
 <!-- Containers dos Modais HTMX -->
 <div id="collection-modal-host"></div>
 <div id="quick-settle-modal-host"></div>
+{% endblock %}
+
+{% block shark_page_context %}
+{% if shark_page_context %}{{ shark_page_context|json_script:"shark-page-context" }}{% endif %}
 {% endblock %}

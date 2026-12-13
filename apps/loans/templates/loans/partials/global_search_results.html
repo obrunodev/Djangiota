@@ -4,6 +4,7 @@
     <div role="group" aria-labelledby="cmd-group-shortcuts">
         <p id="cmd-group-shortcuts" class="px-2.5 pb-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-500">Atalhos rápidos</p>
         <div class="space-y-0.5">
+            {% if rbac_can_manage %}
             <a
                 id="cmd-item-0"
                 href="{% url 'loan-create' %}"
@@ -19,6 +20,8 @@
                 </span>
                 <span class="shrink-0 text-[11px] font-medium text-slate-500">Operação</span>
             </a>
+            {% endif %}
+            {% if rbac_can_write %}
             <a
                 id="cmd-item-1"
                 href="{% url 'proposal-create' %}"
@@ -34,6 +37,7 @@
                 </span>
                 <span class="shrink-0 text-[11px] font-medium text-slate-500">Proposta</span>
             </a>
+            {% endif %}
             <a
                 id="cmd-item-2"
                 href="{% url 'promissory-list' %}?tab=overdue"
@@ -64,6 +68,7 @@
                 </span>
                 <span class="shrink-0 text-[11px] font-medium text-slate-500">Recebíveis</span>
             </a>
+            {% if rbac_can_write %}
             <a
                 id="cmd-item-4"
                 href="{% url 'customers:client_create' %}"
@@ -79,6 +84,7 @@
                 </span>
                 <span class="shrink-0 text-[11px] font-medium text-slate-500">Sacado</span>
             </a>
+            {% endif %}
             <a
                 id="cmd-item-5"
                 href="{% url 'loan-dashboard' %}"

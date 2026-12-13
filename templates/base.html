@@ -5,11 +5,11 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>{% block title %}Djangiota{% endblock %}</title>
-    <link rel="stylesheet" href="{% static 'css/tailwind.min.css' %}?v=19" />
+    <link rel="stylesheet" href="{% static 'css/tailwind.min.css' %}?v=23" />
     <link rel="stylesheet" href="{% static 'css/app.css' %}?v=3" />
-    <link rel="stylesheet" href="{% static 'css/shark.css' %}?v=4" />
+    <link rel="stylesheet" href="{% static 'css/shark.css' %}?v=8" />
     <script src="{% static 'js/vendor/htmx.min.js' %}" defer></script>
-    <script src="{% static 'js/ux.js' %}?v=7" defer></script>
+    <script src="{% static 'js/ux.js' %}?v=13" defer></script>
     <script src="{% static 'js/vendor/alpine.min.js' %}" defer></script>
     {% block extra_head %}{% endblock %}
 </head>
@@ -19,6 +19,7 @@
     x-data="djangiotaAppShell()"
     @keydown.window="onMobileDrawerKeydown($event)"
 >
+    {% include 'components/shark_svg_defs.html' %}
     {% with url_name=request.resolver_match.url_name namespace=request.resolver_match.namespace %}
     <div class="flex min-h-screen">
         <!-- Sidebar Desktop -->
@@ -273,21 +274,8 @@
                 {% endif %}
             </nav>
 
-            <!-- Rodapé Sidebar -->
-            <div class="border-t border-slate-800/80 p-4">
-                <div class="rounded-xl bg-abyss-900/90 border border-slate-800/80 px-3.5 py-3">
-                    <div class="flex items-center justify-between text-xs">
-                        <span class="font-semibold text-slate-300">MVP Djangiota</span>
-                        <span class="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-400">
-                            <span class="h-1.5 w-1.5 rounded-full bg-emerald-400"></span>
-                            MVP v1.0
-                        </span>
-                    </div>
-                    <p class="mt-1 text-[11px] leading-relaxed text-slate-400">
-                        Controle formalizado de crédito, clientes e carteiras.
-                    </p>
-                </div>
-            </div>
+            <!-- Rodapé Sidebar: Casa Integrada do Tubarão (Dock) -->
+            {% include 'components/shark_sidebar_dock.html' %}
         </aside>
 
         <!-- Conteúdo Principal -->
@@ -320,12 +308,12 @@
 
                     <div class="order-3 md:order-2 w-full md:w-auto flex flex-wrap items-center gap-2 empty:hidden">{% block page_actions %}{% endblock %}</div>
 
-                    <div class="order-2 md:order-3 flex shrink-0 items-center gap-2 sm:gap-3">
+                    <div class="order-2 md:order-3 flex shrink-0 items-center gap-1.5 sm:gap-2.5">
                         {% if request.user.is_authenticated and current_company %}
                         <button
                             type="button"
                             @click="$dispatch('open-command-palette')"
-                            class="inline-flex h-10 w-10 md:w-auto md:px-3 items-center justify-center gap-2 rounded-xl border border-slate-200 bg-slate-50/90 text-xs font-medium text-slate-600 shadow-xs transition hover:border-slate-300 hover:bg-white hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+                            class="inline-flex h-9 w-9 sm:h-10 sm:w-10 md:w-auto md:px-3 items-center justify-center gap-2 rounded-xl border border-slate-200 bg-slate-50/90 text-xs font-medium text-slate-600 shadow-xs transition hover:border-slate-300 hover:bg-white hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
                             aria-label="Busca rápida (Ctrl+K)"
                             title="Busca rápida (Ctrl+K)"
                         >
@@ -335,6 +323,22 @@
                             <span class="hidden md:inline">Buscar...</span>
                             <kbd class="hidden md:inline-flex items-center rounded-md border border-slate-200 bg-white px-1.5 py-0.5 font-sans text-[10px] font-semibold text-slate-500">Ctrl K</kbd>
                         </button>
+                        <button
+                            type="button"
+                            id="shark-header-pill"
+                            data-mood="calm"
+                            aria-expanded="false"
+                            aria-controls="shark-panel"
+                            aria-label="Abrir Copiloto do Tubarão (Alt+T)"
+                            title="Abrir Copiloto do Tubarão (Alt+T)"
+                            class="lg:hidden inline-flex h-9 sm:h-10 items-center gap-1.5 rounded-xl border border-slate-800 bg-abyss-950 pl-1 pr-2 sm:pl-1.5 sm:pr-2.5 text-xs font-bold text-white shadow-xs transition hover:bg-abyss-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+                        >
+                            <span class="shark-ring block h-7 w-7 shrink-0 rounded-full overflow-hidden">
+                                {% include 'components/shark_face_svg.html' %}
+                            </span>
+                            <span id="shark-header-pill-label" class="hidden 2xl:inline max-w-[120px] truncate text-slate-100">Tubarão</span>
+                            <span id="shark-header-pill-count" class="hidden min-w-[20px] h-5 px-1.5 rounded-full bg-rose-600 text-[10px] font-extrabold text-white items-center justify-center">0</span>
+                        </button>
                         {% endif %}
                         {% if request.user.is_authenticated %}
                         <div class="relative" x-data="{ profileOpen: false }" @keydown.escape.window="profileOpen = false">
@@ -343,7 +347,7 @@
                                 @click="profileOpen = !profileOpen"
                                 :aria-expanded="profileOpen.toString()"
                                 aria-haspopup="menu"
-                                class="flex items-center gap-2.5 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-sm shadow-xs transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+                                class="flex items-center gap-1.5 sm:gap-2.5 rounded-xl border border-slate-200 bg-white px-1.5 sm:px-2.5 py-1 sm:py-1.5 text-sm shadow-xs transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
                                 aria-label="Menu da conta"
                             >
                                 <span class="flex h-8 w-8 items-center justify-center rounded-lg bg-abyss-900 text-xs font-bold text-emerald-400">
@@ -429,8 +433,58 @@
             </header>
 
             <!-- Main Content -->
-            <main class="flex-1 pt-6 pb-28 sm:pb-24 px-4 sm:px-6 lg:px-8">
+            <main class="flex-1 pt-6 pb-16 sm:pb-12 px-4 sm:px-6 lg:px-8">
                 <div class="mx-auto max-w-7xl space-y-6">
+                    {% if request.user.is_authenticated and current_company %}
+                    <!-- Faixa Contextual Discreta do Tubarão (aparece apenas quando há insight útil para esta tela) -->
+                    <section
+                        id="shark-contextual-ribbon"
+                        aria-label="Insight contextual do Tubarão"
+                        class="no-print hidden rounded-2xl border border-slate-200/90 bg-white px-3.5 py-2.5 sm:px-4 shadow-xs"
+                    >
+                        <div class="relative flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
+                            <div class="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-2.5 min-w-0 flex-1">
+                                <div class="flex items-center gap-2 pr-9 sm:pr-0 shrink-0">
+                                    <div id="shark-ribbon-avatar" data-mood="calm" class="shrink-0">
+                                        <span class="shark-ring block h-7 w-7 sm:h-8 sm:w-8 rounded-full overflow-hidden">
+                                            {% include 'components/shark_face_svg.html' %}
+                                        </span>
+                                    </div>
+                                    <span id="shark-ribbon-tag" class="inline-flex shrink-0 items-center rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-bold text-slate-700">Tubarão</span>
+                                </div>
+                                <p id="shark-ribbon-text" class="min-w-0 flex-1 text-xs font-medium text-slate-700 leading-snug break-words"></p>
+                            </div>
+                            <div class="flex flex-wrap items-center gap-1.5 sm:shrink-0">
+                                <a
+                                    id="shark-ribbon-cta"
+                                    href="#"
+                                    class="hidden min-h-[34px] items-center gap-1 rounded-xl bg-abyss-900 px-3 py-1.5 text-xs font-bold text-white transition hover:bg-abyss-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+                                ></a>
+                                <button
+                                    type="button"
+                                    id="shark-ribbon-action-btn"
+                                    class="hidden min-h-[34px] items-center gap-1 rounded-xl bg-abyss-900 px-3 py-1.5 text-xs font-bold text-white transition hover:bg-abyss-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+                                ></button>
+                                <button
+                                    type="button"
+                                    id="shark-ribbon-more-btn"
+                                    class="inline-flex min-h-[34px] items-center rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+                                >
+                                    Copiloto
+                                </button>
+                                <button
+                                    type="button"
+                                    id="shark-ribbon-dismiss-btn"
+                                    class="absolute top-0 right-0 sm:static inline-flex h-7 w-7 sm:h-8 sm:w-8 items-center justify-center rounded-lg text-slate-400 transition hover:bg-slate-100 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400"
+                                    aria-label="Ocultar faixa nesta tela"
+                                    title="Ocultar nesta tela"
+                                >
+                                    <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
+                                </button>
+                            </div>
+                        </div>
+                    </section>
+                    {% endif %}
                     {% include 'components/messages.html' %}
                     {% block content %}{% endblock %}
                 </div>
@@ -608,6 +662,7 @@
     <div
         x-data="djangiotaCommandPalette()"
         @open-command-palette.window="openPalette()"
+        @close-command-palette.window="closePalette({ restoreFocus: false })"
         @keydown.window="onWindowKeydown($event)"
         x-show="open"
         x-cloak
@@ -617,16 +672,12 @@
         aria-label="Busca global rápida"
     >
         <div
-            x-show="open"
-            x-transition.opacity
             @click="closePalette()"
             class="fixed inset-0 bg-slate-950/60 backdrop-blur-xs"
         ></div>
 
         <div
             x-ref="dialog"
-            x-show="open"
-            x-transition
             class="relative z-10 flex w-full max-w-xl max-h-[80vh] flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
         >
             <div class="relative flex items-center gap-2.5 border-b border-slate-200 px-4 py-3">
@@ -693,7 +744,8 @@
     </div>
     {% endif %}
 
-    <!-- Avatar Interativo do Tubarão -->
+    <!-- Copiloto Integrado do Tubarão -->
+    {% block shark_page_context %}{% endblock %}
     <div id="shark-widget-root" class="no-print">
         {% block shark_widget %}
             {% include 'components/shark_avatar.html' %}
@@ -701,7 +753,7 @@
     </div>
 
     <script src="{% static 'js/masks.js' %}?v=2" defer></script>
-    <script src="{% static 'js/shark.js' %}?v=7" defer></script>
+    <script src="{% static 'js/shark.js' %}?v=15" defer></script>
     {% block extra_scripts %}{% endblock %}
 </body>
 </html>

@@ -109,6 +109,7 @@
     <!-- Barra Contextual de Baixa em Lote -->
     <form
         x-ref="batchForm"
+        data-shark-target="promissory-batch-bar"
         x-show="selectedCount > 0"
         x-cloak
         x-transition
@@ -524,4 +525,8 @@
 <!-- Container do Modal HTMX de Baixa Rápida e CRM de Cobrança -->
 <div id="quick-settle-modal-host"></div>
 <div id="collection-modal-host"></div>
+{% endblock %}
+
+{% block shark_page_context %}
+{% if shark_page_context %}{{ shark_page_context|json_script:"shark-page-context" }}{% endif %}
 {% endblock %}

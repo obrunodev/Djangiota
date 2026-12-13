@@ -1,0 +1,20 @@
+{% if request.user.is_authenticated and current_company %}
+<!-- Definições reutilizáveis de gradientes do SVG do Rosto do Tubarão -->
+<svg width="0" height="0" class="absolute pointer-events-none" aria-hidden="true">
+    <defs>
+        <linearGradient id="sharkMedalBg" x1="15" y1="10" x2="105" y2="112" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#0b1f33"/>
+            <stop offset="100%" stop-color="#133a56"/>
+        </linearGradient>
+        <linearGradient id="sharkHeadGrad" x1="60" y1="14" x2="60" y2="92" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#2b6cb0"/>
+            <stop offset="55%" stop-color="#1e4e79"/>
+            <stop offset="100%" stop-color="#153959"/>
+        </linearGradient>
+        <linearGradient id="sharkSnoutGrad" x1="60" y1="62" x2="60" y2="108" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#f8fafc"/>
+            <stop offset="100%" stop-color="#dbeafe"/>
+        </linearGradient>
+    </defs>
+</svg>
+{% endif %}

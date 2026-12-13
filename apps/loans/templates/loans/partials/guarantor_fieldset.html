@@ -1,5 +1,7 @@
 {% if guarantor_form %}
 <section
+    data-shark-target="sim-guarantor-box"
+    data-shark-auto-expand="true"
     x-data="{ open: {{ guarantor_form.has_initial_or_errors|yesno:'true,false' }} }"
     class="border-t border-slate-100 pt-5"
 >
@@ -43,7 +45,6 @@
         x-show="open"
         x-cloak
         @input.stop
-        @change.stop
         class="mt-4 space-y-4 rounded-xl border border-slate-200/70 bg-slate-50/40 p-4"
     >
         {% if guarantor_form.non_field_errors %}

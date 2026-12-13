@@ -1,6 +1,7 @@
 {% load currency_tags %}
 {% if recent_receipt_tx %}
 <section
+    data-shark-target="brd-recent-receipt"
     aria-label="Recibo emitido"
     class="rounded-2xl border border-emerald-300 bg-emerald-50/90 px-4 py-3.5 sm:px-5 shadow-xs flex flex-wrap items-center justify-between gap-3"
 >
@@ -12,7 +13,7 @@
         </p>
     </div>
     <div class="flex flex-wrap items-center gap-2">
-        {% if recent_receipt_tx.payment.loan.debtor.whatsapp %}
+        {% if rbac_can_write and recent_receipt_tx.payment.loan.debtor.whatsapp %}
         <a
             href="{% url 'receipt-whatsapp' recent_receipt_tx.pk %}"
             target="_blank"
